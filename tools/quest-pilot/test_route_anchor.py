@@ -1,5 +1,6 @@
 """Offline regression runner. Requires the existing validated OpenCV runtime."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -7,7 +8,8 @@ import time
 from PIL import Image, ImageEnhance
 
 ROOT=Path(__file__).resolve().parents[2]
-RUNTIME=ROOT/'artifacts/release-r18/BetterGI-English-win-x64'
+# Allow offline verification with the current pilot after the old release is retired.
+RUNTIME=Path(os.environ.get('BETTERGI_TEST_RUNTIME_DIR', ROOT/'artifacts/release-r18/BetterGI-English-win-x64'))
 REF=ROOT/'Test/ActOnePilot/fixtures/hideout-return/checkpoint-6.jpg'
 SCRIPT=ROOT/'tools/quest-pilot/compare-route-anchor.ps1'
 started=time.monotonic()

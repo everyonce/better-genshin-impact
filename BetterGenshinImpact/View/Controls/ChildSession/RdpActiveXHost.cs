@@ -70,6 +70,10 @@ internal sealed class RdpActiveXHost : AxHost
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Action? BeforeConnect { get; set; }
 
+    /// <summary>When disabled, let Windows authenticate the local child session itself.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal bool UseSavedWindowsSignIn { get; set; } = true;
+
     internal void ConnectToChildSession(DrawingSize desktopSize)
     {
         if (ConnectedState != 0)
@@ -145,6 +149,9 @@ internal sealed class RdpActiveXHost : AxHost
 
     private void ApplySavedCredentials(object client)
     {
+        // A new client has no cached password. Leave all authentication fields untouched
+        // so Windows can use the parent's logon when a saved password is out of date.
+        if (!UseSavedWindowsSignIn && _savedCredentialsRevision < 0) return;
         if (_savedCredentialsRevision != ChildSessionCredentials.Revision)
         {
             // Explicitly saving or forgetting credentials allows a fresh attempt without a restart.
@@ -157,7 +164,7 @@ internal sealed class RdpActiveXHost : AxHost
         SetComProperty(client, "UserName", "");
         SetComProperty(client, "Domain", "");
         _savedCredentialsInUse = false;
-        if (_skipSavedCredentials)
+        if (_skipSavedCredentials || !UseSavedWindowsSignIn)
         {
             return;
         }

@@ -312,6 +312,7 @@ public partial class ChildSessionWindowViewModel : ViewModel
 
         if (dialog.ShowDialog() == true)
         {
+            _childSessionService.EnableSavedWindowsSignIn();
             ShowNotification(
                 I18nService.Instance.Translate("Windows sign-in saved"),
                 I18nService.Instance.Translate("The saved sign-in will be used on the next desktop connection."),

@@ -85,6 +85,13 @@ public sealed partial class ChildSessionService : IDisposable
 
     public bool WatchModeEnabled => _config.WatchModeEnabled;
 
+    /// <summary>Saving a fresh sign-in opts this installation back in for subsequent connections.</summary>
+    public void EnableSavedWindowsSignIn()
+    {
+        _config.UseSavedWindowsSignIn = true;
+        if (_desktopWindow is not null) _desktopWindow.RdpHost.UseSavedWindowsSignIn = true;
+    }
+
     public WindowPositionConfig? NormalWindowPosition
     {
         get => _config.NormalWindowPosition;
@@ -595,6 +602,7 @@ public sealed partial class ChildSessionService : IDisposable
 
         _desktopWindow = _serviceProvider.GetRequiredService<ChildSessionWindow>();
         _desktopWindow.RdpHost.BeforeConnect = VerifyUpgradeSession;
+        _desktopWindow.RdpHost.UseSavedWindowsSignIn = _config.UseSavedWindowsSignIn;
         _desktopWindow.StateChanged += OnAutomationWindowStateChanged;
         _desktopWindow.IsVisibleChanged += OnDesktopWindowVisibilityChanged;
         _desktopWindow.RdpHost.ConnectionFailed += OnRdpConnectionFailed;

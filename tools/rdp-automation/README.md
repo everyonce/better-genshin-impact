@@ -6,6 +6,12 @@ See the [current agent status](../../Docs/research/BetterGI-Agent-Status.md) for
 
 This local Python 3.11 CLI controls explicitly enabled BetterGI instances. The primary instance hosts the separate RDP window; capture, game automation and ordinary commands run in the child session. It uses the existing same-user named pipe, verifies its Windows PID/session/owner, and pins mutations to a fresh instance nonce. It contains no credential handling or game/dependency installation.
 
+## Use the current Windows session for local RDP
+
+If a Windows password changes, close the idle BetterGI host and set `childSessionConfig.useSavedWindowsSignIn` to `false` in that installation's `User/config.json`. Start the approved shortcut again. The new client leaves the saved entry untouched and asks Windows to authenticate its local child session. [Windows child-session sign-in](https://learn.microsoft.com/en-us/windows/win32/termserv/child-sessions) depends on how the parent session signed in. If Windows Security still prompts, complete sign-in privately. No automatic retries use the stored password in this mode.
+
+Existing installations use their saved sign-in by default. **Control Center > More > Remember Windows sign-in** saves a new credential and turns the preference back on for the next connection. You can also set the preference to `true` with the host closed to reuse the existing entry.
+
 ## Approve stable launch shortcuts once
 
 The optional approved launcher uses one fixed Windows scheduled task, `\BetterGI Automation\StartHost`. Its action is an administrator-owned helper in `C:\Program Files\BetterGI Automation`, running with the current user's `InteractiveToken` and highest available privilege. It accepts no caller arguments, stores no password, and launches only the newest verified numbered BetterGI package from this workspace with `--automation --desktopClone`. It never invokes workspace PowerShell/Python scripts while elevated. Protected helper/config/task ownership belongs to Administrators; the ordinary user receives read/execute permission.

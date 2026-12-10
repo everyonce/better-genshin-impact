@@ -65,6 +65,10 @@ public partial class ChildSessionConfig : ObservableObject
     /// </summary>
     [ObservableProperty]
     private bool _watchModeEnabled = false;
+
+    /// <summary>Allow the local RDP client to use a previously saved Windows sign-in.</summary>
+    [ObservableProperty]
+    private bool _useSavedWindowsSignIn = true;
 }
 
 public enum ChildSessionResolution

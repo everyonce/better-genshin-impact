@@ -1292,6 +1292,56 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             self.assertEqual(result['status'],'stopped' if case=='foreign' else 'arrived',result.get('reason'))
             self.assertEqual('worldArrival' in result,case=='world')
 
+    def test_continuous_arrival_late_after_receipt_wait_gets_one_stationary_recheck(self):
+        self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
+        for case in ('fresh', 'threat', 'moved', 'foreign', 'expired', 'cached', 'brokenProof'):
+            with self.subTest(case=case):
+                self.progress = Path(self.temp.name) / (case + '-arrival.json')
+                clear = controller_scene(objective='')
+                end = copy.deepcopy(clear)
+                end['map'].update(self.points[-1])
+                pilot = ReplayPilot(self.clock, [dict(self.arrival(3, end), frames=5)], source=clear)
+                pilot.supports_continuous_navigation = lambda _: True
+                native = pilot.execute
+                terminal = None
+
+                def measured(mission, source, fields, deadline, pending):
+                    nonlocal terminal
+                    out = native(mission, source, fields, deadline, pending)
+                    frame = out['observation']
+                    if mission == 'navigation':
+                        terminal = frame['frameId']
+                        record_ground_scan(frame)
+                        out['receipt']['details']['result']['worldArrival'] = dict(
+                            session=pilot.session, arrivalFrameId=terminal-2, waypoint=self.points[-1],
+                            confirmedFrameId=terminal if case == 'brokenProof' else terminal-1)
+                        self.clock.advance(1.011)
+                    elif mission == 'observe' and terminal is not None:
+                        if case == 'foreign':
+                            frame['ocr'][0]['text'] = 'UID: 123456789'
+                        elif case == 'threat':
+                            frame['hud']['enemyBarObservation']['state'] = 'threat'
+                        elif case == 'moved':
+                            frame['map']['x'] += 3
+                        elif case == 'expired':
+                            self.clock.advance(1.011)
+                        elif case == 'cached':
+                            for tag in ('captureStamp', 'enemyBarObservation'):
+                                frame['hud'][tag]['capturedAt'] -= 200
+                    return out
+
+                pilot.execute = measured
+                report = self.run_controller(pilot, continuous_ground='world')
+                self.assertEqual(report['status'], 'arrived' if case == 'fresh' else 'stopped', report.get('reason'))
+                self.assertEqual([r['mission'] for r in pilot.calls if r['mission'] != 'observe'], ['navigation'])
+                self.assertEqual(len([r for r in pilot.calls if r['expectedFrameId'] >= terminal]),
+                                 0 if case == 'brokenProof' else 1)
+                if case == 'fresh':
+                    self.assertEqual(report['worldArrival']['terminalFrameId'], terminal + 1)
+                    self.assertEqual(report['arrivalRefresh']['previousFrameId'], terminal)
+                    self.assertGreater(report['arrivalRefresh']['previousAgeMs'], 1000)
+                    self.assertEqual(report['nextWaypointIndex'], len(self.points))
+
     def test_exploration_pack_requires_matching_counts_without_a_candidate_list_and_opt_in(self):
         now = self.clock.milliseconds()
         base = controller_scene(objective='', enemies=True)

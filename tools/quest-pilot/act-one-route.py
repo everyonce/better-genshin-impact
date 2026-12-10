@@ -1287,6 +1287,28 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             raise RouteError('Mission did not complete; original result retained without retry.')
         return result
 
+    def confirm_arrival_field(field, waypoint):
+        """Recheck a settled arrival once without input if only the receipt wait aged its image."""
+        def at_destination(frame, now):
+            return (continuous_ground_ready(frame, pilot.session, expected_uid, now)
+                    and math.hypot(frame['map']['x'] - waypoint['x'], frame['map']['y'] - waypoint['y']) <= 2)
+
+        now = clock_ms()
+        if at_destination(field, now):
+            return field
+        # An old frame can justify observing again only if all checks passed at publication.
+        published = field.get('timestamp')
+        if (type(published) is int and 0 <= now - published <= 2000
+                and at_destination(field, published) and not pilot.stopped() and monotonic() < deadline):
+            dispatch('observe', field, {}, observation_deadline=min(deadline, monotonic() + 5))
+            newer = state['records'][-1]['observation']
+            if (at_destination(newer, clock_ms()) and newer['hud']['captureStamp']['capturedAt'] >= now
+                    and newer['timestamp'] > published and not pilot.stopped() and monotonic() < deadline):
+                state['arrivalRefresh'] = dict(previousFrameId=field['frameId'], frameId=newer['frameId'],
+                    previousAgeMs=int(now - field['hud']['captureStamp']['capturedAt']))
+                return newer
+        raise RouteError('Independent terminal capture did not verify the continuous world arrival.')
+
     def finish_arrival(*, menu_only=False):
         """Join the requested NPC interaction to the completed waypoint cursor before declaring arrival."""
         if not talk_to:
@@ -1869,10 +1891,9 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                             or continuous_ground!='world' or not isinstance(proof,dict) or proof.get('session')!=pilot.session
                             or proof.get('waypoint')!=last or type(proof.get('arrivalFrameId')) is not int
                             or type(proof.get('confirmedFrameId')) is not int or not terminal['request']['expectedFrameId']
-                            < proof['arrivalFrameId'] < proof['confirmedFrameId'] < field['frameId']
-                            or not continuous_ground_ready(field,pilot.session,expected_uid,clock_ms())
-                            or math.hypot(field['map']['x']-last['x'],field['map']['y']-last['y'])>2):
+                            < proof['arrivalFrameId'] < proof['confirmedFrameId'] < field['frameId']):
                         raise RouteError('Independent terminal capture did not verify the continuous world arrival.')
+                    field = confirm_arrival_field(field, last)
                     state['worldArrival']=dict(proof, terminalFrameId=field['frameId'])
                 elif not protected_inventory(result):
                     raise RouteError('Continuous navigation must end on a verified field arrival or protected inventory.')
@@ -1915,7 +1936,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 last_phase = 'navigation'
             state['nextWaypointIndex'] += cursor
             emit(json.dumps(dict(status='checkpoint', nextWaypointIndex=state['nextWaypointIndex'],
-                nativeCombatHandoff=handoff, requestId=state['records'][-1]['request']['id'])))
+                nativeCombatHandoff=handoff, requestId=terminal['request']['id'])))
             save()
             if not handoff:
                 finish_arrival()

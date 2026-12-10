@@ -3625,7 +3625,7 @@ function createActOneAdapter(sessionId,options) {
             return bars;
         }finally{dispose(mask);dispose(crop);}
     }
-    function readEnemyBars(img, rows, level, nativeAcquisition, groundObservation) {
+    function readEnemyBars(img, rows, level, nativeAcquisition, groundObservation, position) {
         // Measure a solid horizontal interior without assigning quality to its anti-aliased outer edge.
         // The caller limits this work to eight wide field components from the same image.
         function solidCore(bar) {
@@ -3773,9 +3773,25 @@ function createActOneAdapter(sessionId,options) {
                 return {x:bar.x,y:bar.y,redPixels:red,warmRedPixels:warm,warmRimMinimum:material-w*h,rimPixels:rim};
             }finally{dispose(outer);dispose(inner);}
         }
+        // From the fountain the Good Hunter oven lies just left of Mikhail. Its flicker
+        // can reach the warning ring, so require both labels and this capture's position.
+        function nearFountainOven(bar){
+            if(!position||position.map!=='Teyvat'||!Number.isFinite(position.x)||!Number.isFinite(position.y)||
+               Math.hypot(position.x+875.4,position.y-2272)>5||bar.width<3||bar.width>14||
+               bar.height<3||bar.height>12||bar.width>2*bar.height||bar.rectangularity>.3)return false;
+            var names=rows.filter(function(r){return r.text==='Mikhail';});
+            if(names.length!==1)return false;
+            var name=names[0],dx=name.x-bar.x,dy=bar.y-name.y;
+            if(!(dx>=55&&dx<=110&&dy>=45&&dy<=130))return false;
+            // The local OCR can split the title on the space or the last letter of Fatui.
+            return rows.some(function(r){
+                return /^(?:<Fatui |i )?Diplomat>$/.test(r.text)&&r.y-name.y>=25&&r.y-name.y<=55&&
+                    Math.abs((r.x+r.width/2)-(name.x+name.width/2))<=52;
+            });
+        }
         // A small oven glow has a diagonal dim-red fringe next to a compact yellow core and red halo.
         // A straight rail, a nearby level label, UI red in the same tile or a warning-ring fragment stays unresolved.
-        function cookingGlow(bar){
+        function cookingGlow(bar,fountain){
             var cv=OpenCvSharp.OpenCvSharp,w=bar.width,h=bar.height,x=bar.x-w/2,y=bar.y-h/2;
             var cx=Math.round(bar.x),cy=Math.round(bar.y),tile=null,gold=null;
             function count(crop,lo,hi){
@@ -3788,8 +3804,19 @@ function createActOneAdapter(sessionId,options) {
             }
             try{
                 tile=img.deriveCrop(cx-16,cy-16,33,33);
-                if(count(tile,[75,75,251],[110,110,255])!==0 ||
-                   redAt(x,y)!==1 || redAt(x+w-1,y+h-1)!==1 || redAt(x+w-1,y)!==0 || redAt(x,y+h-1)!==0)return null;
+                if(count(tile,[75,75,251],[110,110,255])!==0)return null;
+                if(fountain){
+                    // As the yellow flame fades a compact orange core persists. Even here,
+                    // a warning chevron, bright UI red or dispersed orange light is a veto.
+                    var pink=count(tile,[82,75,245],[114,110,255]);
+                    if(!Number.isInteger(pink)||pink>8||pink<0)return null;
+                    var lo=[38,115,245],hi=[135,245,255],orange=count(tile,lo,hi);
+                    if(!Number.isInteger(orange)||orange<25||orange>110)return null;
+                    var inner=img.deriveCrop(cx-8,cy-10,19,16);
+                    try{if(count(inner,lo,hi)!==orange)return null;}finally{dispose(inner);}
+                    return {x:bar.x,y:bar.y,landmark:'Mikhail',orangePixels:orange,pinkPixels:pink};
+                }
+                if(redAt(x,y)!==1 || redAt(x+w-1,y+h-1)!==1 || redAt(x+w-1,y)!==0 || redAt(x,y+h-1)!==0)return null;
                 gold=tile.srcMat.inRange(new cv.Scalar(35,172,249),new cv.Scalar(140,250,255));
                 var pixels=Number(cv.Cv2.countNonZero(gold));
                 if(!Number.isInteger(pixels)||pixels<32||pixels>120)return null;
@@ -3894,10 +3921,11 @@ function createActOneAdapter(sessionId,options) {
                             return false;
                         }
                     }
-                    if(glowReads<4&&bar.width>=2&&bar.width<=10&&bar.height>=3&&bar.height<=7&&bar.width<=2.5*bar.height&&
+                    var fountain=glowReads<4&&nearFountainOven(bar);
+                    if(fountain||glowReads<4&&bar.width>=2&&bar.width<=10&&bar.height>=3&&bar.height<=7&&bar.width<=2.5*bar.height&&
                        bar.rectangularity<=.5&&Math.hypot(bar.x-960,bar.y-540)<420){
                         glowReads++;
-                        var glow=cookingGlow(bar);
+                        var glow=cookingGlow(bar,fountain);
                         if(glow){
                             if(!enemyBarDiagnostic.cookingGlows)enemyBarDiagnostic.cookingGlows=[];
                             enemyBarDiagnostic.cookingGlows.push(glow);
@@ -10448,7 +10476,7 @@ function createActOneAdapter(sessionId,options) {
                        hp&&Number.isInteger(hp.current)&&Number.isInteger(hp.max)&&hp.current>0&&hp.current<=hp.max){
                         try{
                             // Full-width same-image scan includes edge bars; existing level anchoring remains strict.
-                            hud.enemyBars=readEnemyBars(img,rows,'any',true,true);
+                            hud.enemyBars=readEnemyBars(img,rows,'any',true,true,pos);
                             hud.enemyBarDiagnostic=enemyBarDiagnostic;
                             groundEnemy.candidateCount=enemyBarDiagnostic.fieldCandidates?enemyBarDiagnostic.fieldCandidates.length:
                                 enemyBarDiagnostic.overloaded&&!enemyBarDiagnostic.rawCandidates?null:enemyBarDiagnostic.candidates;

@@ -429,6 +429,27 @@ function cookingFrame(sample,change){
   if(change)change(tile,rows,contours);
   return measure({terrainTiles:tile?[tile]:[],contours,rows,health:sample.health,map:sample.map});
 }
+// Only the original 33x33 stove pixels, map coordinates and nearby NPC labels are retained.
+const fountainNight=require('./fixtures/fountain-night.json').map(s=>({...s,health:cookingSource.city[0].health,
+  rows:[...cookingSource.city[0].rows,...s.rows]}));
+test('six fountain captures retain the dim orange core even when the yellow flame goes out',async()=>{
+  for(const sample of fountainNight){
+    const h=(await cookingFrame(sample)).observation.hud;
+    assert.equal(h.enemyBarObservation.state,'clear','frame '+sample.frame);
+    assert.equal(h.enemyBarDiagnostic.cookingGlows[0].landmark,'Mikhail');
+    assert.equal(h.enemyBarDiagnostic.rawCandidates.length,1);
+  }
+});
+test('an unrelated location, missing label, enemy level, pink warning or dark core prevents the oven exclusion',async()=>{
+  const s=fountainNight[2];
+  const unknown=async(sample,edit)=>assert.notEqual((await cookingFrame(sample,edit)).observation.hud.enemyBarObservation.state,'clear');
+  await unknown({...s,map:{...s.map,x:-1180,y:2189}});
+  for(const label of ['Mikhail','Diplomat'])await unknown({...s,rows:s.rows.filter(r=>!r.text.includes(label))});
+  await unknown(s,(_,rows)=>rows.push(row('Lv.6',1386,588)));
+  await unknown(s,t=>t.rgb.set([255,90,90],0));
+  await unknown(s,t=>{for(let i=0;i<12;i++)t.rgb.set([248,98,93],i*3);});
+  await unknown(s,t=>t.rgb.fill(0));
+});
 test('all five original stationary fountain frames resolve only the dim oven fringe',async()=>{
   for(const sample of cookingSource.city){
     const h=(await cookingFrame(sample)).observation.hud;

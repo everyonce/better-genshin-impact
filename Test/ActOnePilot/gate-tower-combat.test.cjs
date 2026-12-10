@@ -280,15 +280,75 @@ test('aimed bow tracks the head below a wounded HP rail independent of the remai
  assert.equal(tower.aimTarget(frame,66),null);
 });
 
+
+test('invalid or out-of-crop sight rails never authorize a shot at another target',()=>{
+ const valid={left:927,y:485,width:66,height:6};
+ for(const invalid of [{left:NaN},{y:undefined},{width:'64'},{height:0},{left:1720},{y:858}]){
+  const frame={hud:{bowAimBars:[valid,{...valid,...invalid}]},ocr:[]};
+  assert.equal(tower.aimTarget(frame,66),null);
+ }
+});
+
+// Reproduce the second recorded defeat. Intermediate centers and widths are
+// the native receipt measurements. The controller receives only rail geometry.
+function watchtowerReplay(edit=()=>{}){
+ const source=structuredClone(missBefore),events=[];
+ const rails=[[838,148,66,6],[920,249,64,4],[929,341,64,4],[937,427.5,63,5],
+  [920,487.5,64,5],[917,491,63,4],null];
+ let now=source.timestamp,frame=8;
+ source.frameId=frame;source.hud.captureStamp.frameId=frame;
+ const api={now:()=>now,deadline:now+35000,session:source.session,original:()=>true,
+  checkStop(){},sleep:async ms=>{now+=ms;},key:async key=>events.push(key),
+  look:(x,y)=>events.push([x,y]),shoot:async f=>events.push('shot-'+f.frameId),
+  observe:async()=>{
+   const rail=rails.shift(),f=structuredClone(source);
+   f.frameId=++frame;
+   f.hud.captureStamp={...f.hud.captureStamp,frameId:frame,capturedAt:now};
+   now+=400;f.timestamp=now;f.hud.groundControls=!rail;
+   f.hud.bowAimBars=rail?[{left:rail[0],y:rail[1],width:rail[2],height:rail[3]}]:[];
+   f.ocr=[{text:'R',x:rail?1712:1584,y:1026,width:18,height:20}];
+   edit(f,rails);
+   return f;
+  }};
+ return tower.aimedVolley(source,api).then(out=>({out,events}));
+}
+
+test('the returning archer requires four corrections before the single charged shot',async()=>{
+ const {out,events}=await watchtowerReplay();
+ assert.equal(out.nativeReturned,true);
+ assert.deepEqual(events,['VK_R',[-56,-155],[-5,-155],[1,-155],[7,-103],'shot-13']);
+});
+
+test('a late image from before the turn is replaced without adding a turn or a shot',async()=>{
+ const {out,events}=await watchtowerReplay((f,rails)=>{
+  if(f.frameId===13){
+   f.hud.captureStamp.capturedAt-=180;
+   rails.unshift([920,487.5,64,5]);
+  }
+ });
+ assert.equal(out.nativeReturned,true);
+ assert.deepEqual(events,['VK_R',[-56,-155],[-5,-155],[1,-155],[7,-103],'shot-14']);
+});
+
+test('foreign, future or mismatched sight frames stop before firing or toggling aim again',async()=>{
+ for(const change of [f=>f.hud.captureStamp.frameId++,f=>f.hud.captureStamp.session='elsewhere',
+     f=>f.hud.captureStamp.source='cached',f=>f.timestamp++,f=>f.hud.captureStamp.capturedAt=NaN]){
+  const {out,events}=await watchtowerReplay(f=>{if(f.frameId===13)change(f);});
+  assert.equal(out.nativeReturned,false);
+  assert.equal(out.aim.error,'Lost current bow capture');
+  assert.deepEqual(events,['VK_R',[-56,-155],[-5,-155],[1,-155],[7,-103]]);
+ }
+});
+
 test('the aimed volley corrects pitch and yaw before firing, then releases aim on a verified empty sight',async()=>{
- const source=structuredClone(missBefore),ground=source.hud.captureStamp.capturedAt;
+ const source=structuredClone(missBefore);
  let now=source.timestamp,frameId=source.frameId,shots=0,dx=110,dy=-150;const keys=[],looks=[];
  const out=await tower.aimedVolley(source,{now:()=>now,deadline:now+20000,session:source.session,original:()=>true,
   checkStop(){},sleep:async(ms)=>{now+=ms;},key:async(k)=>keys.push(k),
   look:(x,y)=>{looks.push([x,y]);dx-=x*1.6;dy-=y*.6;},shoot:async()=>{assert.ok(Math.abs(dx)<=12&&Math.abs(dy)<=14);shots++;},
   observe:async()=>{
    const f=structuredClone(source);f.frameId=++frameId;f.timestamp=++now;f.hud.groundControls=false;
-   f.hud.captureStamp={...f.hud.captureStamp,frameId,capturedAt:ground+now-source.timestamp};
+   f.hud.captureStamp={...f.hud.captureStamp,frameId,capturedAt:now};
    f.ocr=[{text:'R',x:1720,y:1020,width:18,height:20}];
    f.hud.bowAimBars=shots?[]:[{left:927+dx,y:485+dy,width:41,height:4}];return f;
   }});

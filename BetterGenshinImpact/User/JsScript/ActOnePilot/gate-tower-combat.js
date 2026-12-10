@@ -157,11 +157,17 @@
  }
  // Bow aiming uses the center reticle. Follow the level label or the left edge of the full rail,
  // since the center of the remaining red fill moves sideways as the archer takes damage.
- function aimTarget(frame, priorWidth){
+ function aimTarget(frame, priorWidth=66){
   const regions=frame.hud.bowAimBars||[], labels=(frame.ocr||[]).filter(r=>/^Lv[.,]?\s*1$/i.test(r.text.trim()));
+  // Match the bounds of the native sight crop. A malformed rail must never
+  // produce NaN errors that look aligned or get discarded in favor of another enemy.
+  if(!Number.isFinite(priorWidth)||priorWidth<3||priorWidth>165||!Array.isArray(regions)||
+     !regions.every(b=>b&&[b.left,b.y,b.width,b.height].every(Number.isFinite)&&
+       b.width>=3&&b.width<=165&&b.height>=3&&b.height<=11&&b.width/b.height>=1.2&&
+       b.left>=180&&b.left+b.width<=1740&&b.y-b.height/2>=8&&b.y+b.height/2<=858))return null;
   const choices=regions.map(b=>{
-   const nearby=labels.filter(r=>Math.abs(r.x+r.width/2-b.left-32)<48&&b.y-r.y-r.height/2>4&&b.y-r.y-r.height/2<55);
-   const full=Math.max(priorWidth||66,b.width);
+   const nearby=labels.filter(r=>[r.x,r.y,r.width,r.height].every(Number.isFinite)&&Math.abs(r.x+r.width/2-b.left-32)<48&&b.y-r.y-r.height/2>4&&b.y-r.y-r.height/2<55);
+   const full=Math.max(priorWidth,b.width);
    return {x:nearby.length===1?nearby[0].x+nearby[0].width/2:b.left+full/2,
     y:b.y+55,barY:b.y,width:b.width,full:full,label:nearby.length===1};
   });
@@ -179,18 +185,33 @@
   let frame=initial,entered=false,attempted=false,lastMove=null,since=0,full=Math.max(66,bar(initial).width);
   const trace={samples:[],shots:[]},gain={x:1.6,y:.6};
   const start=api.now(),end=api.deadline-3200;
+  // The publication time can be fresh while the image predates the last camera
+  // movement. Reacquire once without input if a slow capture misses the window.
+  let currentSight=false;
   async function sample(delay){
-   api.checkStop();await api.sleep(delay);const next=await api.observe(),s=next.hud.captureStamp;
-   if(next.session!==initial.session||next.frameId<=frame.frameId||!s||s.capturedAt<=frame.hud.captureStamp.capturedAt||
-      !api.original(next)||api.now()-next.timestamp>1200)throw Error('Lost current bow capture');
-   frame=next;return frame;
+   currentSight=false;
+   const earliest=api.now();
+   api.checkStop();await api.sleep(delay);
+   for(let retry=0;retry<2;retry++){
+    api.checkStop();
+    const next=await api.observe(),s=next&&next.hud&&next.hud.captureStamp,now=api.now();
+    if(!s||s.source!=='game-capture-start'||s.session!==initial.session||s.frameId!==next.frameId||
+       next.session!==initial.session||!Number.isInteger(next.frameId)||next.frameId<=frame.frameId||
+       !Number.isInteger(s.capturedAt)||s.capturedAt<=frame.hud.captureStamp.capturedAt||
+       !Number.isInteger(next.timestamp)||s.capturedAt>next.timestamp||next.timestamp>now||
+       next.fastSample||!api.original(next))throw Error('Lost current bow capture');
+    frame=next;
+    if(s.capturedAt>=earliest&&now-s.capturedAt<=1200){currentSight=true;return;}
+    if(now>=end)break;
+   }
+   throw Error('Bow capture expired');
   }
   try{
    await api.key('VK_R',frame);entered=true;since=api.now();await sample(350);
    let missing=0,groundRetries=0,emptyAfterShot=0;
    while(api.now()<end&&trace.samples.length<22){
     const hp=frame.hud.health;
-    if(!hp||hp.max!==initial.hud.health.max||hp.current<hp.max*.65)throw Error('Amber health unavailable in bow sight');
+    if(!hp||hp.max!==initial.hud.health.max||!Number.isInteger(hp.current)||hp.current>hp.max||hp.current<hp.max*.65)throw Error('Amber health unavailable in bow sight');
     const sight=aimMode(frame),target=aimTarget(frame,full);
     const entry={frameId:frame.frameId,sight:sight,hp:hp.current,target:target};trace.samples.push(entry);
     if(!sight){
@@ -202,6 +223,12 @@
      throw Error('Amber bow sight not confirmed');
     }
     if(!target){
+     // Multiple or invalid candidates are not a missing bar. Keep the camera
+     // still until a unique rail returns instead of searching above the archer.
+     if(frame.hud.bowAimBars&&frame.hud.bowAimBars.length){
+      if(++missing>3)throw Error('Ambiguous bow target');
+      await sample(150);continue;
+     }
      if(trace.shots.length){if(++emptyAfterShot>=2)break;await sample(160);continue;}
      if(++missing>3)throw Error('Elevated target unavailable in bow sight');
      api.look(0,-110,frame);entry.searchDy=-110;await sample(150);continue;
@@ -230,7 +257,7 @@
   finally{
    if(entered){
     // R is a toggle. An enemy stagger may already have closed the sight.
-    if(aimMode(frame)){await api.key('VK_R',frame);await api.sleep(200);}
+    if(currentSight&&api.now()-frame.hud.captureStamp.capturedAt<=1200&&aimMode(frame)){await api.key('VK_R',frame);await api.sleep(200);}
    }
   }
   return {nativeReturned:attempted,nativeMs:api.now()-start,aim:trace};

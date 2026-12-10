@@ -48,7 +48,8 @@ test('single warning-ring chevron and separate diamond select only the indicated
 
 function harness(left=false,entry=false) {
     let now=10000;
-    const files={}, moves=[], captures=[];
+    const tower=fs.readFileSync(path.join(__dirname,'../../BetterGenshinImpact/User/JsScript/ActOnePilot/gate-tower-combat.js'),'utf8');
+    const files={'gate-tower-combat.js':tower}, moves=[], captures=[];
     const ctx=vm.createContext({
         Date: {now:()=>now},
         genshin:{isRemoteDesktopSession:true, windowsSessionId:7,isGameForeground:true},
@@ -102,6 +103,41 @@ test('two fresh matching observations and an earned reward admit one camera-only
         assert.equal((await h.run()).turnSent,false);
         assert.deepEqual(h.moves,[[left?-200:200,0]]);
         assert.deepEqual(h.captures,[35]);
+    }
+});
+
+// R78 frames 99/100 and 103/104 after Kaeya's ground rotation at the tower.
+function atWatchtower(h,yaw){
+    for(const o of [h.source,h.fresh]){
+        o.map={map:'Teyvat',x:-1180.4,y:2196.26,cameraAngle:yaw};
+        o.ocr.push({text:'Amber',x:1690,y:347},{text:'Kaeya',x:1664,y:441},{text:'2',x:1854,y:349});
+        const c={x:1457,y:459.5,width:16,height:11,rectangularity:0.45};
+        o.hud.enemyBarDiagnostic.fieldCandidates=[c];
+        o.hud.hostileDirectionArrow={kind:'single-hostile-direction-arrow',side:'right',x:c.x,y:c.y};
+    }
+}
+
+test('the last ground enemy and first contact both reacquire the actual watchtower in one turn',async()=>{
+    for(const [entry,yaw,dx] of [[false,227.5,650],[true,246,465]]){
+        const h=harness(false,entry);
+        atWatchtower(h,yaw);
+        h.post.map={...h.fresh.map,cameraAngle:289};
+        const turn=await h.run();
+        assert.equal(turn.turnSent,true);
+        if(entry)assert.equal(turn.viewChanged,true);
+        assert.deepEqual(h.moves,[[dx,0]]);
+        assert.equal((await h.run()).turnSent,false);
+    }
+});
+
+test('a conflicting bearing, drift or another party retains the small first-contact turn',async()=>{
+    for(const edit of [h=>{h.fresh.map.cameraAngle=h.source.map.cameraAngle=335;},
+        h=>{h.fresh.map.x+=1.5;},h=>{h.fresh.ocr=[uid];},h=>{h.source.map.cameraAngle-=7;}]){
+        const h=harness(false,true);
+        atWatchtower(h,246);
+        edit(h);
+        assert.equal((await h.run()).turnSent,true);
+        assert.deepEqual(h.moves,[[200,0]]);
     }
 });
 

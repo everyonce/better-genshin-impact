@@ -8,6 +8,23 @@
   const t=Math.max(0,Math.min(1,((p.x+1181.3418)*dx+(p.y-2194.7031)*dy)/(dx*dx+dy*dy)));
   return Math.hypot(p.x+1181.3418-t*dx,p.y-2194.7031-t*dy)<=radius;
  }
+ // After melee the camera may face away from the surveyed platform. Both
+ // frames must already have passed the caller's same-side arrow checks.
+ function searchTurn(previous,current,side){
+  for(const frame of [previous,current]){
+   const h=frame.hud,p=frame.map,a=h.hostileDirectionArrow;
+   if(!firingLane(p)||!Number.isFinite(p.cameraAngle)||!party(frame,'Kaeya')||
+      h.interact||h.aerialBossVisible||!a||a.side!==side||a.y>=500)return null;
+  }
+  const before=previous.map,now=current.map;
+  if(Math.hypot(before.x-now.x,before.y-now.y)>1||
+     Math.abs((now.cameraAngle-before.cameraAngle+540)%360-180)>4)return null;
+  const degrees=(292.5-now.cameraAngle+540)%360-180;
+  if(Math.abs(degrees)<25||Math.abs(degrees)>80||side!==(degrees>0?'right':'left'))return null;
+  // Observed ground turns of 84 and 200 pixels moved 8.5 and 18.5 degrees.
+  // This reacquires the platform only. The bow still needs a fresh target.
+  return Math.max(-700,Math.min(700,Math.round(10*degrees)));
+ }
  function pose(o,radius=3.5){
   const p=o&&o.map;
   return !!(p&&p.map==='Teyvat'&&(firingLane(p,radius)||Math.hypot(p.x+1186.1875,p.y-2206.267578125)<=5.5)&&
@@ -365,6 +382,6 @@
   }
   return {current,turns,result};
  }
- root.GateTowerCombat={candidate,firingLane,bowGround,defensiveEntry,closeTargets,base,party,bar,scan,samePose,aligned,aimMode,aimTarget,aimedVolley,feedback,run};
+ root.GateTowerCombat={candidate,firingLane,searchTurn,bowGround,defensiveEntry,closeTargets,base,party,bar,scan,samePose,aligned,aimMode,aimTarget,aimedVolley,feedback,run};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.GateTowerCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

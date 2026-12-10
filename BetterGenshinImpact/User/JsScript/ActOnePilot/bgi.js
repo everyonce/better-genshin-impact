@@ -340,6 +340,16 @@ function actOneFieldArrowSide(o,request,now){
        a.x!==raw[0].x||a.y!==raw[0].y||a.side!==(a.x>960?'right':'left'))return null;
     return a.side;
 }
+// Only the surveyed firing lane may expand a one-use arrow turn. Other
+// locations and unsupported party layouts retain the normal camera search.
+function actOneFieldDirectionPixels(source,initial,side){
+    if(file.isExists('gate-tower-combat.js')){
+        var tower=eval(file.readTextSync('gate-tower-combat.js')+'\nGateTowerCombat;');
+        var dx=tower.searchTurn(source,initial,side);
+        if(dx!==null)return dx;
+    }
+    return side==='right'?200:-200;
+}
 // A post-defeat turn separately requires a recent, measured XP result.
 function actOneCombatSearchSide(o,request,receipt,before,reward,now){
     var side=actOneFieldArrowSide(o,request,now);
@@ -4206,7 +4216,7 @@ function createActOneAdapter(sessionId,options) {
             if(value.mission==='questStep'&&value.step==='actTwoWallAttachmentTiming')names.push('act-two-wall-attachment-timing.js','climb-stamina.js','world-inventory.js','local-pause.js');
             if(value.mission==='questStep'&&value.step==='actTwoWallMicroAscent')names.push('act-two-wall-micro-ascent.js','climb-stamina.js','world-inventory.js','local-pause.js');
             if(value.mission==='questStep'&&['actTwoNativeCombat','actTwoFieldCombat','actTwoNativeGroup','actTwoNativeFinish','actTwoNativeDeadlineProbe'].indexOf(value.step)>=0)names.push('act-two-native-combat.js','world-inventory.js','local-pause.js');
-            if(value.mission==='questStep'&&value.step==='actTwoFieldCombat')names.push('gate-tower-combat.js');
+            if(value.mission==='questStep'&&['actTwoFieldCombat','actTwoFaceFieldEnemy','actTwoFaceRemainingEnemy'].includes(value.step))names.push('gate-tower-combat.js');
             if(value.mission==='questStep'&&value.step==='actTwoInformantCombat')names.push('act-two-informant-combat.js','world-inventory.js','local-pause.js');
             if(value.mission==='navigation'&&value.objective==='Meet Lisa at the temple')names.push('world-inventory.js','local-pause.js');
             if(value.mission==='questStep'&&value.step==='windriseReveal')names.push('windrise-reveal.js','world-inventory.js','local-pause.js','statue-dialogue.js','paused-navigation-anchor.js');
@@ -4569,7 +4579,7 @@ function createActOneAdapter(sessionId,options) {
             checkStop();ready();
             if(!file.writeTextSync(used,JSON.stringify({id:request.id,frameId:initial.frameId,side:side}))||!file.isExists(used))
                 throw new Error('Could not retain the first-contact camera turn');
-            var dx=side==='right'?200:-200,started=Date.now();
+            var dx=actOneFieldDirectionPixels(source,initial,side),started=Date.now();
             events.push({type:'fieldEntryDirectionTurn',frameId:initial.frameId,dx:dx,startedAt:started});
             moveMouseBy(dx,0);await sleep(250);
             var o=await observe(),h=o&&o.hud,p=o&&o.map,stamp=h&&h.captureStamp;
@@ -4602,7 +4612,7 @@ function createActOneAdapter(sessionId,options) {
             // Mark before turning so a refresh or interrupted acknowledgement cannot rotate twice.
             if(!file.writeTextSync(used,JSON.stringify({requestId:request.id,frameId:initial.frameId,rewardFrameId:rf,side:side}))||!file.isExists(used))
                 throw new Error('Could not retain the one-use direction receipt');
-            var dx=side==='right'?200:-200;
+            var dx=actOneFieldDirectionPixels(source,initial,side);
             events.push({type:'fieldCombatDirectionTurn',combatRequestId:id,frameId:initial.frameId,dx:dx,startedAt:Date.now()});
             moveMouseBy(dx,0);await sleep(250);var after=await observe();
             return {status:'completed',turnSent:true,side:side,dx:dx,frameId:after.frameId};

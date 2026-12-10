@@ -269,6 +269,38 @@ test('recorded tower defeat takes three two-axis sight corrections and one charg
  assert.deepEqual(events,[['VK_R',11],['look',12,28,-155],['look',13,-1,-155],['look',14,6,-122],['release',15]]);
 });
 
+// Reproduce the R78 hit that closed the sight in frame 30. Times and rail positions
+// come from the captures relative to frame 25. No screenshots or account ID are needed.
+test('a hit interrupts the charge, then Amber sights again before her one centered shot',async()=>{
+ const source=structuredClone(missBefore),origin=source.timestamp,events=[];
+ source.frameId=25;source.hud.captureStamp={...source.hud.captureStamp,frameId:25,capturedAt:origin-393};
+ const captures=[
+  [963,497,911,160,65,6],[1617,1152],[2287,1817,921,334,63,4],[2910,2474,929,402.5,64,3],
+  [3479,3096,866,463.5,62,5],[4347,3914,924,473.5,62,5],[5282,4828,936,466,63,4],
+  [5918,5466,924,488.5,61,5],[6798,6359,918,494,62,4],[7794,7291],[8545,7988]
+ ];
+ let now=origin,n=25;
+ const result=await tower.aimedVolley(source,{...ctx(source),now:()=>now,deadline:now+35000,
+  checkStop(){},sleep:async ms=>{now+=ms;},original:()=>true,
+  key:async(k,f)=>events.push([k,f.frameId]),look:(x,y,f)=>events.push(['look',f.frameId,x,y]),
+  shoot:async f=>events.push(['release',f.frameId]),observe:async()=>{
+   const [time,captured,left,y,width,height]=captures.shift(),f=structuredClone(source);
+   f.frameId=++n;now=origin+time;f.timestamp=now;
+   f.hud.captureStamp={...f.hud.captureStamp,frameId:n,capturedAt:origin+captured};
+   f.hud.health={current:n>=30&&n<=34?1793:1809,max:1809};f.hud.groundControls=n===30;
+   f.hud.bowAimBars=width?[{left,y,width,height}]:[];
+   f.ocr=[{text:'R',x:n===30?1584:1712,y:1028}];
+   if(n===30)f.ocr.push({text:'Amber',x:1664,y:355},{text:'Kaeya',x:1690,y:433},
+    {text:'2',x:1858,y:355},{text:'3',x:1852,y:441});
+   return f;
+  }});
+ assert.equal(result.aim.error,undefined);
+ assert.deepEqual(events,[['VK_R',25],['look',26,-10,-155],['look',27,0,-110],['look',28,-4,-135],
+  ['look',29,1,-155],['VK_R',30],['look',32,6,-37],['release',33],['VK_R',36]]);
+ assert.equal(result.aim.shots.length,1);
+ assert.ok(result.aim.shots[0].startedAt-origin-3479>=1500);
+});
+
 test('aimed bow tracks the head below a wounded HP rail independent of the remaining fill',()=>{
  const frame=structuredClone(missBefore);
  frame.hud.bowAimBars=[{left:927,y:485,width:13,height:4}];

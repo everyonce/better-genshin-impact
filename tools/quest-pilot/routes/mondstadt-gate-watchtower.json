@@ -1,6 +1,7 @@
 {
   "objective": "Explore for Adventure Rank",
   "teleportTo": "mondstadt-gate",
+  "waypointsPerLeg": 3,
   "startNear": {
     "map": "Teyvat",
     "x": -1120.63,

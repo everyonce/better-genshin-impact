@@ -723,19 +723,26 @@ def parse_args(argv=None):
 
 
 def exploration_legs(route):
-    """Cut only free exploration at its four-waypoint native limit, retaining the source order."""
-    points = route.get('waypoints') if isinstance(route, dict) else None
-    if (not isinstance(points, list) or len(points) <= 4
-            or route.get('objective') != 'Explore for Adventure Rank'):
+    """Split free exploration in source order, optionally budgeting fewer points per leg."""
+    if not isinstance(route, dict):
         return [route]
-    require(len(points) <= 80, 'The expanded plan exceeds twenty canonical route legs.')
+    explore = route.get('objective') == 'Explore for Adventure Rank'
+    size = route.get('waypointsPerLeg', 4)
+    if 'waypointsPerLeg' in route:
+        require(explore and type(size) is int and 1 <= size <= 4,
+                'waypointsPerLeg must be an integer from 1 to 4 on a free exploration route.')
+    points = route.get('waypoints')
+    if not explore or not isinstance(points, list) or len(points) <= size:
+        return [route]
+    require(len(points) <= 20 * size, 'The expanded plan exceeds twenty canonical route legs.')
     legs = []
-    for start in range(0, len(points), 4):
-        leg = dict(route, waypoints=points[start:start + 4])
+    for start in range(0, len(points), size):
+        leg = dict(route, waypoints=points[start:start + size])
+        leg.pop('waypointsPerLeg', None)
         if start:
             leg.pop('teleportTo', None)
             leg.pop('startNear', None)
-        if start + 4 < len(points):
+        if start + size < len(points):
             leg.pop('talkTo', None)
         legs.append(leg)
     return legs
@@ -761,13 +768,15 @@ def snapshot_routes(sources, output, route_cli, *, broker_leg_limit=20):
             originals.append(dict(path=str(saved), original=original, sha256=hashlib.sha256(data).hexdigest(),
                                   firstLeg=len(routes), legCount=len(legs)))
             files.append((saved, data))
-        for index, leg in enumerate(legs):
+        offset = 0
+        for leg in legs:
             route_cli.validate_route(leg)
             path = output / ('route-%03d.json' % (len(routes) + 1))
             payload = leg_bytes(leg) if split else data
             record = dict(path=str(path), sha256=hashlib.sha256(payload).hexdigest(), original=original)
             if split:
-                record.update(sourceSnapshot=str(saved), firstWaypoint=index * 4)
+                record.update(sourceSnapshot=str(saved), firstWaypoint=offset)
+                offset += len(leg['waypoints'])
             files.append((path, payload))
             routes.append(record)
     require(len(routes) <= broker_leg_limit, 'Combined route deadlines exceed the one-hour RDP command limit.')
@@ -789,16 +798,18 @@ def verify_split_routes(config):
         first, count = original['firstLeg'], original['legCount']
         require(type(first) is int and type(count) is int and count == len(expected) > 1
                 and 0 <= first <= len(routes) - count, 'Invalid exploration leg range.')
+        offset = 0
         for index, expected_leg in enumerate(expected):
             ordinal = first + index
             record = routes[ordinal]
             payload = leg_bytes(expected_leg)
             require(ordinal not in verified and record.get('original') == original['original']
-                    and record.get('sourceSnapshot') == original['path'] and record.get('firstWaypoint') == index * 4
+                    and record.get('sourceSnapshot') == original['path'] and record.get('firstWaypoint') == offset
                     and hashlib.sha256(payload).hexdigest() == record['sha256']
                     and Path(record['path']).read_bytes() == payload,
                     'Exploration leg differs from the archived waypoint sequence.')
             verified.add(ordinal)
+            offset += len(expected_leg['waypoints'])
     require(verified == {i for i, r in enumerate(routes) if 'sourceSnapshot' in r},
             'A derived exploration leg has no corresponding original.')
 

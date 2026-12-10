@@ -24,7 +24,7 @@ An optional `teleportTo` field in a route JSON selects `temple-of-the-lion`, `mo
 
 The launcher discovers the connected child and verifies the running game against BetterGI’s configured executable, Windows session, window, and process start time. Use `--process-id PID` to select a child when several are connected. It uses Node from the console PATH. Use `--node PATH` to select an installed `node.exe`.
 
-- Repeat `--route PATH` for a sequence. Exploration routes with more than four waypoints split automatically into ordered legs of up to four. The combined plan can have up to 20 legs on one pilot. Each leg starts after the previous one verifies arrival and has its own route deadline. A split route teleports and checks its starting position once, and talks to its NPC after the final waypoint. A verified inventory handoff lets the next route skip an extra menu transition.
+- Repeat `--route PATH` for a sequence. Free exploration routes split automatically into ordered legs of up to four waypoints. Set `waypointsPerLeg` to an integer from 1 to 4 to reserve more time for an encounter. The combined plan can have up to 20 legs on one pilot. Each leg starts after the previous one verifies arrival and has its own route deadline. A split route teleports and checks its starting position once, and talks to its NPC after the final waypoint. A verified inventory handoff lets the next route skip an extra menu transition.
 - Use `--allow-field-combat` to engage measured enemies during exploration. Use `--allow-dialogue` for routes that support dialogue and `--continue-objective TEXT` for each subsequent quest objective you want to follow.
 - Use `--stop-file PATH` to choose a stop signal. Creating that file during the run requests a stop. Choose a fresh progress filename for each run.
 
@@ -69,10 +69,10 @@ If a retired run stopped immediately after a verified defeat, use `--resume-afte
 
 ## Test the Mondstadt watchtower
 
-Run the gate road through the archer's platform and continue to the waypoint beyond it. With the archer present, BetterGI selects Amber, enters bow aim, corrects both screen axes and checks the live target and experience award. A previously cleared camp follows the same route without an attack. The encounter archive includes the bow-sight and arrow-release frames when a shot occurs.
+The gate road splits after the third waypoint. This gives the encounter and the two remaining checkpoints their own time and navigation budget. If Kaeya clears enemies on the ground, two matching warnings in the firing lane can turn the camera back toward the tower. BetterGI needs a visible, centered target in a fresh sight frame before releasing a charged arrow. It restores Kaeya and checks for clear ground before walking again. With the archer present, BetterGI selects Amber, enters bow aim, corrects both screen axes and checks the live target and experience award. A previously cleared camp follows the same route without an attack. The encounter archive includes the bow-sight and arrow-release frames when a shot occurs.
 
 ```powershell
-python -B tools/quest-pilot/run-rdp-route.py --route tools/quest-pilot/routes/mondstadt-gate-watchtower.json --progress artifacts/tower-run-01.json --expected-uid YOUR_GAME_UID --allow-field-combat --gpu-adviser --continuous --save-encounter-frames --deadline-ms 180000
+python -B tools/quest-pilot/run-rdp-route.py --route tools/quest-pilot/routes/mondstadt-gate-watchtower.json --progress artifacts/tower-run-01.json --expected-uid YOUR_GAME_UID --allow-field-combat --gpu-adviser --continuous --save-encounter-frames --deadline-ms 270000 --max-segments 3
 ```
 
 ## Update idle pilot scripts

@@ -556,6 +556,29 @@ class LauncherTests(unittest.TestCase):
         self.assertIn('Original exploration snapshot', result['error'])
         self.assertEqual(fixture.commands, [])
 
+    def test_watchtower_reserves_a_fresh_budget_for_the_two_points_past_the_camp(self):
+        source = Path(launcher.__file__).with_name('routes') / 'mondstadt-gate-watchtower.json'
+        routes, originals = launcher.snapshot_routes([source], self.root / 'gate', self.canonical())
+        config = dict(routes=routes, splitRoutes=originals)
+        launcher.verify_split_routes(config)
+        a, b = [launcher.read(r['path']) for r in routes]
+        self.assertEqual([r['firstWaypoint'] for r in routes], [0, 3])
+        self.assertEqual([len(r['waypoints']) for r in (a, b)], [3, 2])
+        self.assertEqual(a['waypoints'] + b['waypoints'], launcher.read(source)['waypoints'])
+        self.assertEqual(a['teleportTo'], 'mondstadt-gate')
+        self.assertNotIn('teleportTo', b)
+        self.assertNotIn('startNear', b)
+        routes[1]['firstWaypoint'] = 4
+        with self.assertRaisesRegex(RuntimeError, 'archived waypoint sequence'):
+            launcher.verify_split_routes(config)
+
+    def test_leg_size_cannot_override_the_native_limit_or_split_a_quest(self):
+        for value in [0, 5, -1, True, 3.5, None, '3']:
+            with self.subTest(value=value), self.assertRaisesRegex(RuntimeError, 'waypointsPerLeg'):
+                launcher.exploration_legs(dict(objective='Explore for Adventure Rank', waypointsPerLeg=value))
+        with self.assertRaisesRegex(RuntimeError, 'waypointsPerLeg'):
+            launcher.exploration_legs(dict(objective='Talk to Kaeya', waypointsPerLeg=3))
+
     def test_non_exploration_route_retains_its_existing_waypoint_limit_and_original_bytes(self):
         fixture = Fixture(self.root)
         source = Path(fixture.config['routes'][0]['path'])

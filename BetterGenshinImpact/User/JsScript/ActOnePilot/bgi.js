@@ -1,3 +1,11 @@
+// A level-one tower can pass behind the left quest crop during a camp turn.
+// Keep the raw rectangles and require an independent threat in the same image.
+function actTwoCampLevelLabel(rows,pos,scan){
+    return !!(pos&&pos.map==='Teyvat'&&Math.hypot(pos.x+1183,pos.y-2200)<=16&&
+        scan&&scan.state==='threat'&&scan.acceptedCount>=1&&rows&&rows.length===1&&
+        rows.every(r=>/^Lv[.]?\s*1$/.test(String(r.text).trim())&&r.x>=100&&
+            r.width>=15&&r.width<=100&&r.x+r.width<=695&&r.height>=8&&r.height<=38&&r.y>=230&&r.y<315));
+}
 function actTwoGroundObjectiveRows(rows){return rows.length&&rows.every(r=>Number.isFinite(r.x)&&Number.isFinite(r.y)&&Number.isFinite(r.width)&&r.x>=350&&r.x+r.width<=695&&r.y>=230&&r.y<315)?[]:rows;}
 function actTwoWindSealAmberGround(rows,h){const p=h&&h.health;return !!(h&&h.groundControls&&!h.climbing&&!h.auto&&!h.journal&&!h.bigMap&&!h.dialogueReady&&!h.choice&&p&&p.max===1733&&p.current>=1733*.85&&p.current<=1733&&rows.some(r=>String(r.text).replace(/\s/g,'')==='EyeoftheStorm'&&r.x>=800&&r.x<=900&&r.y<=45)&&rows.some(r=>r.text.trim()==='Restless Pure Elemental'&&r.x>=800&&r.x<=900&&r.y>=40&&r.y<=75)&&rows.some(r=>/^Lv\.?\s*9$/.test(r.text.trim())&&r.x>=680&&r.x<=730&&r.y>=65&&r.y<=100)&&actTwoOriginalAccount(rows));}
 function actTwoWindSealLevelCropNeeded(rows){return rows.some(r=>String(r.text).replace(/\s/g,'')==='EyeoftheStorm'&&r.x>=800&&r.x<=900&&r.y<=45)&&rows.some(r=>r.text.trim()==='Restless Pure Elemental'&&r.x>=800&&r.x<=900&&r.y>=40&&r.y<=75)&&!rows.some(r=>/^Lv\.?\s*\d+$/.test(r.text.trim())&&r.x>=680&&r.x<=730&&r.y>=65&&r.y<=100);}
@@ -319,6 +327,40 @@ function actOneWarningArrow(candidate,shapes){
        inner.width<10||inner.width>19||inner.height<7||inner.height>18||inner.area<42||inner.area>97||
        Math.abs(ix-28)>3||Math.abs(iy-24)>3||Math.abs(oy-iy)>7||side*(ox-ix)<5||side*(ox-ix)>14)return null;
     return {kind:'single-hostile-direction-arrow',side:side>0?'right':'left',x:c.x,y:c.y};
+}
+// On grass the health-color mask can split one warning into several red contours.
+// Probe only a compact cluster on the ring. Keep the wide health rails and other markers separate.
+function actOneWarningCluster(parts){
+    if(!parts.length||parts.length>6)return null;
+    var x0=1920,y0=1080,x1=0,y1=0;
+    for(var i=0;i<parts.length;i++){
+        var p=parts[i];
+        if(![p.x,p.y,p.width,p.height].every(Number.isFinite)||p.width<2||p.height<2||
+           p.width>32||p.height>34||p.width>=3*p.height)return null;
+        x0=Math.min(x0,p.x-p.width/2);y0=Math.min(y0,p.y-p.height/2);
+        x1=Math.max(x1,p.x+p.width/2);y1=Math.max(y1,p.y+p.height/2);
+    }
+    if(x1-x0>36||y1-y0>35)return null;
+    var x=Math.round((x0+x1)/2),y=Math.round((y0+y1)/2);
+    return Math.abs(x-960)>=390&&Math.abs(y-540)<=230&&Math.abs(Math.hypot(x-960,y-540)-495)<=42?{x:x,y:y}:null;
+}
+// Recenter the measured chevron and diamond for the same shape checks as a single marker.
+// Every original fragment must fit one of these pieces. This grants a camera look only.
+function actOneJoinedWarning(parts,origin,shapes){
+    var pair=shapes.filter(function(s){return s.area>=4;}).sort(function(a,b){return b.area-a.area;});
+    if(pair.length!==2||!parts.every(function(p){
+        return pair.some(function(s){
+            return Math.abs(p.x-(origin.x-28+s.x+s.width/2))+p.width/2<=s.width/2+1&&
+                Math.abs(p.y-(origin.y-24+s.y+s.height/2))+p.height/2<=s.height/2+1;
+        });
+    }))return null;
+    var inner=pair[1],dx=inner.x+inner.width/2-28,dy=inner.y+inner.height/2-24;
+    var diamond={x:origin.x+dx,y:origin.y+dy,width:inner.width,height:inner.height,
+        rectangularity:inner.area/((inner.width-1)*(inner.height-1))};
+    var arrow=actOneWarningArrow(diamond,pair.map(function(s){
+        return {x:s.x-dx,y:s.y-dy,width:s.width,height:s.height,area:s.area};
+    }));
+    return arrow?{arrow:arrow,diamond:diamond}:null;
 }
 // Both camera searches require a direction shape from one current native capture.
 function actOneFieldArrowSide(o,request,now){
@@ -3453,20 +3495,22 @@ function createActOneAdapter(sessionId,options) {
         }
         if(receipt)return receipt.actualHoldMs;
     }
-    // Restrict the warning-color measurement to the one ambiguous field component.
-    function readHostileDirection(img,c){
+    // Restrict the warning-color measurement to one compact group of ambiguous components.
+    function readHostileDirection(img,c,parts){
         if(!c||!Number.isFinite(c.x)||!Number.isFinite(c.y)||Math.abs(c.x-960)<390||
-           Math.abs(Math.hypot(c.x-960,c.y-540)-495)>42||c.width<10||c.width>20||c.height<7||c.height>18)return null;
+           Math.abs(Math.hypot(c.x-960,c.y-540)-495)>42||!parts&&(c.width<10||c.width>20||c.height<7||c.height>18))return null;
         var crop=null,mask=null,C=OpenCvSharp.OpenCvSharp;
         try{
             crop=img.deriveCrop(Math.round(c.x)-28,Math.round(c.y)-24,57,49);
-            mask=actOneWarningPinkMask(crop.srcMat,C);
+            // The brighter green and blue channels link a fragmented, sunlit chevron.
+            mask=parts?crop.srcMat.inRange(new C.Scalar(82,75,245),new C.Scalar(122,118,255)):
+                actOneWarningPinkMask(crop.srcMat,C);
             var contours=mask.findContoursAsArray(C.RetrievalModes.External,C.ContourApproximationModes.ApproxSimple);
             var count=contours.length===undefined?contours.Length:contours.length,shapes=[];
             if(!Number.isInteger(count)||count>24)return null;
             for(var i=0;i<count;i++){var b=C.Cv2.boundingRect(contours[i]);
                 shapes.push({x:Number(b.x),y:Number(b.y),width:Number(b.width),height:Number(b.height),area:Number(C.Cv2.contourArea(contours[i],false))});}
-            return actOneWarningArrow(c,shapes);
+            return parts?actOneJoinedWarning(parts,c,shapes):actOneWarningArrow(c,shapes);
         }finally{dispose(mask);dispose(crop);}
     }
     function readRows(img, x, y, w, h) {
@@ -3753,7 +3797,7 @@ function createActOneAdapter(sessionId,options) {
         // A few warm roof or sign pixels can enter the fringe of the red health threshold.
         // Require every red-threshold pixel in the tiny box to be dim orange and the surrounding
         // two-pixel rim to be predominantly warm material. A single UI-red pixel keeps it unresolved.
-        function warmTerrainEvidence(bar){
+        function warmTerrainEvidence(bar,roof){
             var w=bar.width,h=bar.height,x=bar.x-w/2,y=bar.y-h/2,cv=OpenCvSharp.OpenCvSharp;
             var inner=null,outer=null;
             function count(crop,lo,hi){
@@ -3763,14 +3807,25 @@ function createActOneAdapter(sessionId,options) {
             try{
                 inner=img.deriveCrop(x,y,w,h);
                 var red=count(inner,[75,75,230],[110,110,255]);
-                if(!Number.isInteger(red)||red<1||red>20||red>w*h)return null;
+                if(!Number.isInteger(red)||red<1||red>(roof?256:20)||red>w*h)return null;
+                // Denser sunset streaks have a darker green channel. Keep blue below
+                // 85 in that band so dim pink health pixels cannot qualify.
                 var warm=count(inner,[75,102,230],[90,110,240]);
+                if(roof&&warm!==red){
+                    // Stronger light raises R toward 255. These disjoint ranges
+                    // still require G to exceed B by at least 13, unlike a pink UI core.
+                    warm+=count(inner,[75,97,230],[84,101,255])+
+                        count(inner,[75,92,230],[79,96,255])+count(inner,[75,102,241],[88,110,255]);
+                }
                 if(warm!==red)return null;
                 outer=img.deriveCrop(x-2,y-2,w+4,h+4);
-                var total=(w+4)*(h+4),rim=total-w*h,material=count(outer,[40,80,180],[105,145,245]);
+                // Sunset on the surveyed roofs leaves a longer, sparse orange fringe.
+                // The whole fringe must be orange and most of its rim must still be warm material.
+                var total=(w+4)*(h+4),rim=total-w*h;
+                var material=roof?count(outer,[40,80,155],[125,160,245]):count(outer,[40,80,180],[105,145,245]);
                 // Subtract the entire inner box, giving a lower bound on warm pixels outside the red fragment.
-                if(!Number.isInteger(material)||material>total||material-w*h<rim*.8)return null;
-                return {x:bar.x,y:bar.y,redPixels:red,warmRedPixels:warm,warmRimMinimum:material-w*h,rimPixels:rim};
+                if(!Number.isInteger(material)||material>total||material-w*h<rim*(roof ? .65:.8))return null;
+                return {x:bar.x,y:bar.y,redPixels:red,warmRedPixels:warm,warmRimMinimum:material-w*h,rimPixels:rim,cityRoof:!!roof};
             }finally{dispose(outer);dispose(inner);}
         }
         // From the fountain the Good Hunter oven lies just left of Mikhail. Its flicker
@@ -3897,6 +3952,9 @@ function createActOneAdapter(sessionId,options) {
                 // and same-image level-anchored depleted bars remain candidates, never silently clear.
                 enemyBarDiagnostic.flameTips=[];
                 var terrainReads=0,glowReads=0;
+                // Only the city waypoint, fountain and guild corridor share this roof palette.
+                var cityStreet=position&&position.map==='Teyvat'&&Number.isFinite(position.x)&&Number.isFinite(position.y)&&
+                    position.x>=-919&&position.x<=-863&&Math.abs(position.y-position.x-3149)<=9;
                 enemyBarDiagnostic.fieldCandidates=candidates.filter(function(bar){
                     if(actOneOutdoorEnemyBarCandidate(bar,rows))return true;
                     // In a camp flame, a short red tip sits above a bright orange plume.
@@ -3911,10 +3969,14 @@ function createActOneAdapter(sessionId,options) {
                             return false;
                         }
                     }
-                    if(terrainReads<8&&bar.width<=8&&bar.height<=9&&bar.rectangularity<=.65&&
+                    // The level and rail checks above always win. Leave warning-ring icons untouched.
+                    var roof=cityStreet&&bar.height<=20&&bar.width<=40&&
+                        (bar.rectangularity<=.5||bar.width<=15&&bar.height<=9&&bar.rectangularity<=.7)&&
+                        Math.abs(Math.hypot(bar.x-960,bar.y-540)-495)>42;
+                    if(terrainReads<(roof?16:8)&&(roof||bar.width<=8&&bar.height<=9&&bar.rectangularity<=.65)&&
                        bar.x>=350&&bar.x<=1600){
                         terrainReads++;
-                        var terrain=warmTerrainEvidence(bar);
+                        var terrain=warmTerrainEvidence(bar,roof);
                         if(terrain){
                             if(!enemyBarDiagnostic.warmTerrain)enemyBarDiagnostic.warmTerrain=[];
                             enemyBarDiagnostic.warmTerrain.push(terrain);
@@ -4601,9 +4663,23 @@ function createActOneAdapter(sessionId,options) {
             }
             if(!side||source.frameId!==request.expectedFrameId||actOneFieldArrowSide(source,request,source.timestamp)!==side||
                !matchingGround(source)||!matchingGround(initial)||now-source.timestamp>3500||
-               source.timestamp>=initial.hud.captureStamp.capturedAt||source.hud.health.current!==initial.hud.health.current||
+               source.timestamp>=initial.hud.captureStamp.capturedAt||
                source.hud.health.max!==initial.hud.health.max||Math.hypot(source.map.x-initial.map.x,source.map.y-initial.map.y)>2)
                 return {status:'completed',turnSent:false};
+            if(source.hud.health.current!==initial.hud.health.current){
+                // A gate arrow hit between the passive frame and this request. Only a
+                // small isolated hit on the surveyed approach earns one more observation.
+                var lost=source.hud.health.current-initial.hud.health.current;
+                if(lost<=0||lost>initial.hud.health.max*.02||Math.hypot(initial.map.x+1180,initial.map.y-2189)>4.5||
+                   Math.abs(actOneFieldDirectionPixels(source,initial,side))<=200)return {status:'completed',turnSent:false};
+                source=initial;
+                checkStop();await sleep(120);initial=await observe();now=Date.now();
+                if(actOneFieldArrowSide(initial,request,now)!==side||!matchingGround(initial)||
+                   initial.frameId!==source.frameId+1||initial.hud.captureStamp.capturedAt<=source.timestamp||
+                   now-source.timestamp>1800||source.hud.health.current!==initial.hud.health.current||
+                   source.hud.health.max!==initial.hud.health.max||
+                   Math.abs(actOneFieldDirectionPixels(source,initial,side))<=200)return {status:'completed',turnSent:false};
+            }
             checkStop();ready();
             if(!file.writeTextSync(used,JSON.stringify({id:request.id,frameId:initial.frameId,side:side}))||!file.isExists(used))
                 throw new Error('Could not retain the first-contact camera turn');
@@ -9886,6 +9962,20 @@ function createActOneAdapter(sessionId,options) {
             var row = matches[0]; events.push({ type: 'dialogueChoice', label: label, frameId: lastObservation.frameId, startedAt: Date.now() });
             click(Math.round(row.x + row.width / 2), Math.round(row.y + row.height / 2));
         },
+        // Fixed downward camera motion for a stationary, double-checked city view.
+        // It cannot authorize walking. The controller still needs a new clear capture.
+        lowerCityView: function(o,sourceGuard) {
+            checkStop();ready();
+            if(!request||request.mission!=='questStep'||request.step!=='explorationWaypointRelook'||
+               typeof sourceGuard!=='function'||!lastObservation||o.session!==request.session||
+               lastObservation.frameId!==o.frameId)throw new Error('Current city camera request required');
+            sourceGuard();
+            // A 550-unit pitch moved the near roof by 245 image pixels. Double
+            // that travel to move its 465px-high edge above the field detector.
+            var dy=1100;
+            events.push({type:'lowerCityView',dy:dy,frameId:o.frameId,startedAt:Date.now()});
+            moveMouseBy(0,dy);
+        },
         rotate: function (dx,sourceGuard) {
             checkStop(); if (!Number.isInteger(dx) || Math.abs(dx) > 750) throw new Error('Invalid rotation');
             if(lisaNavigationRequest()){
@@ -10485,9 +10575,22 @@ function createActOneAdapter(sessionId,options) {
                                 groundEnemy.candidateCount?'ambiguous':'clear';
                             groundEnemy.reason=enemyBarDiagnostic.overloaded?'detector_overloaded':hud.enemyBars.length?
                                 'outdoor_bar_candidates':groundEnemy.candidateCount?'unanchored_bar_shaped_components':'no_bar_shaped_components';
-                            if(groundEnemy.state==='ambiguous'&&groundEnemy.candidateCount===1&&enemyBarDiagnostic.fieldCandidates){
-                                try{var arrow=readHostileDirection(img,enemyBarDiagnostic.fieldCandidates[0]);if(arrow)hud.hostileDirectionArrow=arrow;}
-                                catch(arrowError){/* An unreadable marker grants no camera action. */}
+                            if(groundEnemy.state==='ambiguous'&&enemyBarDiagnostic.fieldCandidates){
+                                try{
+                                    var parts=enemyBarDiagnostic.fieldCandidates;
+                                    var arrow=parts.length===1&&readHostileDirection(img,parts[0]);
+                                    if(arrow)hud.hostileDirectionArrow=arrow;
+                                    else{
+                                        var origin=actOneWarningCluster(parts);
+                                        var joined=origin&&readHostileDirection(img,origin,parts);
+                                        if(joined){
+                                            enemyBarDiagnostic.warningFragments=parts;
+                                            enemyBarDiagnostic.fieldCandidates=[joined.diamond];
+                                            groundEnemy.candidateCount=1;
+                                            hud.hostileDirectionArrow=joined.arrow;
+                                        }
+                                    }
+                                }catch(arrowError){/* An unreadable marker grants no camera action. */}
                             }
                         }catch(groundEnemyError){
                             hud.enemyBars=[];hud.enemyBarDiagnostic=enemyBarDiagnostic;
@@ -10500,6 +10603,10 @@ function createActOneAdapter(sessionId,options) {
                 // This is neither compositor acquisition time nor evidence of physical input delivery.
                 if(towerGroundRequested)hud.bowAimBars=bowAimBars(img);
                 hud.captureStamp = { session: session, frameId: frame, capturedAt: t0, source: 'game-capture-start' };
+                if(groundEnemyRequested&&actTwoCampLevelLabel(objectiveRows,pos,hud.enemyBarObservation)){
+                    hud.groundObjectiveIgnored=objectiveRows;
+                    hud.objectives=[];
+                }
                 lastObservation = { session: session, frameId: frame, timestamp: Date.now(), capturedAt: t0, screenshotPath: png, ocr: rows, map: trackQuest ? null : pos, mapDiagnostic:mapDiagnostic, hud: hud,
                     // ocrMs is a legacy cumulative window and can overlap later PNG/map work on fallback paths.
                     // ocrFindMultiMs times only OCR findMulti calls; it excludes image preparation and postprocessing.
@@ -10535,3 +10642,4 @@ if(typeof module!=='undefined'&&module.exports){module.exports.windSealLevelCrop
 if(typeof module!=='undefined'&&module.exports)module.exports.windSealAmberGround=actTwoWindSealAmberGround;
 
 if(typeof module!=='undefined'&&module.exports)module.exports.groundObjectiveRows=actTwoGroundObjectiveRows;
+if(typeof module!=='undefined'&&module.exports)module.exports.campLevelLabel=actTwoCampLevelLabel;

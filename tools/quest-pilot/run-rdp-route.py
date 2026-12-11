@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -578,7 +579,8 @@ def run_worker(config, *, control, rdp, execute=execute_route, game_probe=foregr
         if config.get('saveEncounterFrames'):
             try:
                 evidence = load('_rdp_encounter_evidence', Path(__file__).with_name('encounter_evidence.py'))
-                archive = evidence.EncounterArchive(pilot, output, FILE_PROTOCOL, save)
+                archive = evidence.EncounterArchive(pilot, output, FILE_PROTOCOL, save,
+                    gate_circuit=config.get('gateCircuit') is True)
                 state['encounterEvidence'] = archive.summary
             except Exception as exc:
                 state['encounterEvidence'] = dict(error=str(exc))
@@ -631,6 +633,12 @@ def run_worker(config, *, control, rdp, execute=execute_route, game_probe=foregr
             previous_progress = leg_progress
             if adviser:
                 adviser.check_alive()
+        if config.get('gateCircuit'):
+            # Travel and the full encounter test are separate outcomes. Always retire
+            # the same owned pilot, including when the camp has yet to respawn.
+            state['canonicalStatus'] = 'arrived'
+            route_cli = load('_gate_circuit_route', Path(__file__).with_name('act-one-route.py'))
+            state['gateCircuit'] = verify_gate_circuit(config, state, output, pilot, route_cli)
         terminal_status = 'arrived'
     except Exception as error:
         state['error'] = str(error)
@@ -700,6 +708,9 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     plan = parser.add_mutually_exclusive_group(required=True)
     plan.add_argument('--route', action='append', type=Path)
+    plan.add_argument('--watchtower-roundtrip', action='store_true',
+                      help='Test the gate, live archer, Katheryne and return on one GPU-assisted pilot. '
+                           'Requires --allow-field-combat and --allow-dialogue.')
     plan.add_argument('--resume-after-defeat', type=Path, metavar='RUN.rdp',
                       help='Continue remaining waypoints from a retired run with verified combat EXP and clear ground.')
     parser.add_argument('--progress', type=Path, required=True)
@@ -714,12 +725,23 @@ def parse_args(argv=None):
     parser.add_argument('--allow-dialogue', action='store_true')
     parser.add_argument('--continue-objective', action='append', default=[])
     parser.add_argument('--stop-file', action='append', type=Path, default=[])
-    parser.add_argument('--deadline-ms', type=int, default=90000,
-                        help='Per controller leg in milliseconds (1000–300000, default 90000).')
+    parser.add_argument('--deadline-ms', type=int,
+                        help='Per leg in milliseconds (1000–300000, default 90000 or 270000 for the gate circuit).')
     parser.add_argument('--max-segments', type=int, default=3)
     parser.add_argument('--process-id', type=int, help='Disambiguate an already running child; never starts an application')
     parser.add_argument('--node', type=Path, help='Existing Node executable; defaults to Node on the console PATH')
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.deadline_ms is None:
+        args.deadline_ms = 270000 if args.watchtower_roundtrip else 90000
+    if args.watchtower_roundtrip:
+        if not args.allow_field_combat or not args.allow_dialogue:
+            parser.error('--watchtower-roundtrip requires --allow-field-combat and --allow-dialogue')
+        args.gpu_adviser = args.save_encounter_frames = args.continuous = True
+        routes = Path(__file__).with_name('routes')
+        args.route = [routes/('mondstadt-' + name + '.json') for name in (
+            'gate-watchtower', 'waypoint-to-fountain', 'fountain-to-guild-street',
+            'guild-street-to-katheryne', 'katheryne-to-guild-street', 'return-to-gate')]
+    return args
 
 
 def exploration_legs(route):
@@ -814,6 +836,18 @@ def verify_split_routes(config):
             'A derived exploration leg has no corresponding original.')
 
 
+def archived_frame(directory, session, entry):
+    """Verify both original files at the expected location before using an archived capture."""
+    stem = 'frame-%04d' % entry['frameId']
+    for ext in ('png','json'):
+        path = directory/'encounters'/session/stem/(stem+'.'+ext)
+        require(path.resolve() == path and path.is_relative_to(directory)
+                and (directory/entry[ext]).resolve() == path, 'Archived frame path changed.')
+        data = path.read_bytes()
+        require(hashlib.sha256(data).hexdigest() == entry[ext+'Sha256'], 'Archived capture hash changed.')
+    return json.loads(data)
+
+
 def archived_tower_defeat(directory, row, expected_uid, route_cli, receipt_bytes):
     """Recheck the retained native before, XP and clear frames when the live capture ring has expired."""
     req = row['request']
@@ -832,21 +866,100 @@ def archived_tower_defeat(directory, row, expected_uid, route_cli, receipt_bytes
     needed = {chunks[0]['beforeFrameId'],chunks[0]['afterFrameId'],clear}
     if not needed.issubset(available):
         return None
-    frames = {}
-    for number in needed:
-        entry = available[number]
-        stem = 'frame-%04d' % number
-        for ext in ('json','png'):
-            path = directory/'encounters'/req['session']/stem/(stem+'.'+ext)
-            require(path.resolve() == path and (directory/entry[ext]).resolve() == path, 'Archived fight frame path changed.')
-            data = path.read_bytes()
-            require(hashlib.sha256(data).hexdigest() == entry[ext+'Sha256'], 'Archived fight capture hash changed.')
-            if ext == 'json':
-                frames[number] = json.loads(data)
+    frames = {number:archived_frame(directory, req['session'], available[number]) for number in needed}
     witness = route_cli.field_combat_feedback(row,expected_uid,frames.__getitem__,retained_clear_frame=clear)
     if witness and witness['measuredClear']:
         return witness,frames[clear]['map']
     return None
+
+
+def verify_gate_circuit(config, state, output, pilot, route_cli):
+    """Join one fresh tower defeat, the named conversation and the final measured gate return."""
+    session, uid = state['session'], config['expectedUid']
+    legs = [read(leg['progress']) for leg in state['legs']]
+    require([p['nextWaypointIndex'] for p in legs] == [3,2,1,1,1,1,1]
+            and all(p['session'] == session and p['expectedUid'] == uid and p['status'] == 'arrived'
+                    and p.get('pending') is None for p in legs), 'Incomplete or mixed gate circuit.')
+    previous = 0
+    for leg in legs:
+        for row in leg['records']:
+            req, rec = row['request'], row['receipt']
+            require(req['session'] == rec['session'] == session and req['id'] == rec['id']
+                    and previous <= req['expectedFrameId'] <= rec['frameId'],
+                    'Gate circuit receipts are out of order or from another pilot.')
+            previous = rec['frameId']
+
+    def native(row):
+        """Match the settled receipt before using any gameplay claims."""
+        raw = FILE_PROTOCOL.request_receipt_path(pilot, session, row['request']['id']).read_bytes()
+        require(json.loads(raw) == row['receipt'], 'Gate circuit native receipt changed.')
+        return raw
+
+    def result(row):
+        """Passive observations do not have a gameplay result."""
+        return row['receipt']['details'].get('result') or {}
+
+    # Visiting an empty camp is useful travel evidence, but cannot pass the fight test.
+    fights = [r for p in legs[:2] for r in p['records']
+              if r['request'].get('step') == 'actTwoFieldCombat'
+              and (result(r).get('gateTower') or {}).get('assessment') == 'defeat']
+    require(len(fights) == 1, 'Travel completed without a unique fresh tower archer defeat.')
+    fight = fights[0]
+    raw = native(fight)
+    witness = archived_tower_defeat(output, fight, uid, route_cli, raw)
+    require(witness is not None, 'Tower EXP and a measured clear field were not retained.')
+    defeat, _ = witness
+    volley = result(fight)['chunks'][0]['aim']
+    releases = [s['frameId'] for s in volley['shots']]
+    keys = [e['frameId'] for e in fight['receipt']['details']['inputEvents'] if e.get('key') == 'VK_LBUTTON']
+    require(1 <= len(releases) <= 3 and releases == sorted(set(releases)) and keys == releases,
+            'Missing or inconsistent bow release.')
+    for frame in releases:
+        targets = [s['target'] for s in volley['samples'] if s['frameId'] == frame and s['sight'] and s['target']]
+        require(len(targets) == 1 and abs(targets[0]['x'] - 960) <= 12 and abs(targets[0]['y'] - 540) <= 14,
+                'Bow release has no centered sight measurement.')
+
+    # Bind every transition to the native capture archive by the immutable receipt hash.
+    talks = [r for r in legs[4]['records'] if r['request']['mission'] == 'dialogue']
+    require(len(talks) == 1, 'Expected one guild conversation.')
+    talk = result(talks[0])
+    require(talk.get('talkTo') == 'Katheryne' and talk.get('status') == 'completed'
+            and talk.get('reason') == 'world_returned', 'Katheryne did not return to the world.')
+    frames = read(output/'encounter-evidence.json')['frames']
+    for row, data, expected in (
+            (fight, raw, releases),
+            (talks[0], native(talks[0]), [talk['interactionFrameId'],talk['greetingFrameId'],
+                                          talk['farewell']['frameId'],talk['worldFrameId']])):
+        digest = hashlib.sha256(data).hexdigest()
+        retained = {e['frameId']: e for e in frames if e['session'] == session and any(
+            u['requestId'] == row['request']['id'] and u['receiptSha256'] == digest for u in e['uses'])}
+        require(set(expected) <= retained.keys(), 'Bow or dialogue captures are missing from this session.')
+        for number in expected:
+            frame = archived_frame(output, session, retained[number])
+            require(frame['session'] == session and frame['frameId'] == number, 'Mixed encounter frame.')
+
+    start, city, back = (legs[i]['teleportArrival'] for i in (0,2,6))
+    end = legs[6]['records'][-1]
+    native(end)
+    proof = result(end)['pauseProof']
+    require(start['destination'] == back['destination'] == 'mondstadt-gate'
+            and city['destination'] == 'mondstadt-city' and proof['verified'] and proof['kind'] == 'inventory'
+            and start['fieldFrameId'] < defeat['attackFrameId'] < releases[0] <= releases[-1]
+            < defeat['rewardFrameId'] < defeat['clearFrameId'] < city['fieldFrameId']
+            < talk['interactionFrameId'] < talk['greetingFrameId'] <= talk['farewell']['frameId']
+            < talk['worldFrameId'] < legs[5]['records'][-1]['receipt']['frameId'] < back['fieldFrameId']
+            <= proof['sourceFrameId'] < proof['pauseFrameId'], 'Unverified gate circuit sequence.')
+    final = read(FILE_PROTOCOL.observation_path(pilot, session, proof['sourceFrameId']))
+    require(final['session'] == session and final['frameId'] == proof['sourceFrameId']
+            and route_cli.source_account_matches(final,uid)
+            and route_cli.ground_scan_is_clear(final, final['timestamp']), 'Return to clear ground unverified.')
+    for pos in (start['position'], final['map']):
+        require(pos['map'] == 'Teyvat' and math.hypot(pos['x']+1120.63,pos['y']-2190.83) <= 5,
+                'Gate circuit endpoints are outside the surveyed gate.')
+    return dict(session=session, waypoints=10, defeat=defeat, releaseFrameIds=releases,
+                kaeyaRestored=result(fight)['gateTower'].get('restored') is True,
+                conversation=talk, finalFrameId=final['frameId'], finalPosition=final['map'],
+                finalHealth=final['hud']['health'], elapsedMs=legs[-1]['finishedAt']-legs[0]['startedAt'])
 
 
 def resume_defeated_route(directory, expected_uid, route_cli):
@@ -947,6 +1060,10 @@ def run(args, *, expected_owner=None, dependencies=None):
                   deadlineMs=args.deadline_ms, maxSegments=args.max_segments, continueObjectives=args.continue_objective,
                   stopFiles=[str(p.resolve()) for p in [progress.parent / 'STOP', progress.with_suffix('.STOP'),
                              output / 'STOP', app / 'User/JsScript/ActOnePilot/STOP', *args.stop_file]])
+    if getattr(args, 'watchtower_roundtrip', False):
+        require(use_gpu and args.allow_field_combat and args.allow_dialogue and args.save_encounter_frames
+                and args.continuous and recovered is None, 'Invalid circuit permissions or partial route.')
+        config['gateCircuit'] = True
     if recovered is not None:
         config['resumedDefeat'] = recovered
     if goal is not None:
@@ -965,6 +1082,9 @@ def run(args, *, expected_owner=None, dependencies=None):
         save(output / 'broker-result.json', broker)
         worker = read(output / 'worker-result.json')
         report['pilotRetired'] = worker.get('pilotRetired') is True
+        if config.get('gateCircuit'):
+            report['canonicalStatus'] = worker.get('canonicalStatus', worker.get('status'))
+            report['gateCircuit'] = worker.get('gateCircuit')
         if use_gpu:
             report['gpuAdviser'] = worker.get('gpuAdviser')
             if worker.get('status') == 'gpu_unverified':

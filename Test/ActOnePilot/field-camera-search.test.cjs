@@ -46,6 +46,24 @@ test('single warning-ring chevron and separate diamond select only the indicated
     assert.equal(ctx.actOneWarningArrow({...cases[1].c,x:1250},cases[1].shapes),null);
 });
 
+// Native OpenCV measurements at the third waypoint. The brighter mask reconstructs the
+// warning that the red scan split into three pieces on the sunlit grass.
+test('rejoin only fragments contained by one verified warning on the ring',()=>{
+    const ctx=vm.createContext({});vm.runInContext(script,ctx);
+    const parts=[{x:448.5,y:555,width:25,height:16},{x:457.5,y:551,width:11,height:6},
+        {x:457.5,y:538.5,width:3,height:5}];
+    const c=ctx.actOneWarningCluster(parts);
+    assert.equal(c.x,450);assert.equal(c.y,550);
+    const shapes=[rect(30,18,16,10,65),rect(14,9,26,28,162.5)];
+    const result=ctx.actOneJoinedWarning(parts,c,shapes);
+    assert.equal(result.arrow.side,'left');assert.equal(result.diamond.x,460);assert.equal(result.diamond.y,549);
+    assert.equal(ctx.actOneWarningCluster([...parts,{...parts[1],x:470,width:19}]),null);
+    assert.equal(ctx.actOneWarningCluster([...parts,{...parts[1],x:1410}]),null);
+    assert.equal(ctx.actOneJoinedWarning([...parts,{...parts[1],x:426}],c,shapes),null);
+    assert.equal(ctx.actOneJoinedWarning(parts,c,[...shapes,rect(3,3,3,4,6)]),null);
+    assert.equal(ctx.actOneJoinedWarning(parts,c,shapes.slice(1)),null);
+});
+
 function harness(left=false,entry=false) {
     let now=10000;
     const tower=fs.readFileSync(path.join(__dirname,'../../BetterGenshinImpact/User/JsScript/ActOnePilot/gate-tower-combat.js'),'utf8');
@@ -82,14 +100,16 @@ function harness(left=false,entry=false) {
         result:{nativeGroup:false,nativeReturned:true,pauseVerified:true,
             chunks:[{actionId:id+':rotation:0',nativeReturned:true,beforeFrameId:18,afterFrameId:19}],
             pauseProof:{verified:true,kind:'inventory',session,sourceFrameId:25,pauseFrameId:27}}}};
-    async function run() {
+    async function run(recheck) {
         for(const o of (entry?[source]:[source,before,award]))
             files['observations/'+session+'/frame-'+String(o.frameId).padStart(4,'0')+'.json']=JSON.stringify(o);
         if(!entry)files['receipts/'+session+'/'+id+'.json']=JSON.stringify(receipt);
         const api=ctx.createActOneAdapter(7);
         api.beginMission(request);
         if(entry)return api.faceFieldEnemy(fresh,async()=>{
-            captures.push(35);post.timestamp=now;post.hud.captureStamp.capturedAt=now-15;return post;
+            const sample=recheck&&!captures.length?recheck:post;
+            captures.push(sample.frameId);sample.timestamp=now;sample.hud.captureStamp.capturedAt=now-15;
+            sample.hud.enemyBarObservation.capturedAt=now-15;return sample;
         });
         return api.faceRemainingEnemy(fresh,async()=>{captures.push(35);return {frameId:35};});
     }
@@ -128,6 +148,61 @@ test('the last ground enemy and first contact both reacquire the actual watchtow
         assert.deepEqual(h.moves,[[dx,0]]);
         assert.equal((await h.run()).turnSent,false);
     }
+});
+
+test('the horizontal left warning at the approach rock turns Kaeya toward the camp',async()=>{
+    const h=harness(true,true);
+    atWatchtower(h,18.5);
+    for(const o of [h.source,h.fresh]){
+        o.map.x=-1178.69;o.map.y=2189.59;
+        const c={x:460,y:549,width:16,height:10,rectangularity:.48};
+        o.hud.enemyBarDiagnostic.fieldCandidates=[c];
+        o.hud.hostileDirectionArrow={kind:'single-hostile-direction-arrow',side:'left',x:c.x,y:c.y};
+    }
+    h.post.map={...h.fresh.map,cameraAngle:310.5};
+    assert.equal((await h.run()).viewChanged,true);
+    assert.deepEqual(h.moves,[[-700,0]]);
+    assert.equal((await h.run()).turnSent,false);
+});
+
+test('a minor gate hit needs two new stationary warnings at the lower HP before turning',async()=>{
+    for(const mode of ['steady','second-hit','wrong-side','drift','large-hit']){
+        const h=harness(true,true);atWatchtower(h,25.5);
+        for(const o of [h.source,h.fresh]){
+            o.map.x=-1179.12;o.map.y=2189.62;
+            const c={x:461,y:555,width:16,height:10,rectangularity:.48};
+            o.hud.enemyBarDiagnostic.fieldCandidates=[c];
+            o.hud.hostileDirectionArrow={kind:'single-hostile-direction-arrow',side:'left',x:c.x,y:c.y};
+        }
+        h.fresh.hud.health.current-=mode==='large-hit'?150:14;
+        const settled=structuredClone(h.fresh);
+        settled.frameId=settled.hud.captureStamp.frameId=settled.hud.enemyBarObservation.frameId=35;
+        if(mode==='second-hit')settled.hud.health.current-=14;
+        if(mode==='wrong-side')settled.hud.hostileDirectionArrow.side='right';
+        if(mode==='drift')settled.map.x+=2;
+        h.post.map={...h.fresh.map,cameraAngle:315};
+        h.post.frameId=h.post.hud.captureStamp.frameId=h.post.hud.enemyBarObservation.frameId=36;
+        const turn=await h.run(settled);
+        if(mode==='steady'){
+            assert.equal(turn.viewChanged,true);assert.equal(turn.sourceFrameId,35);
+            assert.deepEqual(h.moves,[[-700,0]]);assert.deepEqual(h.captures,[35,36]);
+        }else{assert.equal(turn.turnSent,false);assert.deepEqual(h.moves,[]);}
+    }
+});
+
+test('the archer warning after a ground kill is still in the approach zone',async()=>{
+    const h=harness(true);
+    atWatchtower(h,346);
+    for(const o of [h.source,h.fresh]){
+        o.map.x=-1178.785;o.map.y=2192.646;
+        // At the first warning both slot numbers were visible on the bright background.
+        if(o===h.source)o.ocr.push({text:'3',x:1856,y:445});
+        const c={x:474.5,y:411,width:15,height:10,rectangularity:.47};
+        o.hud.enemyBarDiagnostic.fieldCandidates=[c];
+        o.hud.hostileDirectionArrow={kind:'single-hostile-direction-arrow',side:'left',x:c.x,y:c.y};
+    }
+    assert.equal((await h.run()).turnSent,true);
+    assert.deepEqual(h.moves,[[-535,0]]);
 });
 
 test('a conflicting bearing, drift or another party retains the small first-contact turn',async()=>{

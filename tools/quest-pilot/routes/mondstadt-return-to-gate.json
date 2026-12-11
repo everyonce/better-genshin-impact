@@ -1,0 +1,9 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "teleportTo": "mondstadt-gate",
+  "startNear": { "map": "Teyvat", "x": -1120.63, "y": 2190.83, "radius": 5 },
+  "waypoints": [
+    { "map": "Teyvat", "x": -1120.63, "y": 2190.83 }
+  ],
+  "provenance": "Return to the surveyed gate waypoint after leaving Katheryne and reaching the guild street."
+}

@@ -642,6 +642,27 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         pilot.execute = execute
         return pilot
 
+    def test_aligned_city_look_only_checks_roofs_toward_the_fountain(self):
+        field = controller_scene(objective='')
+        field['map'].update(x=-867.68, y=2281.37, cameraAngle=53)
+        target = dict(map='Teyvat', x=-882.15, y=2262.4)
+        record_ground_scan(field)
+        field['hud']['enemyBarObservation'].update(state='ambiguous', candidateCount=1,
+                                                   reason='unanchored_bar_shaped_components')
+        item = dict(x=1109, y=239, width=12, height=5, rectangularity=.59)
+        field['hud']['enemyBarDiagnostic'] = dict(fieldCandidates=[item])
+        uid = field['ocr'][0]['text'].split()[-1]
+        args = (field, field['session'], uid, target, field['timestamp'])
+        self.assertFalse(route_tool.named_relook_ready(*args))
+        self.assertTrue(route_tool.grid_relook_ready(*args))
+        item.update(x=1335, y=465, width=24, height=18, rectangularity=.36)
+        self.assertTrue(route_tool.grid_relook_ready(*args))
+        item['x'] = 1448
+        self.assertFalse(route_tool.grid_relook_ready(*args))
+        item['y'] = 239
+        target.update(x=-889.15, y=2253.4)
+        self.assertFalse(route_tool.grid_relook_ready(*args))
+
     def test_grid_camera_never_looks_away_from_last_measured_hostile(self):
         self.route['objective']=route_tool.EXPLORATION_OBJECTIVE
         inv=controller_scene('inventory')
@@ -1062,7 +1083,38 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         self.assertFalse(report['towerHandoff']['kaeyaRestored'])
         self.assertEqual(report['towerHandoff']['rewardFrameId'], 23)
 
-    def verified_reward_handoff(self, tower=None):
+    def test_verified_encounter_resumes_at_the_segment_limit_without_rewalking(self):
+        report = self.verified_reward_handoff(max_segments=1)
+        self.assertEqual(report['navigationRequests'], 2)
+        resume, = report['encounterResumes']
+        self.assertEqual(resume['navigationId'], report['checkpointFromFailedRequest'])
+        self.assertEqual(resume['rewardFrameId'], 23)
+
+    def test_only_a_fresh_elevated_camp_warning_can_follow_a_clear_melee_reward(self):
+        scene = controller_scene(objective='')
+        scene.update(frameId=107, timestamp=12000)
+        scene['map'].update(x=-1178.78, y=2192.65)
+        record_ground_scan(scene)
+        h = scene['hud']
+        h['enemyBarObservation'].update(state='ambiguous', candidateCount=1, acceptedCount=0,
+                                         reason='unanchored_bar_shaped_components')
+        h['hostileDirectionArrow'] = dict(kind='single-hostile-direction-arrow', side='left', x=474.5, y=411)
+        h['enemyBarDiagnostic'] = dict(fieldCandidates=[dict(x=474.5,y=411)])
+        reward = dict(requestId='fight', rewardFrameId=98, pauseSourceFrameId=99, minimumDefeated=1, measuredClear=True)
+        record = dict(request=dict(id='fight',step='actTwoFieldCombat'),
+                      receipt=dict(session=scene['session'],frameId=102,timestamp=10000))
+        state = dict(fieldCombatRewards=[reward], records=[record])
+        def search(now=12001):
+            return route_tool.field_search_reward(scene, scene['ocr'][0]['text'].split()[-1], now, state)
+        self.assertEqual(search(),reward)
+        self.assertIsNone(search(15000))
+        scene['map']['x'] += 20
+        self.assertIsNone(search())
+        scene['map']['x'] -= 20
+        state['fieldCameraSearches'] = [dict(combatRequestId='fight')]
+        self.assertIsNone(search())
+
+    def verified_reward_handoff(self, tower=None, max_segments=3):
         self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
         clear, enemy, inv = controller_scene(objective=''), controller_scene(objective='', enemies=True), controller_scene('inventory')
         pause = dict(mission='questStep', source=inv, result=dict(pausedInventory=True))
@@ -1079,7 +1131,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         pilot.archived_frame = mock.Mock()
         witness = dict(minimumDefeated=1, measuredClear=True, rewardFrameId=23)
         with mock.patch.object(route_tool, 'field_combat_feedback', return_value=witness):
-            report = self.run_controller(pilot, allow_field_combat=True)
+            report = self.run_controller(pilot, allow_field_combat=True, max_segments=max_segments)
         self.assertEqual(report['status'], 'arrived')
         self.assertEqual(report['fieldCombatRewards'], [witness])
         self.assertEqual([r['waypoints'] for r in pilot.calls if r['mission']=='navigation'],

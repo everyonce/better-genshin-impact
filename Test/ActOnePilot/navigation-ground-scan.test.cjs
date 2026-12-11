@@ -191,6 +191,40 @@ test('unmeasured, stale, or mismatched ground stops before a movement', async ()
     }
 });
 
+// Recorded oven flicker near the fountain. No movement may follow an ambiguous capture.
+test('fountain flicker permits three stationary rechecks and still requires a measured clear frame',async()=>{
+    const goal={map:'Teyvat',x:-882.15,y:2262.4},req={...request,expectedUid:'123456789',waypoints:[goal]};
+    for(const mode of ['clear','threat','warning','persistent','damage']){
+        let t=8000,n=2,moves=0;
+        function street(state,start=false){
+            const o=frame(n,t,0,state);
+            o.ocr=[{text:'UID: 123456789',x:1700,y:1050}];
+            o.map={...goal,y:goal.y+(start?5:1),cameraAngle:90};
+            if(state==='ambiguous'){
+                o.hud.enemyBarObservation.reason='unanchored_bar_shaped_components';
+                o.hud.enemyBarDiagnostic={fieldCandidates:[{x:1188.5,y:467,width:11,height:6,rectangularity:.07}]};
+                if(mode==='warning')o.hud.hostileDirectionArrow={side:'right'};
+            }
+            if(n===4&&mode==='damage')o.hud.health.current--;
+            return o;
+        }
+        const initial=street('clear',true);
+        const api={now:()=>t,checkStop(){},sleep:async ms=>{t+=ms;},
+            runActTwoNavigationWithPause:(_o,_see,walk)=>walk(initial),
+            forward:async(ms)=>{moves++;t+=ms;},rotate:()=>assert.fail('unexpected turn')};
+        const r=await mission.runNavigation(req,initial,api,async()=>{
+            assert.ok(n<6);n++;t+=350;
+            return street(n===3||mode==='persistent'?'ambiguous':mode==='threat'?'threat':'clear');
+        });
+        assert.equal(moves,1);
+        assert.equal(r.status,mode==='clear'?'arrived':'stopped');
+        if(mode==='clear')assert.deepEqual(r.fountainRecheckFrames,[4]);
+        if(mode==='threat')assert.equal(r.reason,'Enemy observed during exploration');
+        if(mode==='warning')assert.equal(n,3);
+        if(mode==='persistent')assert.deepEqual(r.fountainRecheckFrames,[4,5,6]);
+    }
+});
+
 // The first normal hold finishes. Each subsequent image is stationary; durations mirror live frames 98 and 99.
 async function slowStreet(sequence) {
     let now=8000, frameId=2, index=0;

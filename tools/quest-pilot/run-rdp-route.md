@@ -61,11 +61,25 @@ python -B tools/quest-pilot/run-rdp-route.py `
   --progress "artifacts/mondstadt-guild-$(Get-Date -Format yyyyMMdd-HHmmss).json" --expected-uid (Read-Host "Genshin UID")
 ```
 
-For model comparisons, pass `--save-encounter-frames` to the public launcher. During each leg, the worker watches that leg's progress for settled combat and named NPC requests. It retains original PNG/JSON pairs for combat before and after frames, verified Character EXP rewards, and named NPC selection, greeting and return to the world. The limit is 16 unique frames and 32 MiB of paired files across the whole launch. The capture uses disk files only.
+For model comparisons, pass `--save-encounter-frames` to the public launcher. During each leg, the worker watches that leg's progress for settled combat and named NPC requests. It retains original PNG/JSON pairs for combat before and after frames, verified Character EXP rewards, and named NPC selection, greeting and return to the world. The default limit is 16 unique frames and 32 MiB of paired files across the whole launch. The capture uses disk files only.
 
 Open `encounter-evidence.json` beside `worker-result.json` to find frame paths, roles, session and frame IDs, request IDs, and SHA-256 digests of both files and their immutable native receipt. A sample can support several roles. The worker verifies the receipt, capture stamp, screenshot path and PNG integrity before publishing each pair. Expired, mismatched and over-budget frames are listed under `issues` (up to 16 diagnostic entries). The canonical progress and exit code continue to describe the gameplay result, including failed legs. Run `python -B tools/quest-pilot/test_encounter_evidence.py -v` for the capture regressions.
 
 If a retired run stopped immediately after a verified defeat, use `--resume-after-defeat PATH_TO_RUN.rdp` in place of the route arguments and choose a new `--progress` path. The launcher checks the native receipt, experience award, clear field, original game lifetime, and remaining waypoints. It starts from the measured post-fight position and preserves the original run's evidence.
+
+## Test the full gate round trip
+
+Use the existing minimized BetterGI RDP session with Genshin in the foreground there. The English party calibration expects Amber in slot 2 and Kaeya in slot 3. This preset enables the GPU navigation adviser, continuous travel and the encounter archive. It allows 270 seconds per leg by default. Both gameplay permissions are explicit.
+
+```powershell
+python -B tools/quest-pilot/run-rdp-route.py --watchtower-roundtrip `
+  --allow-field-combat --allow-dialogue --expected-uid (Read-Host "Genshin UID") `
+  --progress "artifacts/gate-$(Get-Date -Format yyyyMMdd-HHmmss).json"
+```
+
+The seven legs start at the gate, follow the tower road, teleport to the city, pass the fountain, visit Katheryne, walk back to the guild street and teleport to the gate. The pilot uses verified inventory pauses for combat and map transitions. A kill with newly observed Character EXP can earn one extra navigation request for that interruption, up to two per leg.
+
+Exit code 0 requires all ten checkpoints, an aimed tower defeat with new EXP and clear ground, a named conversation and a measured gate return in one pilot session. The worker writes the supporting frame numbers to `gateCircuit` in `worker-result.json`. If the camp was empty, the pilot can finish the journey but the test exits with code 2 and records `canonicalStatus` as `arrived`. It never borrows a prior kill. Allow the archer to respawn before repeating the test. The full preset retains up to 32 encounter frames and 64 MiB across all legs. Recordings include your in-game account ID.
 
 ## Test the Mondstadt watchtower
 

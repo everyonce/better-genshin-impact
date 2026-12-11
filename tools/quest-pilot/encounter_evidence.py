@@ -91,14 +91,16 @@ def _selected(request, receipt, rewards):
 class EncounterArchive:
     """Maintain one byte and frame budget across every leg of a launcher instance."""
 
-    def __init__(self, pilot, output, command, save_manifest):
+    def __init__(self, pilot, output, command, save_manifest, *, gate_circuit=False):
         self.pilot = pilot.resolve(strict=True)
         self.output = output.resolve(strict=True)
         self.command = command
         self.save_manifest = save_manifest
         self.revision = 0
         self.persisted = -1
-        self.summary = dict(maxFrames=MAX_FRAMES, maxBytes=MAX_BYTES, bytes=0, frames=[], issues=[], skipped=0)
+        # Two bounded budgets let one test retain melee, archery and the later NPC exchange.
+        scale = 2 if gate_circuit else 1
+        self.summary = dict(maxFrames=MAX_FRAMES*scale, maxBytes=MAX_BYTES*scale, bytes=0, frames=[], issues=[], skipped=0)
         self.saved = {}
         self.reviewed = {}
         self.last_snapshot = None

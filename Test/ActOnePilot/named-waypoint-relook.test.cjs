@@ -58,10 +58,30 @@ function gridFrame(id,time,angle,state='ambiguous'){
 }
 function gridRun(before,stationary,after,req=grid){
     let t=before.timestamp,updates=[stationary,after],inputs=[];
-    const api={now:()=>t,rotate:async(dx,guard)=>{guard();inputs.push(dx);},sleep:async ms=>{t+=ms;}};
+    const api={now:()=>t,rotate:async(dx,guard)=>{guard();inputs.push(dx);},
+        lowerCityView:async(o,guard)=>{guard();inputs.push('lower');},sleep:async ms=>{t+=ms;}};
     return {inputs,result:mission.runQuestStep(req.step,before,api,async()=>{
         const next=updates.shift();t=Math.max(t,next.timestamp);return next;},req)};
 }
+test('stationary sunset at the city teleport can lower the view but never walk from roof fragments',async()=>{
+    const req={...grid,waypoints:[{map:'Teyvat',x:-882.15,y:2262.4}]};
+    function city(id,time,state){
+        const f=gridFrame(id,time,53,state);Object.assign(f.map,{x:-867.68,y:2281.37});return f;
+    }
+    for(const state of ['clear','threat','ambiguous']){
+        const x=gridRun(city(58,1000),city(59,1160),city(60,1400,state),req);
+        const result=await x.result;
+        assert.deepEqual(x.inputs,['lower']);assert.equal(result.loweredCityView,true);
+        assert.equal(result.measuredClear,state==='clear');assert.equal(result.viewChanged,state!=='ambiguous');
+    }
+    const start=city(58,1000),diagonal={x:1335,y:465,width:24,height:18,rectangularity:.36};
+    start.hud.enemyBarDiagnostic.fieldCandidates=[diagonal];
+    const moved=gridRun(start,city(59,1160),city(60,1400,'clear'),req);
+    assert.equal((await moved.result).measuredClear,true);
+    diagonal.x=1448; // A possible warning on the HUD ring still vetoes the look.
+    const stopped=gridRun(start,city(59,1160),null,req);
+    assert.equal((await stopped.result).turnSent,false);assert.deepEqual(stopped.inputs,[]);
+});
 test('Temple waypoint behind stationary character admits one bounded camera turn and can reveal a hostile',async()=>{
     for(const state of ['clear','threat','ambiguous']){
         const x=gridRun(gridFrame(58,1000,18.5),gridFrame(59,1150,18.5),gridFrame(60,1400,112,state));

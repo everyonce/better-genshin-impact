@@ -11,16 +11,25 @@
  // After melee the camera may face away from the surveyed platform. Both
  // frames must already have passed the caller's same-side arrow checks.
  function searchTurn(previous,current,side){
+  // On the approach rock the arrow is nearly horizontal and the camp is to Kaeya's left.
+  // Inside the firing lane the elevated arrow remains necessary for a larger turn.
+  const approach=frame=>frame.map&&frame.map.map==='Teyvat'&&
+    Math.hypot(frame.map.x+1180,frame.map.y-2189)<=4.5;
+  const fromRock=approach(previous)&&approach(current);
   for(const frame of [previous,current]){
    const h=frame.hud,p=frame.map,a=h.hostileDirectionArrow;
-   if(!firingLane(p)||!Number.isFinite(p.cameraAngle)||!party(frame,'Kaeya')||
-      h.interact||h.aerialBossVisible||!a||a.side!==side||a.y>=500)return null;
+   // The gate teleport preserves the active party member after an interrupted switch.
+   // Both sightings must still identify the same avatar before expanding the search.
+   if(!p||!Number.isFinite(p.cameraAngle)||!h.health||h.health.max!==previous.hud.health.max||
+      !party(frame,'Kaeya')&&!(h.health.max===1809&&party(frame,'Amber',true))||
+      h.interact||h.aerialBossVisible||!a||a.side!==side||!Number.isFinite(a.y))return null;
+   if(fromRock ? side!=='left'||a.y>600 : !firingLane(p)||a.y>=500)return null;
   }
   const before=previous.map,now=current.map;
   if(Math.hypot(before.x-now.x,before.y-now.y)>1||
      Math.abs((now.cameraAngle-before.cameraAngle+540)%360-180)>4)return null;
   const degrees=(292.5-now.cameraAngle+540)%360-180;
-  if(Math.abs(degrees)<25||Math.abs(degrees)>80||side!==(degrees>0?'right':'left'))return null;
+  if(Math.abs(degrees)<25||Math.abs(degrees)>(fromRock?100:80)||side!==(degrees>0?'right':'left'))return null;
   // Observed ground turns of 84 and 200 pixels moved 8.5 and 18.5 degrees.
   // This reacquires the platform only. The bow still needs a fresh target.
   return Math.max(-700,Math.min(700,Math.round(10*degrees)));
@@ -51,11 +60,21 @@
   if(amber!==1||kaeya!==1){
    // After selecting slot 2, the new 1809-HP bow user exposes R and a live benched slot 3.
    // Daylight combat can hide both name glyphs; contradicting visible rows still veto this identity.
-   return allowBowHud&&active==='Amber'&&o.hud.health.max===1809&&k2===0&&k3===1&&row(o,'R',1550,1625,995,1055)===1&&
+   // A bright sky also makes the dim 2 legible. Require the independently
+   // benched Kaeya row when Amber's name alone is lost in that lighting.
+   const litSlot=k2===1&&amber===0&&kaeya===1&&row(o,'Kaeya',1686,1705,428,442)===1;
+   return allowBowHud&&active==='Amber'&&o.hud.health.max===1809&&amber<=1&&kaeya<=1&&
+    (k2===0||litSlot)&&k3===1&&row(o,'R',1550,1625,995,1055)===1&&
     (amber===0||row(o,'Amber',1648,1678,339,367)===1)&&(kaeya===0||row(o,'Kaeya',1680,1710,423,448)===1);
   }
-  if(active==='Kaeya')return o.hud.health.max===4015&&k3===0&&(k2===1||k2===0&&
-   row(o,'Amber',1683,1700,340,352)===1&&row(o,'Kaeya',1658,1678,443,456)===1);
+  if(active==='Kaeya'){
+   if(o.hud.health.max!==4015)return false;
+   // The dim 3 was readable after melee. When both keys show, require
+   // Kaeya's shifted active row, benched Amber and no bow control.
+   const layout=row(o,'Amber',1683,1700,340,352)===1&&row(o,'Kaeya',1658,1678,439,456)===1;
+   return k3===0&&(k2===1||k2===0&&layout)||
+    k2===1&&k3===1&&layout&&row(o,'R',1550,1625,995,1055)===0;
+  }
   const amberLayout=o.hud.health.max===1809&&row(o,'Amber',1656,1674,350,363)===1&&row(o,'Kaeya',1686,1705,428,442)===1;
   // After a defeat even the dim active key can become legible. The active name's
   // left shift, the benched name's right shift and Amber's actual HP distinguish her.

@@ -837,7 +837,7 @@ def unanchored_ground_scan(source, expected_uid, now_ms):
             and ground_scan_matches(source, now_ms, 'ambiguous', 0, candidate_count=count))
 
 
-def named_relook_ready(source, session, expected_uid, target, now_ms):
+def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_look=False):
     """The live route may turn only when unanchored fragments are the sole unresolved field evidence."""
     if (not positive_parking_field(source, session, expected_uid) or not unanchored_ground_scan(source, expected_uid, now_ms)
             or any(source['hud'].get(k) for k in ('interact', 'aerialBossVisible', 'hostileDirectionArrow'))):
@@ -848,12 +848,27 @@ def named_relook_ready(source, session, expected_uid, target, now_ms):
         return False
     x, y = target['x'] - position['x'], target['y'] - position['y']
     bearing = math.degrees(math.atan2(-y, -x))
-    return math.hypot(x,y) >= .75 and abs((angle - bearing + 180) % 360 - 180) > 8
+    if math.hypot(x,y) < .75:
+        return False
+    if abs((angle - bearing + 180) % 360 - 180) > 8:
+        return True
+    # At the teleport the fountain can be straight ahead. Allow the native
+    # controller to check two stationary views before lowering the camera.
+    items = (source['hud'].get('enemyBarDiagnostic') or {}).get('fieldCandidates')
+    return (city_look and math.hypot(position['x'] + 867.68, position['y'] - 2281.37) <= 5
+            and target.get('map') == 'Teyvat' and math.hypot(target['x'] + 882.15, target['y'] - 2262.4) <= 1
+            and isinstance(items, list) and bool(items) and all(isinstance(c, dict)
+                and all(type(c.get(k)) in (int, float) for k in ('x', 'y', 'width', 'height', 'rectangularity'))
+                and 30 <= c['y'] < 900 and 0 < c['width'] <= 40 and 0 < c['height'] <= 20
+                and (c['y'] < 400 and c['width'] <= 20 and c['height'] <= 10
+                     or c['width'] <= 8 and c['height'] <= 7
+                     or c['rectangularity'] <= .5 and abs(math.hypot(c['x']-960, c['y']-540)-495) > 55)
+                for c in items))
 
 
 def grid_relook_ready(source, session, expected_uid, target, now_ms):
     """An ordinary travel look needs the actual next bearing and no credible marker among the raw fragments."""
-    if not named_relook_ready(source, session, expected_uid, target, now_ms):
+    if not named_relook_ready(source, session, expected_uid, target, now_ms, city_look=True):
         return False
     hud = source['hud']
     if hud['health']['current'] < .85 * hud['health']['max'] or any(hud['objectives']):
@@ -912,7 +927,13 @@ def field_search_reward(source, expected_uid, now_ms, state):
         return None
     reward = rewards[-1]
     hp = source['hud'].get('health', {})
-    if (reward.get('minimumDefeated') != 1 or reward.get('measuredClear') is not False
+    # A melee kill can look clear while the tower archer is out of view.
+    # Only a new elevated warning in the surveyed camp may reuse that EXP proof.
+    pos = source['map']
+    tower_warning = (reward.get('measuredClear') is True and pos.get('map') == 'Teyvat'
+                     and math.hypot(pos['x'] + 1183, pos['y'] - 2198) <= 11
+                     and source['hud']['hostileDirectionArrow']['y'] < 500)
+    if (reward.get('minimumDefeated') != 1 or (reward.get('measuredClear') is not False and not tower_warning)
             or any(value.strip() for value in source['hud']['objectives'])
             or source['hud']['enemyBarObservation']['candidateCount'] != 1
             or hp.get('current', 0) < .85 * hp.get('max', 1)
@@ -1187,6 +1208,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
         save()
 
     inspect_after_encounter = False
+    interrupted_navigation = None
     unresolved_field_threat = False
     if allow_field_combat:
         state['fieldRotations'] = 0
@@ -1807,6 +1829,14 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                             kaeyaRestored=tower.get('restored') is True, requestId=state['records'][-1]['request']['id'])
                 if evidence:
                     state.setdefault('fieldCombatRewards', []).append(evidence)
+                    # A settled interruption followed by new EXP can earn one extra
+                    # navigation request. Several kills at that stop earn only one.
+                    if (interrupted_navigation and len(state.get('encounterResumes', [])) < 2
+                            and type(evidence.get('rewardFrameId')) is int and evidence.get('minimumDefeated') == 1):
+                        state.setdefault('encounterResumes', []).append(dict(
+                            navigationId=interrupted_navigation, combatId=state['records'][-1]['request']['id'],
+                            rewardFrameId=evidence['rewardFrameId']))
+                        interrupted_navigation = None
                 unresolved_field_threat = not (evidence and evidence['measuredClear'])
                 if evidence and evidence['measuredClear']:
                     inventory_navigation = EXPLORATION_OBJECTIVE
@@ -1846,7 +1876,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             if state['nextWaypointIndex'] == len(points):
                 finish_arrival()
                 break
-            if state['navigationRequests'] >= max_segments:
+            if state['navigationRequests'] >= max_segments + len(state.get('encounterResumes', [])):
                 raise RouteError('Maximum route segments reached; retained progress requires inspection.')
             # A combat navigation request can add the existing native 20s local
             # handoff. Reserve it in the original outer clock before dispatch.
@@ -1879,6 +1909,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 fields.update(talkTo=talk_to, expectedUid=expected_uid)
             if value == EXPLORATION_OBJECTIVE:
                 fields['requireMeasuredGround'] = True
+            interrupted_navigation = None
             state['navigationRequests'] += 1
             result = dispatch('navigation', source, fields, allow_deadline_checkpoint=True)
             terminal = state['records'][-1]
@@ -1900,6 +1931,9 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             if terminal['receipt']['status'] != 'completed':
                 if threat_checkpoint(result, terminal['request'], terminal['receipt']):
                     # Inspect the actual encounter. Dispatch already preserved its native route cursor.
+                    if result.get('reason') in ('Enemy observed during exploration',
+                                                 'Ground enemy scan did not establish clear ground'):
+                        interrupted_navigation = terminal['request']['id']
                     if result.get('reason') == 'Clear ground capture expired after passive refresh':
                         state['groundRefreshCheckpoint'] = dict(requestId=terminal['request']['id'],
                             nextWaypointIndex=state['nextWaypointIndex'], frames=result['passiveGroundRefreshFrames'])

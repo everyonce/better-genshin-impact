@@ -704,6 +704,32 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(launcher.read(old/'unpublished-request.json'),unsent)
             self.assertEqual(launcher.read(f.pilot/'request.json'),req)
 
+    def test_gate_circuit_requires_both_permissions_and_ten_ordered_checkpoints(self):
+        argv = ['--watchtower-roundtrip','--progress','unused','--expected-uid','123456789']
+        for partial in ([], ['--allow-dialogue'], ['--allow-field-combat']):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                launcher.parse_args(argv + partial)
+        args = launcher.parse_args(argv + ['--allow-field-combat','--allow-dialogue'])
+        self.assertTrue(args.gpu_adviser and args.save_encounter_frames and args.continuous)
+        self.assertEqual(args.deadline_ms,270000)
+        plan = [leg for route in args.route for leg in launcher.exploration_legs(launcher.read(route))]
+        self.assertEqual([len(leg['waypoints']) for leg in plan],[3,2,1,1,1,1,1])
+        self.assertEqual([p.get('teleportTo') for p in plan if p.get('teleportTo')],
+                         ['mondstadt-gate','mondstadt-city','mondstadt-gate'])
+        self.assertEqual(plan[4]['talkTo'],'Katheryne')
+
+    def test_gate_circuit_never_accepts_an_empty_camp_or_a_prior_session(self):
+        state = dict(session='single-run',legs=[dict(progress=i) for i in range(7)])
+        legs = [dict(session=state['session'],expectedUid='123456789',records=[],status='arrived',
+                     nextWaypointIndex=n) for n in [3,2,1,1,1,1,1]]
+        params = (dict(expectedUid='123456789'),state,None,None,None)
+        with mock.patch.object(launcher,'read',side_effect=legs.__getitem__):
+            with self.assertRaisesRegex(RuntimeError,'fresh tower'):
+                launcher.verify_gate_circuit(*params)
+            legs[1]['session']='another-run'
+            with self.assertRaisesRegex(RuntimeError,'mixed'):
+                launcher.verify_gate_circuit(*params)
+
     def test_archived_defeat_requires_actual_capture_pairs_bound_to_the_same_native_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve()

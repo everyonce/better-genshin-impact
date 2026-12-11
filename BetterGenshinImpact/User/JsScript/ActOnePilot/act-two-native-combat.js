@@ -131,8 +131,12 @@
     scope.checkStop();current=await reacquireFieldTarget(current,scope);
     if(!api.eligible(current)){reason='encounter_or_health_guard';break;}
     if(deadline-api.now()<4500){reason='native_drain_headroom';break;}
-    const close=api.closeTargets?api.closeTargets(current):[];
-    if(!close.length)current=await approachFieldTarget(current,scope);scope.checkStop();
+    let close=api.closeTargets?api.closeTargets(current):[];
+    if(!close.length){
+     current=await approachFieldTarget(current,scope);
+     close=api.closeTargets?api.closeTargets(current):[];
+    }
+    scope.checkStop();
     if(!api.eligible(current)){reason='encounter_or_health_guard';break;}
     if(deadline-api.now()<4500){reason='native_drain_headroom';break;}
     if(!close.length&&api.towerCandidate&&api.towerCandidate(current)){
@@ -208,6 +212,8 @@
    if(api.pack)current=await reacquireFieldTarget(current,api);
    if(!api.eligible(current))throw new Error('Field target or grounded health changed during approach');
    if(Math.hypot(current.map.x-origin.x,current.map.y-origin.y)>(routeApproach?22:12))throw new Error('Field combat approach exceeded its travel budget');
+   // A club wielder can move into melee range while the camera turns toward the platform.
+   if(api.closeTargets&&api.closeTargets(current).length)return current;
    if(api.towerCandidate&&api.towerCandidate(current))return current;
    const bar=fieldTarget(current,api.pack),dx=api.cameraDelta([bar]);
    // In the Temple capture a centered four-pixel bar at y=498 was within Kaeya's lunge;

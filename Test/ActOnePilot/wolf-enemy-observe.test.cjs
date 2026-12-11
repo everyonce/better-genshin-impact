@@ -420,6 +420,40 @@ test('sparse warm street texture requires all fringe pixels and a warm surroundi
   const anchored=await sample(null,[...groundRows(),row('Lv. 5',881,359,40,18)]);
   assert.equal(anchored.enemyBarObservation.state,'threat');assert.equal(anchored.enemyBars.length,1);
 });
+test('sunset roof streaks require a city fix, orange pixels and a warm rim outside the warning ring',async()=>{
+  // Shape and colors from the city waypoint after the archer fight. The synthetic tile has no HUD.
+  async function sample(change){
+    const contour={x:1113,y:196,width:16,height:6,area:26};
+    const tile={x:1111,y:224,w:20,h:10,rgb:[]};
+    for(let y=0;y<tile.h;y++)for(let x=0;x<tile.w;x++)
+      tile.rgb.push(...(x>=2&&x<18&&y>=2&&y<8&&(x+y)%2===0?[235,105,78]:[222,111,81]));
+    const options={contours:[contour],terrainTiles:[tile],rows:groundRows(),map:{x:-867.68,y:2281.37}};
+    if(change)change(options,contour,tile);
+    return (await measure(options)).observation.hud;
+  }
+  const h=await sample();
+  assert.equal(h.enemyBarObservation.state,'clear');assert.equal(h.enemyBarDiagnostic.warmTerrain[0].cityRoof,true);
+  for(const change of [
+    o=>{o.map.x=-1183;o.map.y=2200;},
+    (o,c,t)=>{c.x+=226;t.x+=226;},
+    (o,c,t)=>t.rgb.splice(3*(t.w*2+2),3,255,90,90),
+    (o,c,t)=>t.rgb.fill(60,0,6*t.w),
+    (o,c)=>{c.area=52;}
+  ])assert.equal((await sample(change)).enemyBarObservation.state,'ambiguous');
+  assert.equal((await sample(o=>o.rows.push(row('Lv.1',1100,195,38,16)))).enemyBarObservation.state,'threat');
+});
+test('a three-pixel orange tile below the skyline needs the same measured city colors',async()=>{
+  // Direct colors and coordinates of the diagonal below the diplomats at the teleport.
+  const tile={x:1376,y:422,w:7,h:7,rgb:[]};
+  for(let y=0;y<7;y++)for(let x=0;x<7;x++)tile.rgb.push(...(x===y&&x>=2&&x<=4?[232,99,75]:[223,95,75]));
+  const options={contours:[{x:1378,y:394,width:3,height:3,area:0}],terrainTiles:[tile],map:{x:-867.68,y:2281.37}};
+  assert.equal((await measure(options)).observation.hud.enemyBarObservation.state,'clear');
+  // Brighter orange still has more green than blue. Neutral red vetoes the whole patch.
+  tile.rgb.splice(3*24,3,252,95,78);
+  assert.equal((await measure(options)).observation.hud.enemyBarObservation.state,'clear');
+  tile.rgb.splice(3*24,3,255,87,93);
+  assert.equal((await measure(options)).observation.hud.enemyBarObservation.state,'ambiguous');
+});
 const cookingSource=require('./cooking-glow.fixture.json');
 function cookingFrame(sample,change){
   const contours=sample.raw.map(b=>({x:b.x-b.width/2,y:b.y-b.height/2-30,width:b.width,height:b.height,

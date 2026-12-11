@@ -59,6 +59,17 @@ var ActOneMission = (function () {
                 !(c.width>=16&&c.width/c.height>=3&&c.rectangularity>=.65);
         });
     }
+    // At the city teleport the player already faces the fountain. Roof tiles can
+    // obscure that view at sunset, so check a lower view of the same street.
+    function cityRoofLook(o,target){
+        var p=o.map,items=o.hud.enemyBarDiagnostic&&o.hud.enemyBarDiagnostic.fieldCandidates;
+        return p.map==='Teyvat'&&Math.hypot(p.x+867.68,p.y-2281.37)<=5&&
+            target.map==='Teyvat'&&Math.hypot(target.x+882.15,target.y-2262.4)<=1&&
+            Math.abs(waypointHeadingError(p,target))<=8&&Array.isArray(items)&&items.length>0&&
+            items.every(c=>c.y>=30&&c.y<900&&(c.y<400&&c.width<=20&&c.height<=10||
+                c.width<=8&&c.height<=7||c.width<=40&&c.height<=20&&c.rectangularity<=.5&&
+                Math.abs(Math.hypot(c.x-960,c.y-540)-495)>55));
+    }
     async function waypointRelook(r,o,api,observe){
         var grid=r.step==='explorationWaypointRelook',target=r.waypoints[0],lastError,dx;
         function checkSource(){
@@ -84,18 +95,26 @@ var ActOneMission = (function () {
                 throw new Error('Exploration waypoint relook requires a stationary pair');
         }
         lastError=waypointHeadingError(o.map,target);
-        if(Math.abs(lastError)<=8)return {status:'completed',step:r.step,talkTo:r.talkTo,waypoint:target,turnSent:false,
+        var lowerView=grid&&cityRoofLook(start,target)&&cityRoofLook(o,target);
+        if(Math.abs(lastError)<=8&&!lowerView)return {status:'completed',step:r.step,talkTo:r.talkTo,waypoint:target,turnSent:false,
             measuredClear:false,reason:'Camera already faces the waypoint',frameId:o.frameId};
-        dx=navigationTurnPixels(lastError);
-        await api.rotate(dx,checkSource);
-        await api.sleep(180);
+        dx=lowerView?0:navigationTurnPixels(lastError);
+        if(lowerView)await api.lowerCityView(o,checkSource);
+        else await api.rotate(dx,checkSource);
+        await api.sleep(lowerView?350:180);
         var after=await observe(),fresh=after.frameId>o.frameId&&relookField(after,r,api.now(),grid)&&
             after.hud.captureStamp.capturedAt>o.hud.captureStamp.capturedAt&&
             Math.hypot(after.map.x-o.map.x,after.map.y-o.map.y)<=1.5;
-        var improved=fresh&&Math.abs(waypointHeadingError(after.map,target))<=Math.abs(lastError)-3;
+        // There is no pitch sensor. Only an unambiguous fresh scan while the
+        // original heading and HP hold establishes that the look helped.
+        var improved=fresh&&(lowerView?
+            Math.abs(waypointHeadingError(after.map,target))<=8&&after.hud.health.current===o.hud.health.current&&
+            after.hud.health.max===o.hud.health.max&&['clear','threat'].includes(after.hud.enemyBarObservation.state):
+            Math.abs(waypointHeadingError(after.map,target))<=Math.abs(lastError)-3);
         var result={status:'completed',step:r.step,talkTo:r.talkTo,waypoint:target,turnSent:true,dx:dx,
             sourceFrameId:o.frameId,frameId:after.frameId,measuredClear:!!(improved&&!groundScanStopReason(after,api.now()))};
         if(grid){
+            if(lowerView)result.loweredCityView=true;
             result.viewChanged=!!improved&&api.now()<=r.createdAt+r.deadlineMs;
             result.capturedAt=fresh?after.hud.captureStamp.capturedAt:null;
             result.postScan=fresh?after.hud.enemyBarObservation.state:null;
@@ -266,12 +285,37 @@ var ActOneMission = (function () {
         }
         var began = api.now(), initialHealth = observation.hud.health, totalInputMs = 0, turns = 0, movements = 0;
         var current = observation, afterForward = null, stalled = 0, turnAttempts = 0, jumpRecoveries = 0, climbReleases=0, climbSteps=0, climbEpisodeSteps=0, climbLimit=null, climbIsVerified=false, waypointIndex=0;
-        var lastMeasured=null, refreshFrames=[];
+        var lastMeasured=null, refreshFrames=[], fountainFrames=[];
         function refreshableField(frame,target) {
             var h=frame.hud;
             return safeTransientFrame(frame) && validHealth(h.health) && h.health.current/h.health.max>=.85 &&
                 h.world===true && h.groundControls===true && !h.climbing && !h.auto && !h.loading && !h.unknownHud &&
                 !h.swimming && !h.tutorialStep && !frame.mapPositionInherited && plausibleMap(frame,target);
+        }
+        // The oven flickers between the waypoint and the fountain. A short stationary
+        // recheck avoids closing and reopening inventory. It never changes the scan result.
+        async function refreshFountain(reason,target) {
+            var h=current.hud, scan=h.enemyBarObservation;
+            if(!exploring||!lastMeasured||fountainFrames.length>=3||
+                Math.hypot(target.x+882.15,target.y-2262.4)>1||
+                !relookField(current,request,api.now(),false)||h.interact||!refreshableField(current,target)||
+                current.frameId<=lastMeasured.frameId||h.captureStamp.capturedAt<=lastMeasured.hud.captureStamp.capturedAt||
+                h.health.max!==lastMeasured.hud.health.max||h.health.current!==lastMeasured.hud.health.current||
+                Math.hypot(current.map.x+879,current.map.y-2268)>7||
+                scan.state!=='ambiguous'||scan.reason!=='unanchored_bar_shaped_components'||scan.acceptedCount!==0||
+                !gridRelookFragments(h)||scan.candidateCount<1||scan.candidateCount>3||
+                !h.enemyBarDiagnostic.fieldCandidates.every(c=>c.width<=14&&c.height<=10&&c.rectangularity<=.35&&
+                    Math.abs(Math.hypot(c.x-960,c.y-540)-495)>55)||
+                api.now()+1200>=began+request.deadlineMs)return reason;
+            var previous=current;
+            api.checkStop();await api.sleep(100);api.checkStop();
+            current=await observe();
+            if(!relookField(current,request,api.now(),true)||current.frameId<=previous.frameId||
+                current.hud.captureStamp.capturedAt<=previous.hud.captureStamp.capturedAt||
+                current.hud.health.current!==previous.hud.health.current||current.hud.health.max!==previous.hud.health.max||
+                Math.hypot(current.map.x-previous.map.x,current.map.y-previous.map.y)>1)return reason;
+            fountainFrames.push(current.frameId);
+            return null; // Recheck the new scan, objective and deadline at the top of the loop.
         }
         // Reacquire a slow, otherwise clear capture only after this navigation has established its own safe field.
         async function refreshExpiredGround(reason,target) {
@@ -313,6 +357,7 @@ var ActOneMission = (function () {
             if (useAdviser) api.gpuAdviserStopped(current,reason);
             var result={ status: 'stopped', reason: reason, nextWaypointIndex: waypointIndex, inputMs: totalInputMs, turns: turns, movements: movements, jumpRecoveries: jumpRecoveries, climbSteps:climbSteps, climbReleases:climbReleases };
             if (refreshFrames.length) result.passiveGroundRefreshFrames=refreshFrames.slice();
+            if (fountainFrames.length) result.fountainRecheckFrames=fountainFrames.slice();
             if (reason==='Clear ground capture expired after passive refresh')
                 result.expiredGroundCapture={frameId:current.frameId,capturedAt:current.hud.captureStamp.capturedAt,checkedAt:api.now()};
             if(/health|stalled|deadline/i.test(reason)&&typeof api.pauseWorldInventory==='function') {
@@ -392,7 +437,8 @@ var ActOneMission = (function () {
                     if (current.session!==request.session) return stop('Fresh ground enemy scan required');
                     var groundStop = groundScanStopReason(current, api.now());
                     if (groundStop) {
-                        groundStop=await refreshExpiredGround(groundStop,target);
+                        groundStop=groundStop==='Ground enemy scan did not establish clear ground'?
+                            await refreshFountain(groundStop,target):await refreshExpiredGround(groundStop,target);
                         if (groundStop) return stop(groundStop);
                         continue;
                     }
@@ -594,6 +640,7 @@ var ActOneMission = (function () {
         }
         var arrival={ status: 'arrived', nextWaypointIndex: request.waypoints.length, inputMs: totalInputMs, turns: turns, movements: movements, jumpRecoveries: jumpRecoveries, climbSteps:climbSteps, climbReleases:climbReleases };
         if (refreshFrames.length) arrival.passiveGroundRefreshFrames=refreshFrames.slice();
+        if (fountainFrames.length) arrival.fountainRecheckFrames=fountainFrames.slice();
         return arrival;
         } finally {
             if (useAdviser) api.setGpuAdviserWaypoint(null);

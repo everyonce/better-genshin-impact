@@ -10,6 +10,26 @@ const mission=require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/missi
 const original=o=>o.ocr.some(r=>r.x>1600&&r.y>1020&&r.text.includes('693306810'));
 const ctx=o=>({now:()=>o.timestamp,session:o.session,original});
 
+test('a level-one label crossing the quest crop requires an isolated camp threat',()=>{
+ const {campLevelLabel}=require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js');
+ const row={text:'Lv.1',x:186,y:248,width:40,height:20};
+ const position={map:'Teyvat',x:-1179.07,y:2192.74},scan={state:'threat',acceptedCount:1};
+ assert.equal(campLevelLabel([row],position,scan),true);
+ for(const rows of [[],[row,row],[{...row,text:'Talk to Katheryne'}],[{...row,text:'Lv.10'}],[{...row,height:60}]])
+  assert.equal(campLevelLabel(rows,position,scan),false);
+ assert.equal(campLevelLabel([row],position,{state:'unavailable'}),false);
+ assert.equal(campLevelLabel([row],{...position,x:-1300},scan),false);
+});
+test('a camera turn that reveals a nearby club ends the approach before another input',async()=>{
+ const next={...approach,frameId:approach.frameId+1};
+ let turns=0;
+ const api={now:()=>0,eligible:()=>true,checkStop(){},sleep:async()=>{},pack:true,
+  cameraDelta:()=>-138,turn:async()=>assert.equal(++turns,1),observe:async()=>next,
+  closeTargets:o=>o===next?[{x:745.5,y:324.5,width:85,height:7}]:[]};
+ assert.equal(await native.approachFieldTarget(approach,api),next);
+ assert.equal(turns,1);
+});
+
 test('real gate frames retain one high tower bar; the ordinary melee filter stays unchanged',()=>{
  assert.equal(tower.candidate(distant,ctx(distant)),false);
  assert.equal(tower.candidate(approach,ctx(approach)),false);assert.ok(native.targets(approach).length);
@@ -235,6 +255,34 @@ test('close level-one club enemies at the tower take priority over the elevated 
  occluded.ocr=occluded.ocr.filter(r=>r.text!=='R');assert.equal(tower.closeTargets(occluded,ctx(occluded),'Amber').length,0);
  assert.equal(tower.closeTargets(missBefore,ctx(missBefore),'Amber').length,0);
  o.hud.enemyBarObservation.state='ambiguous';assert.equal(tower.closeTargets(o,ctx(o),'Amber').length,0);
+});
+
+test('Kaeya with both slots readable needs the two named shifts and no R bow prompt',()=>{
+ const o=structuredClone(kaeyaAtGate);
+ o.ocr=[{text:'2',x:1856,y:353},{text:'Amber',x:1690,y:347},{text:'Kaeya',x:1664,y:441},{text:'3',x:1856,y:445}];
+ assert.equal(tower.party(o,'Kaeya'),true);assert.equal(tower.party(o,'Amber',true),false);
+ for(const change of [q=>q.ocr[2].x=1694,q=>q.ocr.shift(),q=>q.ocr.splice(1,1),
+  q=>q.ocr.push({text:'R',x:1588,y:1024}),q=>q.hud.health.max=1809]){
+  const q=structuredClone(o);change(q);assert.equal(tower.party(q,'Kaeya'),false);
+ }
+});
+
+test('daylight can reveal both keys while only the shifted benched name remains readable',()=>{
+ // Measured rows after the gate switch, frames 86 to 88. Missing evidence must fail closed.
+ const o=structuredClone(amber1);
+ o.ocr=[{text:'2',x:1860,y:357},{text:'Kaeya',x:1689,y:433},{text:'3',x:1858,y:445},{text:'R',x:1588,y:1024}];
+ assert.equal(tower.party(o,'Amber',true),true);
+ assert.equal(tower.party(o,'Amber'),false);
+ assert.equal(tower.party(o,'Kaeya'),false);
+ for(const edit of [f=>f.ocr.splice(1,1),f=>f.ocr[1].x-=25,f=>f.ocr.pop(),f=>f.ocr.splice(2,1),
+  f=>f.ocr.push({...f.ocr[1]}),f=>f.hud.health.max=4015]){
+  const other=structuredClone(o);edit(other);assert.equal(tower.party(other,'Amber',true),false);
+ }
+ o.map={map:'Teyvat',x:-1179,y:2189,cameraAngle:19};
+ o.hud.hostileDirectionArrow={side:'left',y:531};
+ const next=structuredClone(o);
+ assert.equal(tower.searchTurn(o,next,'left'),-700);
+ next.hud.health.max=4015;assert.equal(tower.searchTurn(o,next,'left'),null);
 });
 
 test('the actual post-switch bow HUD identifies Amber when daylight obscures both names',()=>{

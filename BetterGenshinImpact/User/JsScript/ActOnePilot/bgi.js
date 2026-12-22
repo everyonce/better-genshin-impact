@@ -1245,12 +1245,17 @@ function actOneShouldReadStatueInteractionCrop(rows,screen) {
 // Read the field key beside one explicitly requested NPC. A label above the
 // character's head or a key from a neighboring row cannot select the interaction.
 function namedInteractionKey(rows,request,scene,read) {
-    if(!(scene&&scene.world===true&&!scene.climbing&&!scene.tutorialStep&&request&&
-        (request.mission==='dialogue'||request.mission==='navigation')&&
-        typeof request.talkTo==='string'&&request.talkTo&&Array.isArray(rows)))return null;
+    if(!(scene&&scene.world===true&&!scene.climbing&&!scene.tutorialStep&&request&&Array.isArray(rows)))return null;
+    // The camera-only check also needs to know whose prompt is selected while looking past an awning.
+    var names;
+    if(request.mission==='questStep'&&request.step==='explorationWaypointRelook')
+        names=['Alfry','Mikhail','Katheryne'];
+    else if((request.mission==='dialogue'||request.mission==='navigation')&&typeof request.talkTo==='string'&&request.talkTo)
+        names=[request.talkTo];
+    else return null;
     var band=rows.filter(r=>r&&r.x>=1080&&r.x<=1500&&r.y>=450&&r.y<=620);
     if(band.some(r=>String(r.text).trim()==='F'&&r.x<=1170))return null;
-    var labels=band.filter(r=>r.x>=1150&&String(r.text).trim()===request.talkTo);
+    var labels=band.filter(r=>r.x>=1150&&names.indexOf(String(r.text).trim())>=0);
     if(labels.length!==1||!(Number.isFinite(labels[0].y)&&Number.isFinite(labels[0].height)&&labels[0].height>=16&&labels[0].height<=55))return null;
     var center=labels[0].y+labels[0].height/2, y=Math.floor(center)-22;
     var crop=read(1010,y,150,40), key=actOneInteractionCropF(crop||[],1010,y);
@@ -2571,6 +2576,24 @@ function createActOneAdapter(sessionId,options) {
     // The startup setting is retained across every request refresh.
     var inventoryUiOnly=!!options&&options.inventoryUiOnlyV1===true;
     var adviser=options&&options.gpuAdviserIdentity, adviserTarget=null, adviserContext=null, lastAdviserEpoch=null, lastAdvisedFrame=0;
+    // Between patrol legs the most recent ground image can seed a local
+    // minimap search. Never reuse its coordinates as a new measurement.
+    function locateNearby(previous,rows,health,started) {
+        if(!adviser||!request||request.mission!=='observe'||!previous||
+           previous.session!==request.session||previous.frameId!==request.expectedFrameId||
+           !health||!previous.hud||!actTwoOriginalAccount(rows)||!actTwoOriginalAccount(previous.ocr))return null;
+        var h=previous.hud,p=previous.map,s=h.captureStamp;
+        if(h.world!==true||h.groundControls!==true||h.loading||h.bigMap||h.climbing||!h.health||
+           h.health.current!==health.current||h.health.max!==health.max||!p||p.map!=='Teyvat'||
+           !Number.isFinite(p.x)||!Number.isFinite(p.y)||!s||s.source!=='game-capture-start'||
+           s.session!==previous.session||s.frameId!==previous.frameId||!Number.isInteger(s.capturedAt)||
+           !(s.capturedAt<=previous.timestamp&&previous.timestamp<=started&&started-s.capturedAt<5000))return null;
+        try {
+            var m=genshin.getPositionFromMap('Teyvat',host.toSingle(p.x),host.toSingle(p.y));
+            if(m&&Number.isFinite(Number(m.x))&&Number.isFinite(Number(m.y))&&Math.hypot(p.x-m.x,p.y-m.y)<=2)return m;
+        }catch(unavailable){ /* Fall back to normal localization. */ }
+        return null;
+    }
     // Publish before OCR of this image finishes. Inference and native perception can proceed independently.
     function publishAdviserContext(session,frame,startedAt) {
         if (!adviser || !adviserTarget || !request || request.mission!=='navigation' || request.session!==session) return;
@@ -3889,11 +3912,36 @@ function createActOneAdapter(sessionId,options) {
                 dispose(template);dispose(small);dispose(source);
             }
         }
+        // Rectangles overestimate an arc's thickness. Check the actual red
+        // contour against the two bands around the recognized glyph. Anchored
+        // enemies and plausible horizontal bars are retained before this test.
+        var partyContours;
+        function onBurstRing(bar) {
+            var points=partyContours&&partyContours.get(bar);
+            if(!points||bar.rectangularity>.45)return false;
+            var n=points.Length===undefined?points.length:points.Length;
+            if(!Number.isInteger(n)||n<3||n>64)return false;
+            var near=Infinity, far=0;
+            for(var i=0;i<n;i++){
+                var p=points[i];
+                if(!p)return false;
+                var x=p.X===undefined?p.x:p.X,y=p.Y===undefined?p.y:p.Y;
+                if(!Number.isInteger(x)||!Number.isInteger(y))return false;
+                var r=Math.hypot(left+x+.5-amberButton.x,top+y+.5-amberButton.y);
+                near=Math.min(near,r);
+                far=Math.max(far,r);
+            }
+            if(near>=21&&far<=29&&far-near<=4)return true;
+            // Exclude thin horizontal bars from the softer outer glow.
+            return near>=31&&far<=41&&far-near<=8&&bar.width<2*bar.height;
+        }
         function onAmberButton(bar) {
-            if(!(Array.isArray(rows)&&bar.x>=1580&&bar.x<=1654&&bar.y>=190&&bar.y<=635&&
-                bar.width>0&&bar.height>0&&bar.width<=14&&bar.height<=10&&bar.rectangularity<=.55))return false;
+            if(!(Array.isArray(rows)&&bar.x>=1572&&bar.x<=1662&&bar.y>=170&&bar.y<=650&&
+                bar.width>0&&bar.height>0&&bar.width<=24&&bar.height<=20&&bar.rectangularity<=.55))return false;
             if(amberButton===undefined)amberButton=findAmberButton();
             if(!amberButton)return false;
+            if(onBurstRing(bar))return true;
+            if(bar.width>14||bar.height>10)return false;
             var x=Math.abs(bar.x-amberButton.x),y=Math.abs(bar.y-amberButton.y);
             var sliver=bar.width<=4&&bar.width<=bar.height;
             // The red ring can also light up in short arcs against a sunlit
@@ -4031,13 +4079,53 @@ function createActOneAdapter(sessionId,options) {
         // A few warm roof or sign pixels can enter the fringe of the red health threshold.
         // Require every red-threshold pixel in the tiny box to be dim orange and the surrounding
         // two-pixel rim to be predominantly warm material. A single UI-red pixel keeps it unresolved.
+        function count(crop,lo,hi){
+            var cv=OpenCvSharp.OpenCvSharp;
+            var mask=crop.srcMat.inRange(new cv.Scalar(lo[0],lo[1],lo[2]),new cv.Scalar(hi[0],hi[1],hi[2]));
+            try{return Number(cv.Cv2.countNonZero(mask));}finally{dispose(mask);}
+        }
+
+        // Return -1 for incomplete evidence. Dispose every temporary crop before
+        // the next reading, even if the shelf is only partly on screen.
+        function fraction(left,top,width,height,lo,hi){
+            var right=left+width;
+            left=Math.max(left,0);
+            if(left>=right||right>1920||top<0||top+height>1080)return -1;
+            var crop=img.deriveCrop(left,top,right-left,height);
+            try{
+                var pixels=count(crop,lo,hi),area=(right-left)*height;
+                return Number.isInteger(pixels)&&pixels>=0&&pixels<=area?pixels/area:-1;
+            }finally{dispose(crop);}
+        }
+
+        // On this street the apple crate can mimic several short red bars.
+        // Require apple skin, yellow fruit directly below it and melons
+        // to its right. Keep even a single enemy-colored core pixel.
+        var shelfReads=0;
+        function marketShelf(bar){
+            if(!position||position.map!=='Teyvat'||!Number.isFinite(position.x)||!Number.isFinite(position.y)||
+                Math.hypot(position.x+914.4,position.y-2213.3)>6)return null;
+            var w=bar.width,h=bar.height;
+            if(!(w<=40&&h<=12)||w>=12&&bar.rectangularity>.65)return null;
+            var nearRing=Math.abs(Math.hypot(bar.x-960,bar.y-540)-495)<=55;
+            if(nearRing&&w>=10&&h>=7||shelfReads++>=8)return null;
+
+            var x=Math.floor(bar.x),y=Math.floor(bar.y);
+            if(fraction(bar.x-w/2,bar.y-h/2,w,h,[83,83,249],[98,98,255])!==0)return null;
+            var apple=fraction(x-8,y-8,16,16,[39,53,178],[171,172,255]);
+            if(apple<.5)return null;
+            // When we're close and looking down, the rows are farther apart.
+            var close=w>=13;
+            var yellow=fraction(x-28,y,100,close?96:32,[2,157,225],[90,255,255]);
+            if(yellow<(close? .1:.025))return null;
+            var green=fraction(x+70,y-5,220,130,[0,126,40],[78,227,140]);
+            if(green<(close? .08:.02))return null;
+            return {x:x,y:y,apple:apple,yellow:yellow,green:green};
+        }
+
         function warmTerrainEvidence(bar,roof){
-            var w=bar.width,h=bar.height,x=bar.x-w/2,y=bar.y-h/2,cv=OpenCvSharp.OpenCvSharp;
+            var w=bar.width,h=bar.height,x=bar.x-w/2,y=bar.y-h/2;
             var inner=null,outer=null;
-            function count(crop,lo,hi){
-                var mask=crop.srcMat.inRange(new cv.Scalar(lo[0],lo[1],lo[2]),new cv.Scalar(hi[0],hi[1],hi[2]));
-                try{return Number(cv.Cv2.countNonZero(mask));}finally{dispose(mask);}
-            }
             try{
                 inner=img.deriveCrop(x,y,w,h);
                 var red=count(inner,[75,75,230],[110,110,255]);
@@ -4093,10 +4181,6 @@ function createActOneAdapter(sessionId,options) {
         function cookingGlow(bar,fountain){
             var cv=OpenCvSharp.OpenCvSharp,w=bar.width,h=bar.height,x=bar.x-w/2,y=bar.y-h/2;
             var cx=Math.round(bar.x),cy=Math.round(bar.y),tile=null,gold=null;
-            function count(crop,lo,hi){
-                var mask=crop.srcMat.inRange(new cv.Scalar(lo[0],lo[1],lo[2]),new cv.Scalar(hi[0],hi[1],hi[2]));
-                try{return Number(cv.Cv2.countNonZero(mask));}finally{dispose(mask);}
-            }
             function redAt(px,py){
                 var point=img.deriveCrop(px,py,1,1);
                 try{return count(point,[75,75,230],[110,110,255]);}finally{dispose(point);}
@@ -4184,7 +4268,13 @@ function createActOneAdapter(sessionId,options) {
                     bar.rectangularity=Number(OpenCvSharp.OpenCvSharp.Cv2.contourArea(contours[i],false))/Math.max(1,(w-1)*(h-1));
                 if(groundObservation===true&&(!Number.isFinite(bar.rectangularity)||bar.rectangularity<0||bar.rectangularity>1.05))
                     throw new Error('Ground enemy detector contour area malformed');
-                if(actOneEnemyBarSize(w,h)||((level===4||level===5||level===10||level===11||level===12||level===13||level===14||level==='any')&&w>=2&&w<=300&&h>12&&h<=20)||nativeAcquisition===true&&w>=30&&w<=300&&h>20&&h<=32&&w/h>=3.5) candidates.push(bar);
+                if(actOneEnemyBarSize(w,h)||((level===4||level===5||level===10||level===11||level===12||level===13||level===14||level==='any')&&w>=2&&w<=300&&h>12&&h<=20)||nativeAcquisition===true&&w>=30&&w<=300&&h>20&&h<=32&&w/h>=3.5){
+                    candidates.push(bar);
+                    if(groundObservation&&bar.x>=1572&&bar.x<=1662&&w<=24&&h<=20){
+                        if(!partyContours)partyContours=new Map();
+                        partyContours.set(bar,contours[i]);
+                    }
+                }
             }
             candidates.sort(function(a,b){return b.height-a.height;});
             enemyBarDiagnostic.candidates=candidates.length;
@@ -4204,6 +4294,12 @@ function createActOneAdapter(sessionId,options) {
                     if(onAmberButton(bar)){
                         if(!enemyBarDiagnostic.partyButton)enemyBarDiagnostic.partyButton={anchor:amberButton,fragments:[]};
                         enemyBarDiagnostic.partyButton.fragments.push(bar);
+                        return false;
+                    }
+                    var shelf=marketShelf(bar);
+                    if(shelf){
+                        if(!enemyBarDiagnostic.marketShelf)enemyBarDiagnostic.marketShelf=[];
+                        enemyBarDiagnostic.marketShelf.push(shelf);
                         return false;
                     }
                     // In a camp flame, a short red tip sits above a bright orange plume.
@@ -7336,8 +7432,11 @@ function createActOneAdapter(sessionId,options) {
                 var arrived=false;
                 for(var poll=0;poll<8;poll++){
                     checkStop();await sleep(350);current=await observe();
-                    // Independently measure the city arrival on a later living, grounded Teyvat frame.
-                    var cityArrival=!city||current.session===request.session&&current.frameId>lastInputFrame&&
+                    // The gate pin on the map differs from the landing place. A minimap
+                    // still settling after teleport can briefly report the wrong pose.
+                    // Wait for a fresh fix inside the same 5-unit area the patrol verifies.
+                    var landing=gate?{x:-1120.63,y:2190.83}:destination;
+                    var living=!city&&!gate||current.session===request.session&&current.frameId>lastInputFrame&&
                         Number.isFinite(current.timestamp)&&current.timestamp<=Date.now()&&Date.now()-current.timestamp<=1000&&
                         !current.fastSample&&!current.mapPositionInherited&&current.map&&current.map.map==='Teyvat'&&
                         current.hud.health&&Number.isInteger(current.hud.health.current)&&Number.isInteger(current.hud.health.max)&&
@@ -7347,7 +7446,7 @@ function createActOneAdapter(sessionId,options) {
                         current.hud.health&&Number.isInteger(current.hud.health.current)&&Number.isInteger(current.hud.health.max)&&
                         current.hud.health.current>0&&current.hud.health.max>0&&current.hud.health.current<=current.hud.health.max&&
                         current.map&&current.map.map==='Teyvat'&&current.hud.climbing===false:actTwoTeleport?actTwoOriginalAccount(current.ocr)&&current.hud.world&&current.hud.groundControls&&current.hud.health&&!current.hud.climbing:actOneLionFalconWaypointReady(current,Date.now(),request.session))&&current.map&&
-                       cityArrival&&Math.hypot(current.map.x-destination.x,current.map.y-destination.y)<=20){arrived=true;break;}
+                       living&&Math.hypot(current.map.x-landing.x,current.map.y-landing.y)<=(gate?5:20)){arrived=true;break;}
                     if(actOneLocalPauseProof(current,Date.now(),request.session))break;
                 }
                 result={status:arrived?'completed':'stopped',step:request.step,teleportAttempted:true,
@@ -10249,9 +10348,9 @@ function createActOneAdapter(sessionId,options) {
                typeof sourceGuard!=='function'||!lastObservation||o.session!==request.session||
                lastObservation.frameId!==o.frameId)throw new Error('Current city camera request required');
             sourceGuard();
-            // A 550-unit pitch moved the near roof by 245 image pixels. Double
-            // that travel to move its 465px-high edge above the field detector.
-            var dy=1100;
+            // 1100 moved a nearby fruit stall from row 507 to 190.
+            // Aim lower to get the pavement in view on the first look.
+            var dy=2000;
             events.push({type:'lowerCityView',dy:dy,frameId:o.frameId,startedAt:Date.now()});
             moveMouseBy(0,dy);
         },
@@ -10287,7 +10386,7 @@ function createActOneAdapter(sessionId,options) {
         write: function (p, t) { if (!file.writeTextSync(p, t)) {var e=new Error('Cannot write ' + p);e.code='CAPTURE_STORAGE_BLOCKED';throw e;} },
         append: function (p,t) {if(!file.writeTextSync(p,t,true)){var e=new Error('Cannot append '+p);e.code='CAPTURE_STORAGE_BLOCKED';throw e;}},
         wasSeen: function (session,id) {return file.isExists('receipts/'+session+'/'+id+'.json');},
-        observe: async function (session, frame) {
+        observe: async function (session, frame, published) {
             var focusRecovery = request && request.mission === 'questStep' && request.step === 'focusGame' &&
                 request.session === session && Number.isInteger(frame) && frame > 0;
             if (focusRecovery && !focusRecoveryAttempted) {
@@ -10432,7 +10531,10 @@ function createActOneAdapter(sessionId,options) {
                             if(accepted) { navLastAcceptedPosition={x:accepted.x,y:accepted.y};pos={x:accepted.x,y:accepted.y,map:'Teyvat',cameraAngle:Number(genshin.getCameraOrientation())}; }
                         }
                     } else {
-                        mp=genshin.getPositionFromMap('Teyvat',0);
+                        mp=adviser&&published&&frame===published.frameId+1&&
+                            locateNearby(published,rows,actOneHealth(healthRows),t0);
+                        if(mp)mapDiagnostic={mode:'local-ground-match',anchorFrameId:published.frameId};
+                        else mp=genshin.getPositionFromMap('Teyvat',0);
                         if(mp&&Number.isFinite(Number(mp.x))&&Number.isFinite(Number(mp.y))) pos={x:Number(mp.x),y:Number(mp.y),map:'Teyvat',cameraAngle:Number(genshin.getCameraOrientation())};
                     }
                 } catch (mapError) { mapDiagnostic={reason:String(mapError&&mapError.message||mapError)}; }

@@ -239,6 +239,14 @@ class PatrolTests(unittest.TestCase):
         self.assertEqual((count, code, result['verifiedLaps'], result['currentStreak']), (2, 0, 2, 1))
         self.assertEqual(result['recoveries'], 1)
 
+    def test_accept_another_detour_only_after_a_full_lap(self):
+        with patch.object(patrol,'restart_path',side_effect=['bridge','windmill']):
+            jobs, code, status = self.play('--laps', '3', '--travel', 'bridge-and-windmill',
+                                           '--laps-per-load','2',interrupt_pairs=[1,2])
+        self.assertEqual((jobs, code, status['verifiedLaps']), (3, 0, 3))
+        self.assertEqual((status['recoveries'], status['currentStreak']), (2, 1))
+        self.assertEqual(status['travel'], 'windmill')
+
     def test_repeat_failure_requires_inspection(self):
         """At most one fresh attempt is authorized per failure."""
         with patch.object(patrol, 'restart_path', return_value='repeat'):
@@ -352,7 +360,7 @@ class PatrolTests(unittest.TestCase):
                      status='protected', protectionVerified=True, originalStatus='stopped',
                      originalReason=reason, sourceFrameId=111, terminalFrameId=115, requestIds=['r-109','r-111'])
         leg = dict(session=session, expectedUid=self.uid, pending=None, status='stopped', reason=reason,
-                   exitProtection=proof, route=dict(teleportTo='mondstadt-city', waypoints=[target]),
+                   exitProtection=proof, route=dict(objective='Explore for Adventure Rank',teleportTo='mondstadt-city', waypoints=[target]),
                    records=[nav, close, observed, parked], navigationRequests=1)
 
         def reload():
@@ -360,6 +368,26 @@ class PatrolTests(unittest.TestCase):
             for name, document in parked.items():
                 launcher.save(pilot/(name+'.json'), document)
             return patrol.restart_path(cli, self.output, pilot, self.uid, worker)
+
+        # A street-level leg that has no teleport or accepted walk.
+        # A no-input camera refusal is also eligible for a different route.
+        original = leg
+        cause = 'Mission did not complete; original result retained without retry.'
+        refused = row('questStep', 100, 109,'failed',step='explorationWaypointRelook',
+                      expectedUid=self.uid, objective=leg['route']['objective'],waypoints=[target])
+        details = refused['receipt']['details']
+        details.update(inputEvents=[dict(type='controllerRevision')],
+                       reason='Exploration waypoint relook requires a stationary pair')
+        plan = dict(leg['route'],teleportTo=None,startNear=dict(x=-875,y=2276))
+        leg = dict(original, route=plan, navigationRequests=0, records=[refused,observed,parked],
+                   reason=cause, exitProtection=dict(proof,originalReason=cause,originalRecordCount=1))
+        with patch.dict(worker,currentTravel='bridge'):
+            self.assertEqual(reload(),'windmill')
+            with patch.dict(details,inputEvents=details['inputEvents']+[dict(type='rotate')]):
+                self.assertIsNone(reload())
+            with patch.dict(plan,talkTo='Katheryne'):
+                self.assertIsNone(reload())
+        leg = original
 
         self.assertEqual(reload(), 'bridge')
         for obj, change in [
@@ -387,6 +415,24 @@ class PatrolTests(unittest.TestCase):
         with patch.object(patrol.time, 'time', return_value=10):
             self.assertEqual(patrol.gameplay(pilot, self.output, dict(session='one'))['gameImageAgeMs'], 2000)
             self.assertEqual(patrol.gameplay(pilot, self.output, dict(session='another')), {})
+
+    def test_cleanup_is_not_reported_as_the_cause_of_a_stop(self):
+        """Show the leg, failed step and reason even after two successful cleanup requests."""
+        cause = 'Exploration waypoint relook requires a stationary pair'
+        leg = dict(reason='Mission did not complete', status='stopped', records=[
+            dict(request=dict(step='explorationWaypointRelook'),
+                 receipt=dict(status='failed',details=dict(reason=cause))),
+            dict(request=dict(mission='observe'),receipt=dict(status='completed')),
+            dict(request=dict(step='worldInventory'),receipt=dict(status='completed'))
+        ], exitProtection=dict(originalRecordCount=1))
+        self.output.mkdir()
+        progress = self.output/'progress.json'
+        state = dict(status='failed',legs=[dict(progress=str(progress),route=dict(original='street.json'))])
+        launcher.save(self.output/'worker-result.json',state)
+        launcher.save(progress,leg)
+        detail = patrol.leg_progress(self.output)
+        self.assertEqual(detail['lastAction'],'worldInventory')
+        self.assertEqual(patrol.stop_reason(detail,'Unknown'),f'street / explorationWaypointRelook / {cause}')
 
     def test_replaced_window_is_never_minimized(self):
         """A stale parent handle must not address another window."""

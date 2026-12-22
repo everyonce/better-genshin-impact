@@ -252,13 +252,16 @@ test('resolve repeated turns on the west stairs using two stationary minimaps', 
 
 test('street steering measures its walk when the minimap cone jumps between shop icons', async () => {
     const streets = [
+        // A good view-cone reading every third turn still did not steady the heading.
+        [-920.6,2219.54,-922.5,2225.7,[278,278.5,305],[null,null,{yaw:305}]],
+        [-920.73,2220.7,-922.5,2225.7,[278.5,301.5,279,278,309,278.5,303]],
         [-895.8,2249.4,-911.3,2240.56,[43.5,4.5]],
         [-881.6,2264.2,-893,2257.1,[49,4,47.5,47.5,1.5,46.5]],
         [-935.59,2229.61,-937.3,2227.9,[23.5,57.5,34.5,56.5,35.5,57]],
         [-924.55,2234.40,-937.3,2227.9,[40,10,40,40,2,39]],
         [-923.63,2234.28,-925.9,2233.1,[38.5,12,38,36.5,38.5,358.5,39,36.5,3.5]]
     ];
-    for (const [startX,startY,endX,endY,angles] of streets)
+    for (const [startX,startY,endX,endY,angles,cones] of streets)
     for (const scene of ['street','blocked','enemy','elsewhere']) {
         let now=8000, id=0, x=startX, y=scene==='elsewhere'?startY+200:startY, moves=0;
         const finalStep=Math.hypot(endX-startX,endY-startY)<=4;
@@ -282,7 +285,12 @@ test('street steering measures its walk when the minimap cone jumps between shop
                     y+=(endY-y)*fraction;
                 }
             }};
-        const r=await mission.runNavigation({...request,deadlineMs:30000,waypoints:[goal]},await observe(),api,observe);
+        const plan={...request,deadlineMs:30000,waypoints:[goal]};
+        if(cones){
+            plan.groundHandoff='world';
+            api.headingAfterTurn=()=>cones[(id-1)%cones.length];
+        }
+        const r=await mission.runNavigation(plan,await observe(),api,observe);
         if(scene==='street'){
             assert.equal(r.status,'arrived');
             assert.ok(r.walkedHeadings.length>=(finalStep ? 1 : 2) && r.walkedHeadings.every(s=>s.used));

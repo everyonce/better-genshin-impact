@@ -151,6 +151,7 @@ var ActOnePilot = (function () {
         var session = options.session, enabled = options.enableInput === true, frame = 0, lastObservedFrame = 0, lastObservedAt = null, seen = Object.create(null), seenOrder = [], stopped = false, busy = false, reports = [], milestones = Object.create(null), activeRequestId = null;
         // The listener has no elapsed-time or idle shutdown. Only an explicit
         // stop or the host cancellation ends it; each input mission stays bounded.
+        var published=null; // Tied to this runner's frame counter across adapter refreshes.
         var previousScene=null;
         // Main refreshes the adapter per request. Retain only this mode's completed
         // publication privately so refresh cannot discard or fabricate the B before-frame.
@@ -188,7 +189,7 @@ var ActOnePilot = (function () {
         }
         async function observe() {
             requireUiMode();
-            var data = await api.observe(session, frame + 1); frame++;
+            var data = await api.observe(session, frame + 1, published); frame++;
             lastObservedFrame=frame;lastObservedAt=Number(data.timestamp);
             var snapshot = { session: session, frameId: frame, timestamp: data.timestamp, screenshotPath: data.screenshotPath, ocr: data.ocr || [], map: data.map || null, hud: data.hud || null, timings: data.timings || {} };
             if(inventoryUiOnly) {
@@ -212,6 +213,7 @@ var ActOnePilot = (function () {
             previousScene=scene;
             pulse();
             if(inventoryUiOnly)inventoryUiLastObservation=JSON.parse(serialized);
+            published=immutable;
             return immutable;
         }
         async function process(req, missionFactory, seedObservation) {

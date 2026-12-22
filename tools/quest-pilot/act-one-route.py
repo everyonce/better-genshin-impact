@@ -962,16 +962,15 @@ def away_from_warning_ring(items):
 def near_city_resident(p,target):
     """Let the native controller verify the selected name before looking away."""
     return inside_city(p) and inside_city(target) and any(
-        math.hypot(x-p['x'],y-p['y']) <= 4
-        for x,y in [(-844.9,2224.4),(-872.8,2275.2)])
+        math.hypot(x-p['x'],y-p['y']) <= radius
+        for x,y,radius in [(-844.9,2224.4,4),(-872.8,2275.2,4),(-913.51,2232.67,2)])
 
 
 def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_look=False):
     """The live route may turn only when unanchored fragments are the sole unresolved field evidence."""
     if (not positive_parking_field(source, session, expected_uid) or not unanchored_ground_scan(source, expected_uid, now_ms)
             or any(source['hud'].get(k) for k in ('aerialBossVisible', 'hostileDirectionArrow'))
-            or source['hud'].get('interact') and not (city_look and (at_guild_counter(source,target)
-                 or near_city_resident(source['map'],target)))):
+            or source['hud'].get('interact') and not (city_look and near_city_resident(source['map'],target))):
         return False
     position = source['map']
     angle = position.get('cameraAngle')
@@ -1011,9 +1010,11 @@ def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_lo
                 for c in items))
 
 
-def clear_fountain_departure(source, session, uid, target, now):
-    """Allow a camera look from clear ground while facing the path down from the city waypoint."""
-    if target.get('map') != 'Teyvat' or math.hypot(target['x']+882.15,target['y']-2262.4) >= 1:
+def clear_city_departure(source, session, uid, target, now):
+    """Allow a camera look from clear ground before descending from the city waypoint."""
+    west = math.hypot(target['x']+865,target['y']-2280) < 1
+    fountain = math.hypot(target['x']+882.15,target['y']-2262.4) < 1
+    if target.get('map') != 'Teyvat' or not (west or fountain):
         return False
     if not continuous_ground_ready(source, session, uid, now):
         return False
@@ -1021,14 +1022,14 @@ def clear_fountain_departure(source, session, uid, target, now):
     bearing = math.degrees(math.atan2(p['y']-target['y'],p['x']-target['x']))
     yaw = p.get('cameraAngle')
     return (math.hypot(p['x']+867.68,p['y']-2281.37) < 2 and type(yaw) in (int,float)
-            and abs((yaw-bearing+180)%360-180) <= 8 and isinstance(h.get('objectives'),list)
+            and (west or abs((yaw-bearing+180)%360-180) <= 8) and isinstance(h.get('objectives'),list)
             and not any(h['objectives'])
             and not any(h.get(k) for k in ('interact','aerialBossVisible','hostileDirectionArrow')))
 
 
 def grid_relook_ready(source, session, expected_uid, target, now_ms):
     """An ordinary travel look needs the actual next bearing and no credible marker among the raw fragments."""
-    if clear_fountain_departure(source, session, expected_uid, target, now_ms):
+    if clear_city_departure(source, session, expected_uid, target, now_ms):
         return True
     if not named_relook_ready(source, session, expected_uid, target, now_ms, city_look=True):
         return False
@@ -2037,7 +2038,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             # The NPC interaction belongs to the final waypoint. On the way there,
             # each turn still looks toward the same committed intermediate point.
             before_descent = (phase == 'navigation' and destination == 'mondstadt-city' and cursor == 0
-                              and not grid_looks and clear_fountain_departure(
+                              and not grid_looks and clear_city_departure(
                                   source, pilot.session, expected_uid, points[0], now_ms))
             if ((phase == 'wait' or before_descent) and objective == EXPLORATION_OBJECTIVE and not reward
                     and (not talk_to or state['nextWaypointIndex'] < len(points)-1

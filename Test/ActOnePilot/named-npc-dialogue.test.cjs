@@ -17,6 +17,10 @@ test('when approaching an NPC, locate the field key on the same row as their nam
     });
     assert.equal(found.text,'F');assert.equal(found.y,518+20/3);
     const skip=()=>assert.fail('No crop needed');
+    const look={mission:'questStep',step:'explorationWaypointRelook'};
+    assert.equal(key([label],look,scene,()=>[raw]).text,'F');
+    assert.equal(key([label,{...label,text:'Alfry'}],look,scene,skip),null);
+    assert.equal(key([label],{...look,step:'worldInventory'},scene,skip),null);
     for(const rows of [[],[label,found],[label,label],[{...label,y:850}]])
         assert.equal(key(rows,q,scene,skip),null);
     assert.equal(key([label],q,{world:false},skip),null);
@@ -81,6 +85,8 @@ function replay(frames, name = 'Amber', budget = 6000, fields = {}) {
             frame.hud.enemyBarObservation = {...stamp,version:1,kind:'normal-ground-enemy-observation-v1',
                 state:count?'threat':'clear',candidateCount:count,acceptedCount:count};
         }
+        now += frame.processingMs || 0;
+        frame.timestamp = now;
         return frame;
     }
     return mission.runDialogue(api,observe,request).then(result=>({result,keys}));
@@ -100,6 +106,36 @@ test('recorded Amber frames 9051 and 9052 let the F prompt settle without extra 
     assert.equal(result.reason,'world_returned');
     assert.deepEqual(keys[0],['VK_F',2]);
     assert.deepEqual(keys.map(call=>call[0]),['VK_F','VK_SPACE']);
+});
+
+test('Katheryne stays selected while the first image expires during a slow save',async()=>{
+    const field=structuredClone(prompt);
+    field.ocr.find(r=>r.text==='Amber' && r.y>=450 && r.y<=620).text='Katheryne';
+    const menu=guildMenu(['Claim Daily Commission Rewards','Dispatch Character on Expedition','Goodbye.']);
+    const {result,keys}=await replay([{...field,processingMs:1143},field,menu,menu,prompt],'Katheryne');
+    assert.equal(result.status,'completed');
+    assert.deepEqual(keys,[['VK_F',2],['choice','Goodbye.']]);
+    assert.deepEqual([result.interactionFrameId,result.worldFrameId],[2,5]);
+});
+
+test('send no input if images stay late or the scene changes between them',async()=>{
+    const late={...prompt,processingMs:1143};
+    const timeout=await replay([late]);
+    assert.deepEqual(timeout.keys,[]);
+    assert.equal(timeout.result.reason,'NPC image expired before interaction');
+    const changes=[
+        f=>{ f.mapPositionInherited=true; },
+        f=>{ f.map.x+=5; }, f=>{ f.hud.health.current--; },
+        f=>{ f.hud.hostileDirectionArrow=true; },
+        f=>{ f.ocr=f.ocr.filter(r=>!r.text.startsWith('UID')); },
+        f=>{ f.ocr=f.ocr.filter(r=>r.text!=='Amber'); }
+    ];
+    for(const change of changes){
+        const next=structuredClone(prompt);change(next);
+        const {result,keys}=await replay([late,next,prompt,greeting,prompt]);
+        assert.equal(result.status,'stopped');
+        assert.deepEqual(keys,[]);
+    }
 });
 
 test('an automatic conversation at the waypoint uses the same speaker and never sends F',async()=>{

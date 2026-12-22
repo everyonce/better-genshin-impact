@@ -38,7 +38,7 @@ async function observeStep(step, missionName='questStep', options={}) {
   const context={
     host:{toSingle:v=>v},
     Date:class extends Date{static now(){return now;}},
-    genshin:{isRemoteDesktopSession:true,windowsSessionId:7,isGameForeground:true,getPositionFromMap:()=>options.map||null,getCameraOrientation:()=>0},
+    genshin:{isRemoteDesktopSession:true,windowsSessionId:7,isGameForeground:true,getPositionFromMap:options.locate||(()=>options.map||null),getCameraOrientation:()=>0},
     file:{readImageMatSync:name=>{
       assert.equal(name,'assets/amber-burst-ready-field.png');
       return {resize:size=>size};
@@ -135,7 +135,7 @@ async function observeStep(step, missionName='questStep', options={}) {
     options.inventoryUiOnly?{inventoryUiOnlyV1:true}:undefined);
   if(!options.idle)adapter.beginMission({mission:missionName,step,session:'test',createdAt:2000000,...options.request});
   if(options.rotationEvent)adapter.events().push(options.rotationEvent);
-  const observation=await adapter.observe('test',66);
+  const observation=await adapter.observe('test',66,options.published);
   if(options.adviser)return options.adviser.inspect(adapter,observation);
   return {bars:JSON.parse(JSON.stringify(observation.hud.enemyBars)),enemyScans,groundScans,
     observation:JSON.parse(JSON.stringify(observation))};
@@ -166,6 +166,36 @@ test('level-five enemy scan stays scoped away from Wolf entrance and unrelated q
 const groundRows=()=>[row('4015/4015',910,1000,100,25),row('E',1700,1015,30,20),row('UID: 693306810',1690,1050,180,25)];
 const groundOptions=()=>({rows:groundRows(),health:'4015/4015',map:{x:-1325.4,y:2565.19}});
 const measure=options=>observeStep(undefined,'observe',{...groundOptions(),...options});
+
+test('search near the last ground fix while standing between patrol legs',async()=>{
+  const now=2000000, anchor={x:-906.8,y:2208.13,map:'Teyvat'};
+  const session='test',frameId=65;
+  async function run(edit,nearby){
+    const captureStamp={session,frameId,source:'game-capture-start',capturedAt:now-2000};
+    const published={session,frameId,timestamp:now-1200,ocr:groundRows(),map:anchor,
+      hud:{health:{current:4015,max:4015},world:true,groundControls:true,captureStamp}};
+    if(edit)edit(published);
+    const searches=[];
+    const who=groundRows().find(r=>r.text.startsWith('UID: ')).text.slice(5);
+    const o=await measure({published,adviser:{files:{},inspect:(_,v)=>v,identity:{expectedUid:who}},
+      request:{expectedFrameId:frameId},
+      locate(...args){
+        searches.push(args);
+        return args.length===3?nearby:{...anchor,x:-905};
+      }});
+    return {searches,x:o.map.x,from:o.timings.mapDiagnostic?.anchorFrameId};
+  }
+  const local=['Teyvat',anchor.x,anchor.y], global=['Teyvat',0], measured={...anchor,x:-906.77};
+  assert.deepEqual(await run(null,measured),{searches:[local],x:measured.x,from:65});
+  for(const distant of [null,{...anchor,y:anchor.y+3}]){
+    const result=await run(null,distant);
+    assert.deepEqual(result,{searches:[local,global],x:-905,from:undefined});
+  }
+  for(const change of [
+    f=>f.session='old', f=>f.hud.world=false, f=>f.frameId--, f=>f.hud.health.current--,
+    f=>f.ocr=[], f=>f.hud.captureStamp.capturedAt-=6000
+  ])assert.deepEqual((await run(change,measured)).searches,[global]);
+});
 
 test('normal explicit ground observe distinguishes measured clear and preserves the capture-start source join',async()=>{
   const x=await measure({redPixels:0,pngDelay:37});
@@ -427,6 +457,66 @@ test('sparse warm street texture requires all fringe pixels and a warm surroundi
   const anchored=await sample(null,[...groundRows(),row('Lv. 5',881,359,40,18)]);
   assert.equal(anchored.enemyBarObservation.state,'threat');assert.equal(anchored.enemyBars.length,1);
 });
+test('the market shelf needs all three rows and no health core or nearby level',async()=>{
+  async function scan(change){
+    // Three rows of fruit on grey paving. Include a clipped crate at
+    // the left of the view and a distant one beside the paving.
+    const near=change==='near';
+    const x=near?8:change==='warning'?465:620;
+    const y=change==='warning'?540:300;
+    const tile={x:Math.max(x-28,0),y:y-10,w:340,h:150,rgb:[]};
+    const paint=(dx,dy)=>{
+      if(dx===0&&dy===0&&change==='core')return [255,90,90];
+      if(Math.abs(dx)<8&&Math.abs(dy)<8&&change!=='grey')return [233,104,95];
+      if(dx<50&&dy>=15&&dy<60&&change!=='no yellow')return [246,195,40];
+      if(dx>120&&dy>10&&dy<45&&change!=='no green')return [90,202,45];
+      return [213,208,203];
+    };
+    for(let j=0;j<tile.h;j++)for(let i=0;i<tile.w;i++)
+      tile.rgb.push(...paint(tile.x+i-x,tile.y+j-y));
+    const c={x:x-(near?7:5),y:y-34,width:near?14:10,height:8,area:40};
+    const rows=groundRows();
+    if(change==='anchored')rows.push(row('Lv.5',x,y-26));
+    const map={x:change==='elsewhere'?-1105:-917,y:2215.5};
+    const h=(await measure({contours:[c],terrainTiles:[tile],rows,map})).observation.hud;
+    return h;
+  }
+  for(const ok of [undefined,'near']){
+    const h=await scan(ok);
+    assert.equal(h.enemyBarObservation.state,'clear');
+    assert.equal(h.enemyBarDiagnostic.marketShelf.length,1);
+  }
+  for(const bad of ['grey','no yellow','no green','core','anchored','warning','elsewhere'])
+    assert.notEqual((await scan(bad)).enemyBarObservation.state,'clear',bad);
+});
+
+test('trace the contours of the Pyro rim and glow at the tower',async()=>{
+  // Measured in OpenCV's ground crop from two sunset patrol images.
+  const rim=[[1592,335],[1592,340],[1593,341],[1593,345],[1595,347],[1595,349],[1596,350],
+      [1596,351],[1597,352],[1598,352],[1598,351],[1596,349],[1596,348],[1594,346],
+      [1594,342],[1593,341],[1593,335]];
+  const glow=[[1598,304],[1593,309],[1592,309],[1590,311],[1588,311],[1587,312],[1587,313],
+      [1589,313],[1590,312],[1592,314],[1592,317],[1593,317],[1594,316],[1594,315],
+      [1595,314],[1596,314],[1598,312],[1598,311],[1602,307],[1602,305],[1601,304]];
+  const glyph={x:1600,y:354,width:34,height:30,matchScore:.90};
+  async function clear(change){
+    function shape(points,bounds){
+      return Object.assign(points.map(([X,Y])=>({X,Y})),bounds);
+    }
+    const scene={hits:[glyph],rows:[...groundRows(),row('Amber',1688,345,75,29)],contours:[
+      shape(rim,{x:1592,y:335,width:7,height:18,area:15}),
+      shape(glow,{x:1587,y:304,width:16,height:14,area:77})]};
+    if(change)change(scene);
+    return (await measure(scene)).observation.hud.enemyBarObservation.state==='clear';
+  }
+  assert.equal(await clear(),true);
+  for(const change of [
+    o=>o.hits.length=0,o=>o.contours[0][1].X+=6,
+    o=>o.contours.push({x:1595,y:336,width:18,height:4}),
+    o=>o.rows.push(row('Lv.4',1580,315,46,16))
+  ])assert.equal(await clear(change),false);
+});
+
 test('sunset can light up a short arc inside Amber’s burst button',async()=>{
   const glyph={x:1600,y:354,width:34,height:30,matchScore:.90};
   async function scan(edit){

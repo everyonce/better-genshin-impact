@@ -39,8 +39,12 @@ var ActOneMission = (function () {
     function navigationTurnPixels(error){return Math.max(-750,Math.min(750,Math.round(-8*error)));}
 
     function relookField(o,r,now,allowBars){
+        return freshGroundScanIdentity(o,now) && healthyGroundScene(o,r,allowBars);
+    }
+    // Keep scene recognition independent of capture age so we can decide whether to look again.
+    function healthyGroundScene(o,r,allowBars){
         var h=o&&o.hud,m=o&&o.map,p=h&&h.health;
-        return !!(o&&o.session===r.session&&!o.fastSample&&!o.mapPositionInherited&&freshGroundScanIdentity(o,now)&&
+        return !!(h&&o.session===r.session&&!o.fastSample&&!o.mapPositionInherited&&
             namedDialogueAccount(o,r.expectedUid)&&m&&m.map==='Teyvat'&&Number.isFinite(m.x)&&Number.isFinite(m.y)&&
             Number.isFinite(m.cameraAngle)&&h.world===true&&h.groundControls===true&&
             !h.auto&&!h.climbing&&!h.swimming&&!h.bigMap&&!h.journal&&!h.choice&&!h.dialogueReady&&!h.tutorialStep&&
@@ -75,6 +79,17 @@ var ActOneMission = (function () {
         }
         return false;
     }
+    // Street-level path through the windmill arch to the guild steps.
+    // The measured-step heading check is also valid along this centerline.
+    var guildLowerStreet=[
+        [-830.4,2207.31],[-835.07,2203.09],[-836.26,2198.39],[-843.68,2197.63],
+        [-849.25,2197.87],[-855.3,2200],[-864.2,2201.8],[-874.7,2204.7],
+        [-877.8,2209],[-886.2,2210.3],[-894.7,2209.5],[-902.8,2206.3],
+        [-908.2,2208],[-912.3,2212.8],[-919,2216.5],[-922.5,2225.7],
+        [-925.9,2233.1]];
+    function onSurveyedStreet(p) {
+        return withinMarketWalk(p)||nearPath(p,guildLowerStreet);
+    }
     function withinMarketWalk(p) {
         return p.map==='Teyvat'&&(Math.hypot(p.x+902,p.y-2246)<16||nearPath(p,marketAndBridge));
     }
@@ -83,11 +98,13 @@ var ActOneMission = (function () {
     // At the city teleport the player already faces the fountain. Roof tiles can
     // obscure that view at sunset, so check a lower view of the same street.
     // Pitch toward the fountain before the descent puts red awnings behind the warning ring.
-    function atFountainDeparture(o,target) {
-        var p=o.map;
-        return p&&p.map==='Teyvat'&&target.map==='Teyvat'&&
-            Math.hypot(p.x+867.68,p.y-2281.37)<2&&
-            Math.hypot(target.x+882.15,target.y-2262.4)<1&&Math.abs(waypointHeadingError(p,target))<=8;
+    function atCityDeparture(o,target) {
+        if(!o||!o.map||o.map.map!=='Teyvat'||target.map!=='Teyvat'||
+            !(Math.hypot(o.map.x+867.68,o.map.y-2281.37)<2))return false;
+        // The west path starts behind us. Set the pitch to see the steps
+        // before turning around. Yaw is still measured at each waypoint.
+        return Math.hypot(target.x+865,target.y-2280)<1||
+            Math.hypot(target.x+882.15,target.y-2262.4)<1&&Math.abs(waypointHeadingError(o.map,target))<=8;
     }
     // Inner district measured on City_102. These bounds permit a stationary
     // camera look only. A new ground scan still has to authorize movement.
@@ -100,7 +117,7 @@ var ActOneMission = (function () {
     }
 
     function cityRoofLook(o,target){
-        if(o.hud.enemyBarObservation.state==='clear'&&atFountainDeparture(o,target))return true;
+        if(o.hud.enemyBarObservation.state==='clear'&&atCityDeparture(o,target))return true;
         var p=o.map,items=o.hud.enemyBarDiagnostic&&o.hud.enemyBarDiagnostic.fieldCandidates;
         // A low sun can tint the distant skyline red along the entire bridge approach.
         // When already at a waypoint, yaw toward that point is undefined.
@@ -170,11 +187,12 @@ var ActOneMission = (function () {
             if(insideCity(o.map)&&insideCity(target)){
                 var alfry=Math.hypot(o.map.x+844.9,o.map.y-2224.4)<=4;
                 var mikhail=Math.hypot(o.map.x+872.8,o.map.y-2275.2)<=4;
-                if(alfry&&namedNpcPrompt(o,'Alfry').selected||
-                   mikhail&&namedNpcPrompt(o,'Mikhail').selected)return true;
+                var katheryne=Math.hypot(o.map.x+913.51,o.map.y-2232.67)<=2;
+                return alfry&&namedNpcPrompt(o,'Alfry').selected||
+                    mikhail&&namedNpcPrompt(o,'Mikhail').selected||
+                    katheryne&&namedNpcPrompt(o,'Katheryne').selected;
             }
-            return Math.hypot(target.x+913.51,target.y-2232.67)<1&&
-                Math.hypot(o.map.x-target.x,o.map.y-target.y)<=2&&namedNpcPrompt(o,'Katheryne').selected;
+            return false;
         }
         function checkSource(){
             if(grid&&api.now()+180>=r.createdAt+r.deadlineMs)throw new Error('Exploration waypoint look deadline reached');
@@ -184,7 +202,7 @@ var ActOneMission = (function () {
             var fragments=scan.state==='ambiguous'&&scan.reason==='unanchored_bar_shaped_components'&&
                 scan.acceptedCount===0&&Number.isInteger(scan.candidateCount)&&scan.candidateCount>=1&&
                 scan.candidateCount<=64&&(!grid||gridRelookFragments(o.hud));
-            var descending=grid&&atFountainDeparture(o,target)&&!groundScanStopReason(o,api.now());
+            var descending=grid&&atCityDeparture(o,target)&&!groundScanStopReason(o,api.now());
             if(!(fragments||descending) || grid&&(o.hud.health.current<o.hud.health.max*.85||
                 !Array.isArray(o.hud.objectives)||o.hud.objectives.some(v=>typeof v!=='string'||v.trim())))
                 throw new Error('Waypoint relook requires an unanchored zero-accepted scan or a clear fountain departure');
@@ -192,25 +210,38 @@ var ActOneMission = (function () {
         function clearOnCapture(){
             // A torch can flicker out while a look request is being delivered.
             // This permits a new observation with no input. The downward
-            // look before the fountain stairs is deliberate even on clear ground.
+            // look before the city stairs is deliberate even on clear ground.
             var t=api.now();
             return !!(grid&&t+180<r.createdAt+r.deadlineMs&&relookField(o,r,t,false)&&
-                !groundScanStopReason(o,t)&&!atFountainDeparture(o,target)&&o.hud.health.current>=o.hud.health.max*.85&&
+                !groundScanStopReason(o,t)&&!atCityDeparture(o,target)&&o.hud.health.current>=o.hud.health.max*.85&&
                 Array.isArray(o.hud.objectives)&&o.hud.objectives.every(v=>typeof v==='string'&&!v.trim()));
         }
         if(o.frameId!==r.expectedFrameId+1)throw new Error('Waypoint relook frame changed');
         var wasClear=clearOnCapture();
         if(!wasClear)checkSource();
         if(grid){
-            // Take a second original capture while idle. Input cannot follow movement, damage, or a scene transition.
-            var start=o;o=await observe();
-            var nowClear=clearOnCapture();
-            if(!nowClear)checkSource();
-            if(o.frameId<=start.frameId||o.hud.captureStamp.capturedAt<=start.hud.captureStamp.capturedAt||
-                o.hud.health.current!==start.hud.health.current||o.hud.health.max!==start.hud.health.max||
-                Math.hypot(o.map.x-start.map.x,o.map.y-start.map.y)>1||
-                Math.abs((o.map.cameraAngle-start.map.cameraAngle+540)%360-180)>4)
-                throw new Error('Exploration waypoint relook requires a stationary pair');
+            var start=o, nowClear;
+            // A changing minimap icon can disturb the heading while the scene
+            // itself is still. Before pitching the camera, the heading must
+            // settle back to the original view for two consecutive captures.
+            function sameYaw(a,b){
+                return Math.abs((a.map.cameraAngle-b.map.cameraAngle+540)%360-180)<=4;
+            }
+            var waitForYaw=!wasClear&&cityRoofLook(start,target);
+            for(var sample=1;;sample++){
+                var previous=o;
+                o=await observe();
+                nowClear=clearOnCapture();
+                if(!nowClear)checkSource();
+                if(o.frameId<=previous.frameId||o.hud.captureStamp.capturedAt<=previous.hud.captureStamp.capturedAt||
+                    o.hud.health.current!==start.hud.health.current||o.hud.health.max!==start.hud.health.max||
+                    Math.hypot(o.map.x-start.map.x,o.map.y-start.map.y)>1||
+                    Math.hypot(o.map.x-previous.map.x,o.map.y-previous.map.y)>1)
+                    throw new Error('Exploration waypoint relook requires a stationary pair');
+                if(sameYaw(previous,start)&&sameYaw(o,start)&&sameYaw(o,previous))break;
+                if(!waitForYaw||!cityRoofLook(o,target)||sample>=3||api.now()+1200>=r.createdAt+r.deadlineMs)
+                    throw new Error('Exploration waypoint relook requires a stationary pair');
+            }
             if(nowClear){
                 return {status:'completed',step:r.step,waypoint:target,turnSent:false,measuredClear:true,
                     viewChanged:false,sourceFrameId:start.frameId,frameId:o.frameId,
@@ -235,7 +266,7 @@ var ActOneMission = (function () {
         // original heading and HP hold establishes that the look helped.
         var stationary=lowerView&&fresh&&Math.abs((after.map.cameraAngle-o.map.cameraAngle+540)%360-180)<=4&&
             (Math.hypot(o.map.x-target.x,o.map.y-target.y)<=2||
-                Math.abs(waypointHeadingError(after.map,target))<=Math.max(8,Math.abs(lastError)))&&
+                Math.abs(waypointHeadingError(after.map,target))<=Math.max(8,Math.abs(lastError)+4))&&
             after.hud.health.current===o.hud.health.current&&after.hud.health.max===o.hud.health.max;
         var improved=lowerView?stationary&&['clear','threat'].includes(after.hud.enemyBarObservation.state):
             fresh&&Math.abs(waypointHeadingError(after.map,target))<=Math.abs(lastError)-3;
@@ -801,10 +832,9 @@ var ActOneMission = (function () {
                 // on every step. Turns still use the native deadline and convergence limit.
                 var street=exploring && request.requireMeasuredGround && !namedFinal && !current.hud.interact &&
                     current.hud.groundControls && !current.fastSample && !current.mapPositionInherited &&
-                    withinMarketWalk(current.map) && withinMarketWalk(target);
+                    onSurveyedStreet(current.map) && onSurveyedStreet(target);
                 if(!street)walkedHeading=null;
                 if(walkedHeading!==null)diff=(walkedHeading-bearing(current.map,target)+540)%360-180;
-                var compassUsed=false;
                 // After two stationary turns fail to align, check the movement
                 // of the view cone. Keep a heading measured by walking if available.
                 var verifyHeading=turnAttempts>=2&&Math.abs(diff)>8&&turnSource&&
@@ -823,11 +853,12 @@ var ActOneMission = (function () {
                     }
                     if(reading&&Number.isFinite(reading.yaw)&&reading.yaw>=0&&reading.yaw<360){
                         diff=(reading.yaw-bearing(current.map,target)+540)%360-180;
-                        compassUsed=true;
                     }
                 }
                 turnSource=null;
-                if(compassUsed || Math.abs(diff)>40 || !street || !turnAttempts)reversals=0;
+                // Count reversals in the chosen heading. An intermittent view-cone
+                // reading can also oscillate. Reset as soon as it actually aligns.
+                if(Math.abs(diff)<=8 || Math.abs(diff)>40 || !street || !turnAttempts)reversals=0;
                 else if(diff*lastError<0 && Math.abs(lastError)<40)reversals++;
                 lastError=diff;
                 var probe=street && !probed && reversals>=3 && !stalled;
@@ -1145,17 +1176,31 @@ var ActOneMission = (function () {
         if (request.resumeMenuOnly && !keyboardFarewell(current,request) && !pointerFarewell(current,request,api.now()))
             return {status:'stopped',reason:'Verified named farewell menu is no longer open'};
         if (current.hud.world) {
+            var previous = null;
             for (var attempt = 0; ; attempt++) {
-                var h = current.hud, hp = h.health, prompt = namedNpcPrompt(current, request.talkTo);
-                if (!samePlayer(current) || !current.map || current.map.map !== 'Teyvat' || !h.world || !h.groundControls ||
-                    h.auto || h.climbing || h.dialogueReady || h.choice || h.bigMap || h.journal || h.tutorialStep ||
-                    !validHealth(hp) || hp.current / hp.max < .6 || groundScanStopReason(current, api.now()) || prompt.labels !== 1)
-                    return {status:'stopped', reason:'Named NPC is not selected on clear ground'};
-                if (prompt.selected) break;
-                // The label appeared one frame before F in recorded Amber frames 9051/9052.
-                if (prompt.prompts || attempt >= 2 || api.now() + 150 >= end)
-                    return {status:'stopped', reason:'Named NPC interaction prompt is missing or unselected'};
-                api.checkStop(); await api.sleep(150); current = await observe();
+                var now = api.now(), h = current.hud;
+                if (!healthyGroundScene(current, request, false))
+                    return {status:'stopped', reason:'Expected player is not on healthy, clear ground'};
+                if (!matchingGroundScanIdentity(current, now) || measuredGroundIssue(h))
+                    return {status:'stopped', reason:'Clear ground scan missing at the NPC'};
+                var prompt = namedNpcPrompt(current, request.talkTo);
+                if (prompt.labels !== 1 || (!prompt.selected && prompt.prompts))
+                    return {status:'stopped', reason:'Named NPC is missing or unselected'};
+                if (previous && (current.frameId <= previous.frameId ||
+                    h.captureStamp.capturedAt <= previous.hud.captureStamp.capturedAt ||
+                    Math.hypot(current.map.x - previous.map.x, current.map.y - previous.map.y) > 2 ||
+                    h.health.max !== previous.hud.health.max || h.health.current < previous.hud.health.current))
+                    return {status:'stopped', reason:'Scene changed while waiting to greet the NPC'};
+                var expired = now - h.captureStamp.capturedAt > 1000;
+                if (!expired && prompt.selected) break;
+                // F appeared one frame after Amber's label (9051/9052). A slow image save at Katheryne
+                // also left the first capture too old to use. Only wait and look again in either case.
+                if (attempt >= 2 || now + 150 >= end || now - current.timestamp > 1000)
+                    return {status:'stopped', reason:expired ? 'NPC image expired before interaction' : 'Named NPC interaction key is missing'};
+                api.checkStop();
+                await api.sleep(150);
+                previous = current;
+                current = await observe();
             }
             api.checkStop();
             if (api.now() >= end) return {status:'stopped', reason:'Named conversation deadline reached'};

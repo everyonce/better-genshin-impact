@@ -163,8 +163,32 @@ def gameplay(pilot, output, worker):
 
 def stop_reason(detail, fallback):
     """Name the leg, action and native reason so a stopped route can be diagnosed without guessing."""
-    step = detail.get('action') or detail.get('lastAction')
+    step = detail.get('stoppedAfter') or detail.get('action') or detail.get('lastAction')
     return ' / '.join(x for x in (detail.get('source'), step, detail.get('reason') or fallback) if x)
+
+
+def report_last_action(detail, progress):
+    """Keep showing the latest action while identifying the original failure after parking."""
+    rows = progress.get('records')
+    if not rows:
+        return
+
+    def action(row):
+        return row['request'].get('step') or row['request']['mission']
+
+    detail['lastAction'] = action(rows[-1])
+    saved = progress.get('exitProtection') or {}
+    i = saved.get('originalRecordCount', len(rows))-1
+    if not 0 <= i < len(rows) or progress.get('status') not in ('stopped','waiting'):
+        return
+    detail['stoppedAfter'] = action(rows[i])
+    receipt = rows[i]['receipt']
+    if receipt['status'] != 'completed':
+        facts = receipt.get('details') or {}
+        result = facts.get('result')
+        cause = (result.get('reason') if isinstance(result,dict) else None) or facts.get('reason')
+        if cause:
+            detail['reason'] = cause
 
 
 def leg_progress(output, pilot=None):
@@ -185,13 +209,7 @@ def leg_progress(output, pilot=None):
                 detail.update(checkpoints=current.get('nextWaypointIndex'),
                               action=request.get('step') or request.get('mission'),
                               reason=current.get('reason') if current.get('status') != 'arrived' else None)
-                if current.get('records'):
-                    last = current['records'][-1]
-                    detail['lastAction'] = last['request'].get('step') or last['request']['mission']
-                    receipt = last['receipt']
-                    result = (receipt.get('details') or {}).get('result')
-                    if receipt.get('status') != 'completed' and isinstance(result, dict):
-                        detail['reason'] = result.get('reason') or detail['reason']
+                report_last_action(detail, current)
         return detail
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
@@ -283,15 +301,16 @@ def restart_path(route_cli, output, pilot, uid, worker):
         leg = launcher.read(path)
         last = leg['records'][-1]
         image = last['observation']
-        if (leg['session'] != session or leg['status'] != 'stopped' or leg['pending'] is not None
+        if (leg['session'] != session or leg['status'] not in ('stopped','waiting') or leg['pending'] is not None
                 or leg['expectedUid'] != uid or image['hud']['world'] is not False or image['map'] is not None
                 or not route_cli.source_account_matches(image, uid)
                 or any(launcher.read(pilot/(k+'.json')) != last[k] for k in ('request','receipt','observation'))):
             return None
-        if patrol_recovery.navigation_pause(last, session, uid, 'Camera did not converge'):
-            return 'repeat'
-        if patrol_recovery.obstructed_city_leg(route_cli, leg, session, uid):
-            return 'bridge'
+        alternate = 'windmill' if worker.get('currentTravel') == 'bridge' else 'bridge'
+        if leg['status'] == 'stopped' and patrol_recovery.navigation_pause(last, session, uid, 'Camera did not converge'):
+            return alternate if worker.get('currentTravel') else 'repeat'
+        if patrol_recovery.obstructed_walk(route_cli, leg, session, uid):
+            return alternate
         return None
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError, LookupError):
         return None
@@ -353,14 +372,14 @@ def play(args):
             publish('checking', archivedReportBytes=status.get('archivedReportBytes',0)+freed, reportWarnings=warnings)
             if result['exitCode'] != 0 or worker.get('status') != 'arrived' or len(laps) != count:
                 reason = stop_reason(status['live'], result.get('error') or 'No verified batch arrival.')
-                require(not recovering and result['exitCode'] == 2 and len(laps) < count, reason)
+                require((not recovering or laps) and result['exitCode'] == 2 and len(laps) < count, reason)
                 path = restart_path(deps[2], directory, pilot, args.expected_uid, worker)
-                require(path in ('repeat','bridge'), reason)
-                if path == 'bridge':
+                require(path in ('repeat','bridge','windmill'), reason)
+                if path != 'repeat':
                     # Avoid putting later batches back on the obstructed street.
-                    args.travel = travel = 'bridge'
-                # Keep the failed attempt in full. Restart at the gate once. A second failure
-                # stops the patrol, even if it happens after a complete lap in the retry.
+                    args.travel = travel = path
+                # After a detour, require at least one complete gate circuit
+                # before trying another. This also applies across GPU reloads.
                 game, recovering = worker['game'], True
                 publish('recovering', currentStreak=0, recoveries=status['recoveries']+1,
                         lastInterruptedLap=dict(batch=number, utc=utc(), reason=reason, recoveryPath=path))

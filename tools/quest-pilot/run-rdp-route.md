@@ -73,13 +73,16 @@ If a retired run stopped immediately after a verified defeat, use `--resume-afte
 
 ## Repeat the patrol unattended
 
-Open the game world or inventory in the 1920 × 1080 English client inside BetterGI RDP. From the repository root, start the patrol with this command. It keeps playing until you stop it. Add `--laps 3` for a finite test.
+Open the game world or inventory in the 1920 × 1080 English client inside BetterGI RDP. From the repository root, start the patrol with this command. This example alternates two routes and keeps playing until you stop it or the game enters a scene BetterGI cannot verify. Add `--laps 3` for a finite test.
 
 ```powershell
 python -B tools/quest-pilot/run-rdp-patrol.py --allow-field-combat --allow-dialogue `
   --keep-session-private --expected-uid (Read-Host "Genshin UID") `
+  --travel bridge-and-windmill --laps-per-load 9 `
   --output "artifacts/patrol-$(Get-Date -Format yyyyMMdd-HHmmss)"
 ```
+
+BetterGI owns the route, combat inputs and dialogue choices. The resident GPU model reads live images and can shorten a forward key hold. BetterGI checks the current image again before moving.
 
 Every lap visits the tower, talks to Katheryne, selects Goodbye, and returns to the gate. BetterGI fights if the archer is present. Only a witnessed experience award followed by clear ground counts as a defeat.
 
@@ -87,32 +90,47 @@ Every lap visits the tower, talks to Katheryne, selects Goodbye, and returns to 
 | --- | --- | --- |
 | `--travel waypoints` (default) | Teleport into the city, walk past the fountain to the guild, then teleport back to the gate. | 12 |
 | `--travel bridge` | Walk both ways. Verify the character's position at midspan in both directions. | 28 |
-| `--travel stairs` | Teleport into town, take the west stairs around the fountain, walk to Katheryne, then teleport back to the gate. | 23 |
+| `--travel stairs` | Teleport into town, take the west alley and its railing shortcut, walk to Katheryne, then teleport back to the gate. | 23 |
 | `--travel bridge-and-stairs` | Take the stairs on one lap and walk across the bridge on the next. | 23, 28 |
+| `--travel windmill` | Teleport into town, descend the stairs beneath the windmill and follow the lower street to the guild. Teleport back to the gate. | 33 |
+| `--travel bridge-and-windmill` | Take the windmill route, walk the bridge on the next lap, then repeat. | 33, 28 |
 | `--travel alternate` | Play two waypoint laps and one bridge lap, then repeat. | 12, 12, 28 |
 
-A new run starts with a teleport to the gate. Add `--walk-from-gate` if already there. The GPU model stays loaded for two waypoint laps or one longer bridge lap. BetterGI then pauses in inventory and starts the next batch in the same game.
+A new run starts with a teleport to the gate. Add `--walk-from-gate` if you're already there. On later laps, Kaeya walks straight from the measured return.
 
-For longer runs on SIREN, add `--laps-per-load 6`. In this mode the same model can guide both travel paths. At each gate return, BetterGI pauses in inventory. It starts another lap with the resident model if there is storage for its evidence and time for every leg at its full timeout. It also reserves three minutes for verification and cleanup. Otherwise it ends the RDP job early. The supervisor can then start a fresh batch in the same game. `live.travel` identifies the path currently being played. `PARK` takes effect at the next verified gate return.
+In the example above, nine is the maximum number of laps to play before reloading the model. At the gate, the supervisor checks whether the next complete lap will fit in the RDP job's remaining time, even if every leg takes its full timeout. If time runs short, it parks in inventory and loads a fresh GPU job in the same game. If you omit `--laps-per-load`, it reloads after two waypoint laps or one longer lap.
 
 ### Tell whether it is playing
 
-Open `status.json` in the output directory. To verify movement, check that `live.gameFrameId` advances and `live.position` changes between readings. Position is unavailable on menus. `live.gpu` reports the last frame seen by the model and the time from capture to publication of a suggestion. Individual input receipts record when the key was released.
+From the repository root, run
 
-`--keep-session-private` checks the physical console and the owned RDP window every three seconds. The `desktop` section shows when each state was confirmed. The supervisor requests a lock or minimizes RDP if needed.
+```powershell
+python tools/quest-pilot/patrol-status.py
+```
+
+This reads the current patrol's status twice, six seconds apart. It reports whether the character moved or reached a checkpoint, whether the GPU processed new images, and whether Windows last confirmed the desktop lock and minimized RDP window. A stationary character may be talking or waiting for a menu.
+
+Use `--process-id PID` if more than one BetterGI RDP child is connected. Between jobs or after a stop, use `--output RUN_DIRECTORY` to inspect that patrol. The command prints the path to `status.json` for more detail. Individual input receipts record when each key was released.
+
+With `--keep-session-private`, Windows will **lock again within a few seconds if you unlock the console during a patrol**. The supervisor enforces the lock and minimizes the BetterGI RDP window every three seconds. To use the console, park the patrol at the gate first. Wait for `status` to read `parked` before unlocking.
 
 ### Pause or stop
 
-- Create a file named `PARK` in the output directory to finish the batch and stay at the gate in inventory.
-- Create `STOP` there to withhold further commands. An input already in flight may finish. Check the final receipt.
-- On waypoint laps, Kaeya looks down the path before leaving the city teleport. Red awnings can resemble enemy indicators on the descent. A second scan must resolve the view before he walks.
-- Both patrols take the dirt track between the tower rocks. At the known rock face, BetterGI can open the map and teleport to the gate even if it cannot establish a safe drop.
-- If a movement image expires before the key goes down, BetterGI looks again and decides whether to walk from the new image. A persistent minimap loss allows one fresh inspection from verified inventory. These rechecks resume at the first uncompleted waypoint.
-- A late, ambiguous light at a confirmed waypoint can trigger a pause in inventory. The next leg needs a fresh view before it can move.
-- If the camera cannot turn toward the path, BetterGI can start a fresh lap once.
-- If the fountain approach stays obstructed through every walking attempt, BetterGI can return to the gate and take the bridge for the rest of that run. It needs a fresh capture from the city railing with healthy HP and no enemy warning.
-- Both recoveries require the same account paused in inventory, no pending command, and a stopped native controller. The interrupted lap does not count. In `status.json`, look at `recoveries` and `lastInterruptedLap` to see why the streak reset. A failure during the recovery stops the run.
-- On an unknown screen, ownership change, low disk space, or unresolved command, inspect the recorded leg and reason before restarting. Each run uses its own output directory.
+Create one of these files in the directory containing `status.json`.
+
+| File | What happens |
+| --- | --- |
+| `PARK` | With the settings above, finish the current lap and wait in inventory at the gate. |
+| `STOP` | Withhold further commands. An input already in flight may finish. Check its final receipt. |
+
+### When a route stalls
+
+- If an image expires before a step, BetterGI can stand still and look again. Repeated disagreement between heading readings can be resolved by measuring a short walk on a surveyed street.
+- Red awnings and other scenery can resemble enemy indicators. BetterGI can look down at the paving and walk once an independent scan shows clear ground.
+- On a persistent camera or visibility problem, the supervisor can switch to the other route. It first needs the same game and account paused in inventory, with the previous controller stopped and no pending command. Another failure before a full lap succeeds stops the patrol.
+- Unknown screens, ownership changes, low disk space and unresolved commands can also stop the patrol. Inspect the recorded leg before restarting into a new output directory.
+
+An interrupted lap never counts toward `verifiedLaps`. Use `currentStreak`, `recoveries`, and `lastInterruptedLap` to distinguish uninterrupted laps from laps completed after an automatic detour. `live.travel` shows the current path. At a stop, `live.stoppedAfter` identifies the last route action before cleanup. `live.lastAction` also includes cleanup actions such as opening inventory.
 
 Local screenshots include the game UID. Keep them out of Git. The supervisor preserves combat and failed batches, the first batch and the two latest batches. Older routine PNGs expire after verification. Their positions, inputs, OCR, and image hashes remain available.
 
@@ -122,7 +140,7 @@ A longer pause can occur if the command store reaches 3,000 files. Continuous pa
 
 Open the patrol’s output folder, then its numbered batch and `route.rdp`. Conversation and fight frame numbers are in `worker-result.json`. To find a failed walk, open that leg’s `progress.json`.
 
-The running and most recent batches keep their reports in BetterGI’s native `reports` folder. After another batch completes, the supervisor moves the older pair to `route.rdp/native-reports` alongside that batch’s recording. The archive includes SHA-256 checksums. The `archivedReportBytes` counter shows how much space this run has freed within BetterGI’s 64 MiB report limit. On the same drive as BetterGI, archiving uses a rename. On another drive, the supervisor verifies a durable copy before releasing the original.
+The running and most recent batches keep their reports in BetterGI’s native `reports` folder. Retired reports remain eligible even across supervisor restarts. When a later batch retires, the supervisor moves the older pair to `route.rdp/native-reports` alongside that batch’s recording. The archive includes SHA-256 checksums. The `archivedReportBytes` counter shows how much space this run has freed within BetterGI’s 64 MiB report limit. On the same drive as BetterGI, archiving uses a rename. On another drive, the supervisor verifies a durable copy before releasing the original.
 
 If saving a report fails just after reaching a waypoint, the receipt can still say “started.” The next launch checks the append-only journal, the stopped controller and the hashes of all three arrival captures. When they agree, it preserves the incident under `interrupted-arrival` and starts a new lap. The failed lap stays out of the count.
 

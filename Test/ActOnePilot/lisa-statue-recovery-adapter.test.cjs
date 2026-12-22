@@ -452,12 +452,13 @@ function gateCityMapRows(){return [
  row('Whispering Woods',786,232,273,41),row('Mondstadt',490,288,161,35),row('Windrise',978,741,133,34),
  row('Fastarfevalley',1555,965,241,64),row('Exploration Progress: 16%',1501,1017,291,32),
  row('UID: 693306810',1680,1048,183,29)];}
-test('overlapping cape footer still permits the gate waypoint using the three landmarks',async()=>{
+for(const delay of [0,1,Infinity])test('gate arrival with overlapping footer and '+delay+' unsettled minimap readings',async()=>{
+ let reads=0;
  const rows=gateCityMapRows().map(r=>r.text==='Fastarfevalley'?row('Cape Starfell Valley',1519,980,275,48):r);
  const f=prepare({step:'actTwoGateTeleport',initialScreen:'map',mapRows:rows});
  f.context.genshin.getPositionFromMap=()=>{
   if(f.getScreen()!=='field')throw Error('map has no minimap coordinates');
-  return {x:-1120.64,y:2190.83};
+  return ++reads<=delay?{x:-1134.32,y:2199.27}:{x:-1120.64,y:2190.83};
  };
  const initial=await f.adapter.observe('lion-adapter-test',2);
  const result=await f.adapter.runLisaWindriseTeleport(initial,async()=>{
@@ -465,7 +466,9 @@ test('overlapping cape footer still permits the gate waypoint using the three la
   if(f.getScreen()==='field')o.ocr.push(rows.find(r=>r.text.includes('UID')));
   return o;
  });
- assert.equal(result.destinationReached,true,JSON.stringify(result));
+ assert.equal(result.destinationReached,delay!==Infinity,JSON.stringify(result));
+ if(delay===Infinity)assert.equal(result.fieldPosition,null);
+ else assert.equal(result.fieldPosition.x,-1120.64);
  assert.deepEqual(JSON.parse(JSON.stringify(f.nativeCalls.filter(x=>x.kind==='tp'))),
                   [{kind:'tp',x:-1122.173,y:2197.455,flag:false}]);
 });

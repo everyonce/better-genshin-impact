@@ -57,7 +57,7 @@ function gridFrame(id,time,angle,state='ambiguous'){
     return o;
 }
 function gridRun(before,stationary,after,req=grid){
-    let t=before.timestamp,updates=[stationary,after],inputs=[];
+    let t=before.timestamp,updates=Array.isArray(stationary)?stationary:[stationary,after],inputs=[];
     const api={now:()=>t,rotate:async(dx,guard)=>{guard();inputs.push(dx);},
         lowerCityView:async(o,guard)=>{guard();inputs.push('lower');},sleep:async ms=>{t+=ms;}};
     return {inputs,result:mission.runQuestStep(req.step,before,api,async()=>{
@@ -65,6 +65,7 @@ function gridRun(before,stationary,after,req=grid){
 }
 for(const [name,x,y,angle,tx,ty,selected] of [
     ['Katheryne under the canopy',-913.6,2233.7,64,-913.51,2232.67,'Katheryne'],
+    ['leaving the guild',-914.1875,2233.36,328,-920,2237,'Katheryne'],
     ['NPC by the oven',-872.8,2275.2,54,-882.15,2262.4,'Mikhail'],
     ['Alfry',-844.9,2224.4,48.5,-852,2225,'Alfry'],
     ['the banner by the windmill',-832.1,2215.7,105,-830.4,2207.31],
@@ -132,6 +133,30 @@ test('stationary sunset at the city teleport can lower the view but never walk f
     diagonal.x=1448; // A possible warning on the HUD ring still vetoes the look.
     const stopped=gridRun(start,city(59,1160),null,req);
     assert.equal((await stopped.result).turnSent,false);assert.deepEqual(stopped.inputs,[]);
+});
+test('wait for the idle heading to settle beside the fruit stand',async()=>{
+    const req={...grid,waypoints:[{map:'Teyvat',x:-912.3,y:2212.8}]};
+    function play(edit){
+        const readings=[295,300,295,295.5,295].map((angle,i)=>{
+            const f=gridFrame(58+i,1000+500*i,angle,i===4?'clear':'ambiguous');
+            Object.assign(f.map,{x:-911.1,y:2211.2});
+            return f;
+        });
+        if(edit)edit(readings[2]);
+        return gridRun(readings.shift(),readings,null,req);
+    }
+    const good=play(), result=await good.result;
+    assert.equal(result.measuredClear,true);
+    assert.equal(result.sourceFrameId,61);
+    assert.deepEqual(good.inputs,['lower']);
+    for(const edit of [
+        o=>o.map.x+=1.5,o=>o.hud.health.current-=1,o=>o.map.cameraAngle+=5,
+        o=>o.hud.hostileDirectionArrow={},o=>o.frameId--
+    ]){
+        const bad=play(edit);
+        await assert.rejects(bad.result);
+        assert.deepEqual(bad.inputs,[]);
+    }
 });
 test('a clear second capture completes the look without input',async()=>{
     for(const first of ['clear','ambiguous']){

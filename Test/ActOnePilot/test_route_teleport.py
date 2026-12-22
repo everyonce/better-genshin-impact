@@ -34,15 +34,18 @@ class TeleportRouteTests(unittest.TestCase):
         return report, [row.get('step', row['mission']) for row in pilot.calls if row['mission'] != 'observe']
 
     def test_look_down_the_path_before_stepping_off_the_city_waypoint(self):
-        self.field = controller_scene(objective='')
-        self.field['map'].update(x=-867.68, y=2281.37, cameraAngle=54.5)
-        self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE, teleportTo='mondstadt-city',
-                          waypoints=[dict(map='Teyvat',x=-882.15,y=2262.4)])
-        script = [self.step(self.map_screen), self.landed('actTwoCityTeleport'),
-                  self.step(self.field), dict(mission='questStep',pending=True)]
-        report,calls = self.run_route(self.inventory,script)
-        self.assertEqual(calls,['actTwoWorldMap','actTwoCityTeleport','worldInventoryClose',
-                                'explorationWaypointRelook'],report.get('reason'))
+        for x,y in ((-882.15,2262.4),(-865,2280)):
+            with self.subTest(destination=(x,y)):
+                self.progress = self.progress.with_name(f'depart-{abs(x)}.json')
+                self.field = controller_scene(objective='')
+                self.field['map'].update(x=-867.68, y=2281.37, cameraAngle=54.5)
+                self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE, teleportTo='mondstadt-city',
+                                  waypoints=[dict(map='Teyvat',x=x,y=y)])
+                script = [self.step(self.map_screen), self.landed('actTwoCityTeleport'),
+                          self.step(self.field), dict(mission='questStep',pending=True)]
+                report,calls = self.run_route(self.inventory,script)
+                self.assertEqual(calls,['actTwoWorldMap','actTwoCityTeleport','worldInventoryClose',
+                                        'explorationWaypointRelook'],report.get('reason'))
 
     def test_world_opens_inventory_and_map_then_walks_after_verified_landing(self):
         script = [self.step(self.inventory), self.step(self.map_screen), self.landed('actTwoLionTeleport'),

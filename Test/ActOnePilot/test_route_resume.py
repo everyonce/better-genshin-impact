@@ -674,6 +674,22 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         target.update(x=-889.15, y=2253.4)
         self.assertFalse(route_tool.grid_relook_ready(*args))
 
+    def test_canopy_on_leaving_katheryne(self):
+        target = dict(map='Teyvat', x=-920, y=2237)
+        field = controller_scene(objective='')
+        field['map'].update(x=-914.1875, y=2233.36, cameraAngle=328)
+        record_ground_scan(field)
+        hud = field['hud']
+        hud['enemyBarObservation'].update(state='ambiguous', candidateCount=1,
+            reason='unanchored_bar_shaped_components')
+        awning = dict(x=883.5, y=412, width=15, height=4, rectangularity=.12)
+        hud.update(interact=True, enemyBarDiagnostic=dict(fieldCandidates=[awning]))
+        uid = field['ocr'][0]['text'].split()[-1]
+        args = (field, field['session'], uid, target, field['timestamp'])
+        self.assertTrue(route_tool.grid_relook_ready(*args))
+        field['map']['x'] -= 3
+        self.assertFalse(route_tool.grid_relook_ready(*args))
+
     def test_grid_camera_never_looks_away_from_last_measured_hostile(self):
         self.route['objective']=route_tool.EXPLORATION_OBJECTIVE
         inv=controller_scene('inventory')

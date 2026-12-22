@@ -219,6 +219,37 @@ test('a lost minimap requires two nearby fixes before walking resumes', async ()
     }
 });
 
+test('resolve repeated turns on the west stairs using two stationary minimaps', async () => {
+    const end={map:'Teyvat',x:-852,y:2225}, uid='123456789';
+    for (const scene of ['stairs', 'enemy', 'weak', 'expired']) {
+        let n=0,now=8000,moved=false,expired=false;
+        const turns=[];
+        const api={now:()=>now, checkStop(){},sleep:async ms=>{now+=ms;},
+            runActTwoNavigationWithPause:(o,_observe,play)=>play(o),
+            rotate:async px=>{turns.push(px);}, forward:async()=>{moved=true;},
+            headingAfterTurn(a,b,dx){
+                assert.equal(b.frameId,a.frameId+1);
+                assert.equal(dx,turns.at(-1));
+                if(scene==='expired'){now+=1100;expired=true;}
+                return scene==='weak'?null:{yaw:[357,324,349][(n-1)%3]};
+            }};
+        async function capture(){
+            const angle=[43.5,321.5,350][n%3],state=scene==='enemy'&&n>=2||expired?'threat':'clear';
+            const f=frame(++n,++now,moved?end.y:2224.78,state);
+            Object.assign(f.map,{x:moved?end.x:-844.99,cameraAngle:angle});
+            f.ocr=[{text:uid,x:1720,y:1050}];
+            return f;
+        }
+        const plan={...request,groundHandoff:'world',expectedUid:uid,waypoints:[end]};
+        const out=await mission.runNavigation(plan,await capture(),api,capture);
+        assert.equal(moved,scene==='stairs',out.reason);
+        if(scene==='stairs'){
+            assert.equal(turns.length,3);
+            assert.equal(out.status,'arrived');
+        }else assert.equal(out.status,'stopped');
+    }
+});
+
 test('street steering measures its walk when the minimap cone jumps between shop icons', async () => {
     const streets = [
         [-895.8,2249.4,-911.3,2240.56,[43.5,4.5]],
@@ -293,7 +324,8 @@ test('continuous ground entry skips Escape; only an independently confirmed inte
     const start=disk.indexOf('runActTwoNavigationWithPause: async function')+'runActTwoNavigationWithPause: '.length;
     const end=disk.indexOf(',\n        actTwoSouvenirReady:',start);
     assert.ok(start>0&&end>start);
-    for(const situation of ['world','park','changed-arrival','contact-on-entry','foreign-entry','wrong-sidecar','ambiguous-then-clear']) {
+    for(const situation of ['world','park','changed-arrival','contact-on-entry','foreign-entry','wrong-sidecar','ambiguous-then-clear',
+        'slow','slow-then-threat','slow-then-drift','stays-slow']) {
         let now=8000,id=2;
         const r={...request,groundHandoff:situation==='park'?'park':'world',expectedUid:'693306810'};
         assert.equal(engine.validate(r,r.session,1,{},now),null);
@@ -312,6 +344,9 @@ test('continuous ground entry skips Escape; only an independently confirmed inte
         if(situation==='foreign-entry')first.ocr[0].text='UID: 123456789';
         const plan={reviewed:true,requestId:r.id,session:r.session,frameId:1,witnessFrameId:1,createdAt:now,
             route:{objective:r.objective,waypoints:r.waypoints}};
+        const slow=situation.includes('slow');
+        const retry=slow||situation==='ambiguous-then-clear';
+        if(slow){now+=1091;first.timestamp=now;}
         if(situation==='wrong-sidecar') { plan.witnessFrameId=0;witness.frameId=0; }
         const ctx={Date:{now:()=>now},sleep:async ms=>{now+=ms;},request:r,lastObservation:first,loadLocalPause:()=>({}),checkStop(){},
             file:{readTextSync(n){
@@ -327,12 +362,20 @@ test('continuous ground entry skips Escape; only an independently confirmed inte
         const wrapper=vm.runInContext('('+disk.slice(start,end)+')',ctx);
         const api={now:()=>now,checkStop(){},runActTwoNavigationWithPause:wrapper,
             sleep:async ms=>{now+=ms;},rotate:()=>assert.fail('unexpected turn'),forward:async ms=>{events.push('W');now+=ms;}};
-        const see=async()=>{now+=95;const o=field(++id,situation==='ambiguous-then-clear'&&id===3?2560:2552,situation==='changed-arrival'&&id>=4?'threat':'clear');ctx.lastObservation=o;return o;};
+        async function see(){
+            now+=95;
+            id++;
+            const standStill=situation==='stays-slow'||retry&&id===3&&situation!=='slow-then-drift';
+            const threat=situation==='slow-then-threat'||situation==='changed-arrival'&&id>=4;
+            const o=field(id,standStill?2560:2552,threat?'threat':'clear');
+            if(situation==='stays-slow'){now+=1091;o.timestamp=now;}
+            return ctx.lastObservation=o;
+        }
         const out=await mission.runNavigation(r,first,api,see);
-        if(situation==='world'||situation==='ambiguous-then-clear') {
-            assert.deepEqual(events,['W']);assert.equal(out.worldArrival.arrivalFrameId,situation==='ambiguous-then-clear'?4:3);
-            assert.equal(out.worldArrival.confirmedFrameId,situation==='ambiguous-then-clear'?5:4);assert.equal(out.nextWaypointIndex,1);
-        } else if(['contact-on-entry','foreign-entry','wrong-sidecar'].includes(situation)) {
+        if(situation==='world'||situation==='slow'||situation==='ambiguous-then-clear') {
+            assert.deepEqual(events,['W']);assert.equal(out.worldArrival.arrivalFrameId,retry?4:3);
+            assert.equal(out.worldArrival.confirmedFrameId,retry?5:4);assert.equal(out.nextWaypointIndex,1);
+        } else if(['contact-on-entry','foreign-entry','wrong-sidecar','slow-then-threat','slow-then-drift','stays-slow'].includes(situation)) {
             assert.deepEqual(events,['protected inventory']);assert.equal(out.status,'stopped');
             if(situation==='contact-on-entry')assert.equal(out.reason,'Enemy observed during exploration');
         } else {

@@ -1,0 +1,40 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "teleportTo": "mondstadt-city",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -867.6884765625,
+    "y": 2281.365966796875,
+    "radius": 10
+  },
+  "waypoints": [
+    {"map": "Teyvat", "x": -865, "y": 2280},
+    {"map": "Teyvat", "x": -860, "y": 2268},
+    {"map": "Teyvat", "x": -850, "y": 2265},
+    {"map": "Teyvat", "x": -851, "y": 2255},
+    {"map": "Teyvat", "x": -846, "y": 2243},
+    {"map": "Teyvat", "x": -840, "y": 2233},
+    {"map": "Teyvat", "x": -832, "y": 2216},
+    {"map": "Teyvat", "x": -830.4, "y": 2207.31},
+    {"map": "Teyvat", "x": -835.07, "y": 2203.09},
+    {"map": "Teyvat", "x": -836.26, "y": 2198.39},
+    {"map": "Teyvat", "x": -843.68, "y": 2197.63},
+    {"map": "Teyvat", "x": -849.25, "y": 2197.87},
+    {"map": "Teyvat", "x": -855.3, "y": 2200},
+    {"map": "Teyvat", "x": -864.2, "y": 2201.8},
+    {"map": "Teyvat", "x": -874.7, "y": 2204.7},
+    {"map": "Teyvat", "x": -877.8, "y": 2209},
+    {"map": "Teyvat", "x": -886.2, "y": 2210.3},
+    {"map": "Teyvat", "x": -894.7, "y": 2209.5},
+    {"map": "Teyvat", "x": -902.8, "y": 2206.3},
+    {"map": "Teyvat", "x": -908.2, "y": 2208},
+    {"map": "Teyvat", "x": -912.3, "y": 2212.8},
+    {"map": "Teyvat", "x": -919, "y": 2216.5},
+    {"map": "Teyvat", "x": -922.5, "y": 2225.7},
+    {"map": "Teyvat", "x": -925.9, "y": 2233.1},
+    {"map": "Teyvat", "x": -920, "y": 2237},
+    {"map": "Teyvat", "x": -913.51, "y": 2232.67}
+  ],
+  "provenance": "Go under the windmill stairs. The road continues through the arch to the houses below. Avoid turning back up the steps because both walkways overlap on the minimap. Measured first 16 points in RDP session mxyezrq4-xkujvpztopm at frames 27, 33, 40, 65, 76, 83, 92, 104, 108, 113, 127, 142, 154, 169, 174 and 179. Verified the next eight in mxyf4t75-93sq678gao9 at frames 10, 16, 25, 31, 51, 55, 76 and 80. The last two points follow the bridge route up to the counter.",
+  "talkTo": "Katheryne"
+}

@@ -189,9 +189,12 @@ function actOneCheckDamagedUidLabel(rows,readDigits) {
     var mapped=actOneMergeControlCropRows([],crop,1734,1040);
     if(mapped.length!==1) return rows;
     var box=mapped[0];
+    // Full-screen OCR can include glare just past the last digit.
+    var padding=(label.x+label.width)-(box.x+box.width);
+    var enclosed=padding>=0&&box.y>=label.y&&box.y+box.height<=label.y+label.height;
     if(!(box.x>=1732 && box.x<=1745 && box.width>=95 && box.x+box.width<=1882 &&
         box.y>=1040 && box.y<=1060 && box.height>=8 && box.y+box.height<=1080 &&
-        Math.abs(box.x+box.width-label.x-label.width)<=7 &&
+        (Math.abs(padding)<=7 || enclosed&&padding<=10) &&
         Math.abs(box.y+box.height/2-label.y-label.height/2)<=5)) return rows;
     return rows.concat(box);
 }
@@ -3082,7 +3085,42 @@ function createActOneAdapter(sessionId,options) {
     }
     function ready() { if(actTwoShieldDeadlineReached(request,Date.now())){release();var deadlineError=new Error('Whole shield request deadline reached; all further input blocked');deadlineError.code='PAUSE_PROTECTION_EXHAUSTED';throw deadlineError;}sessionReady(); if (genshin.isGameForeground !== true) throw new Error('Game lost foreground focus'); }
     var heldSteeringReceipt=null;
+    // Keep the native Mat crops out of observations and receipts. Optional:
+    // an older installation or another resolution can still use the compass.
+    var compass,compassUnavailable=false,lastTurn;
+    function keepMinimap(image,o){
+        if(compassUnavailable||!request||request.mission!=='navigation'||!request.requireMeasuredGround||
+           !request.groundHandoff||!o.map||o.mapPositionInherited||!o.hud.groundControls)return;
+        try{
+            if(!compass){
+                var sensor=eval(file.readTextSync('turn-compass.js'));
+                compass=sensor.tracker(OpenCvSharp.OpenCvSharp);
+            }
+            compass.observe(image,o);
+        }catch(error){
+            compassUnavailable=true;
+            if(compass)compass.clear();
+            events.push({type:'compassUnavailable',reason:String(error.message||error)});
+        }
+    }
+    function headingAfterTurn(before,after,dx){
+        if(!compass||compassUnavailable||!lastTurn||before.frameId!==lastTurn.frameId||dx!==lastTurn.dx||
+           lastObservation.frameId!==after.frameId)return null;
+        var t=Date.now();
+        try{
+            var heading=compass.measure(before,after,dx);
+            events.push({type:'headingAfterTurn',from:before.frameId,to:after.frameId,
+                         elapsedMs:Date.now()-t,nativeYaw:after.map.cameraAngle,reading:heading});
+            return heading;
+        }catch(error){
+            compass.clear();
+            compassUnavailable=true;
+            events.push({type:'compassUnavailable',reason:String(error.message||error)});
+            return null;
+        }
+    }
     function release() {
+        if(compass)compass.clear();
         if (held) {
             var k=held;
             if(heldSteeringReceipt)heldSteeringReceipt.keyUpStartedAtUnixMs=Date.now();
@@ -4494,6 +4532,8 @@ function createActOneAdapter(sessionId,options) {
             wolfClosingState={begun:false,inputs:0,lastFrame:-1,lastFinishedAt:null};
             wolfChestAttempted=false;
             wolfLootCount=0;wolfLootFrame=null;
+            if(compass)compass.clear();
+            lastTurn=null;
             request = value; events = []; navLastAcceptedPosition = null; focusRecoveryAttempted = false; wolfInfoAttempted = false; wolfContinueAttempted=false; wolfInventoryContinueAttempted=false; wolfInventoryOpenAttempted=false; wolfKaeyaFoodAttempted=false; wolfFeedKaeyaAttempted=false; wolfRecoveryFoodUseAttempted=false;wolfRecoveryFoodSelectAttempted=false;wolfRecoveryFoodFeedAttempted=false;wolfRecoveryFoodCloseAttempted=false;wolfExitFlameAttempted=false;wolfWindContinueAttempted=false;wolfWindSpaceAttempted=false;wolfWindRideContinueAttempted=false;wolfWindRideSpaceAttempted=false;wolfGlideContinueAttempted=false;wolfGlideMoves=0;wolfGlideLastMoveFrame=null;wolfGlideBaseline=null;wolfDefensiveCryoAttempted=false;wolfAimCryoAttempted=false;wolfCloseFoodAttempted=false;wolfCloseFoodCompletedAt=null;wolfCloseFoodLookAttempted=false;wolfCloseFoodForwardAttempted=false;wolfCloseFoodSkillAttempted=false;wolfTurretSkillAttempted=false;wolfTurretForwardAttempted=false;wolfTurretSkillFinishedAt=null;wolfTurretBaseline=null;wolfConsoleContinueAttempted=false;wolfConsoleInteractAttempted=false;wolfApproachContinueAttempted=false;wolfApproachMoveAttempted=false;wolfApproachHydroFrame=null;wolfApproachHydroReceiptId=null;wolfCombatSeekForwards=0;wolfCombatSeekTurns=0;wolfCombatSeekFrames=[];wolfBurstContinueAttempted=false;wolfBurstQAttempted=false;wolfBurstPauseAttempted=false;wolfCryoContinueAttempted=false;wolfCryoResumeConfirmedAt=null;wolfCryoBaseline=null;wolfCryoSkillAttempted=false;wolfCryoPauseAttempted=false;wolfCryoWaitMs=6500;wolfCryoWaitPlan=null;wolfRecoveryContinueAttempted=false;wolfRecoveryBegun=false;wolfRecoveryPauseAttempted=false;wolfRecoveryStartedAt=null;wolfRecoveryInitialHp=null;wolfRecoveryLastHp=null;wolfRecoveryActions={VK_3:0,VK_E:0,VK_LBUTTON:0};wolfRecoveryPauseFrame=null;wolfRecoveryAfterResumeFrame=null;wolfRecoveryLastInputFrame=null;wolfRecoveryLastEAt=-Infinity;wolfRecoveryLastAttackAt=-Infinity;
             wolfCryoLastInputFrame = null;
             wolfReviveContinueAttempted=false;wolfReviveContinueFrame=null;wolfReviveSelectAttempted=false;wolfReviveAmberBaseline=null;
@@ -6236,7 +6276,7 @@ function createActOneAdapter(sessionId,options) {
             release();
             return await finishWithLocalPause(loadLocalPause(),this,image,observe,image.frameId,result,null);
         },
-        runActTwoNavigationWithPause: async function(initial,observe,navigate,continuousGround,needsLook){
+        runActTwoNavigationWithPause: async function(initial,observe,navigate,continuousGround,needsLook,lateEntry){
             var protector=loadLocalPause(),attempted=false,current=initial,result=null,error=null;
             try{
                 var gate=eval(file.readTextSync('world-inventory.js')+'\nactOneWorldInventoryClosePermission;');
@@ -6254,7 +6294,7 @@ function createActOneAdapter(sessionId,options) {
                             result=initialContact;result.navigationStatus=result.status;
                             return finishWithLocalPause(protector,this,current,observe,current.frameId,result,null);
                         }
-                        // A single unclassified red fragment can sit between two clear captures.
+                        // Retry a late image or a fragment that flickers between captures.
                         // Only observe while stationary; navigation still requires a fresh measured clear frame.
                         var h=current.hud,p=current.map,scan=h&&h.enemyBarObservation;
                         if(sample===3 && typeof needsLook==='function' && needsLook(request,current,Date.now()) &&
@@ -6263,13 +6303,17 @@ function createActOneAdapter(sessionId,options) {
                                 reason:'Travel view obscured before first step', fieldFrameId:current.frameId};
                             return finishWithLocalPause(protector,this,current,observe,current.frameId,result,null);
                         }
+                        var late=typeof lateEntry==='function'&&lateEntry(current,Date.now());
                         if(sample>=3||Date.now()+750>=request.createdAt+request.deadlineMs||!h||!p||!initial.map||
                            current.session!==request.session||!actTwoOriginalAccount(current.ocr)||!h.world||!h.groundControls||
                            !h.health||h.climbing||h.loading||h.journal||h.bigMap||h.dialogueReady||h.choice||h.lowHealth||
-                           !scan||scan.state!=='ambiguous'||(h.enemyBars||[]).length||Math.hypot(p.x-initial.map.x,p.y-initial.map.y)>1.25)
+                           !scan||(!late&&scan.state!=='ambiguous')||h.hostileDirectionArrow||h.aerialBossVisible||
+                           (h.enemyBars||[]).length||Math.hypot(p.x-initial.map.x,p.y-initial.map.y)>1.25)
                             throw Error('Fresh measured ground required for continuous entry');
                         checkStop();await sleep(140);var next=await observe();
                         if(!next.map||next.frameId<=current.frameId||next.session!==current.session||
+                           !next.hud||!next.hud.captureStamp||!h.captureStamp||
+                           !(next.hud.captureStamp.capturedAt>h.captureStamp.capturedAt)||
                            Math.hypot(next.map.x-initial.map.x,next.map.y-initial.map.y)>1.25)
                             throw Error('Ground changed during stationary entry observation');
                         current=next;
@@ -10211,6 +10255,7 @@ function createActOneAdapter(sessionId,options) {
             events.push({type:'lowerCityView',dy:dy,frameId:o.frameId,startedAt:Date.now()});
             moveMouseBy(0,dy);
         },
+        headingAfterTurn: headingAfterTurn,
         rotate: function (dx,sourceGuard) {
             checkStop(); if (!Number.isInteger(dx) || Math.abs(dx) > 750) throw new Error('Invalid rotation');
             if(lisaNavigationRequest()){
@@ -10218,7 +10263,8 @@ function createActOneAdapter(sessionId,options) {
                 lisaNavigationState.lastInputFrame=lastObservation.frameId;
             }
             if(sourceGuard)sourceGuard();
-            events.push({ type: 'rotate', dx: dx, frameId:lastObservation&&lastObservation.frameId, startedAt: Date.now() }); moveMouseBy(dx, 0);
+            lastTurn={type:'rotate',dx:dx,frameId:lastObservation&&lastObservation.frameId,startedAt:Date.now()};
+            events.push(lastTurn);moveMouseBy(dx,0);
         },
         forward: async function (ms,stream) {
             if (!Number.isInteger(ms) || ms < 1 || ms > 800) throw new Error('Invalid movement duration');
@@ -10863,6 +10909,7 @@ function createActOneAdapter(sessionId,options) {
                     // Wall-clock OCR duration is diagnostic; the unchanged freshness gate uses t0.
                     lastObservation.timings.partyNameOcrMs=inventoryPartyOcrMs;
                 }
+                keepMinimap(img.srcMat,lastObservation);
                 if(combatRetreatObservation)combatRetreatState.seal=combatRetreatSeal(lastObservation);
                 if(combatHealObservation)combatHealState.seal=combatRetreatSeal(lastObservation);
                 if(lisaNavigationRequest()&&lisaNavigationInputReady(lastObservation))lisaNavigationState.lastField=lastObservation;

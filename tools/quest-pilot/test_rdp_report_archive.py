@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from patrol_report_archive import archive
+from patrol_report_archive import archive, retire
 
 launcher = __import__('run-rdp-route')
 
@@ -80,6 +80,48 @@ class ReportTests(unittest.TestCase):
         self.log.write_bytes(original)
         self.assertEqual(archive(self.pilot,self.output),len(original))
         self.assertEqual(archive(self.pilot,self.output),0)
+
+    def recorded(self, session, status, terminal):
+        """Publish one more stationary batch and replace the four active slots."""
+        self.current.update(scriptSession=session)
+        self.worker.update(session=session, completedLaps=[dict(session=session)] if status=='arrived' else [])
+        self.output = self.root/session/'route.rdp'
+        self.finish(status)
+        self.save(self.output/'launch.json',dict(self.launch,output=str(self.output)))
+        for name in ('controller-status', 'request', 'receipt', 'observation'):
+            self.save(self.pilot/(name+'.json'),dict(session=session))
+        row = dict(session=session,status=terminal)
+        self.save(self.reports/(session+'.json'),[row])
+        path = self.reports/(session+'.jsonl')
+        self.save(path,row)
+        return path
+
+    def test_final_batches_survive_supervisor_restart(self):
+        # A foreground interruption. This snapshot still has a "started" request.
+        pending = self.recorded('unsettled', 'failed', 'started')
+        self.assertEqual(retire(self.pilot,self.output),(0, []))
+
+        # New supervisor. It encounters that session and leaves both originals.
+        stopped = self.recorded('obstacle', 'failed', 'failed')
+        archive1 = self.output/'native-reports'/stopped.name
+        original = stopped.read_bytes()
+        size, warnings = retire(self.pilot,self.output)
+        self.assertEqual(size,0)
+        self.assertIsNotNone(warnings[0])
+        self.assertTrue(stopped.exists())
+
+        # Neither job completed a lap. Archive the settled pair and keep going.
+        good = self.recorded('finished', 'arrived', 'completed')
+        size, warnings = retire(self.pilot,self.output)
+        self.assertGreater(size,0)
+        self.assertEqual(len(warnings),1)
+        self.assertIn('unsettled',warnings[0])
+        self.assertTrue(good.exists() and pending.exists())
+        self.assertEqual(archive1.read_bytes(),original)
+        self.assertFalse(stopped.exists())
+        self.recorded('detour', 'failed', 'stopped')
+        self.assertGreater(retire(self.pilot,self.output)[0],0)
+        self.assertFalse(good.exists())
 
     def crashed_walk(self):
         """Model the native writer hitting its byte limit while publishing an arrival."""

@@ -20,7 +20,11 @@ launcher = __import__('run-rdp-route')
 require = launcher.require
 
 # The first itinerary remains available for comparisons with older recordings.
-CYCLES = {'alternate': ('waypoints','waypoints','bridge'), 'bridge-and-stairs': ('stairs','bridge')}
+CYCLES = {
+    'alternate': ('waypoints','waypoints','bridge'),
+    'bridge-and-stairs': ('stairs','bridge'),
+    'bridge-and-windmill': ('windmill','bridge'),
+}
 
 
 def utc():
@@ -36,8 +40,8 @@ def parse_args(argv=None):
     parser.add_argument('--allow-field-combat', action='store_true', required=True)
     parser.add_argument('--output', type=Path, required=True, help='New directory for progress and recordings.')
     parser.add_argument('--travel', choices=(*patrol_paths.LAP_LENGTHS, *CYCLES), default='waypoints',
-                        help='City approach for each lap. With bridge-and-stairs, walk the west stairs on one lap '
-                             'and cross the bridge on foot on the next.')
+                        help='City approach for each lap. Try bridge-and-windmill to alternate between '
+                             'walking the bridge and taking the street beneath the windmill.')
     parser.add_argument('--laps-per-load', type=int, choices=range(1, patrol_paths.MAX_WARM_LAPS+1),
                         help='Keep the GPU model and pilot across laps in each RDP job. '
                              'Reload sooner when another lap would exceed the one-hour limit.')
@@ -70,6 +74,10 @@ def batch_args(args, output, progress, game, laps, *, after_return=False, return
         require(laps == 1, 'Build one stair lap at a time.')
         # Replace the approach to the fountain and the street behind it with the surveyed stairs.
         batch.route[1:3] = [batch.route[0].with_name('mondstadt-west-stairs-to-guild.json')]
+    elif travel == 'windmill':
+        require(laps == 1, 'Build one windmill lap at a time.')
+        # This path includes the counter visit and arrives from the south.
+        batch.route[1:4] = [batch.route[0].with_name('mondstadt-underpass-to-katheryne.json')]
     road = launcher.read(batch.route[0])
     require(road.pop('teleportTo') == 'mondstadt-gate' and road['startNear']['radius'] <= 10,
             'Missing measured departure gate.')
@@ -309,7 +317,6 @@ def play(args):
 
     travel = CYCLES.get(args.travel, (args.travel,))[0]
     game, number, recovering = None, 0, False
-    archive_ready = None
     publish('starting')
     try:
         while not args.laps or status['verifiedLaps'] < args.laps:
@@ -337,6 +344,13 @@ def play(args):
             publish('checking', verifiedLaps=status['verifiedLaps'] + len(laps),
                     archerDefeats=status['archerDefeats'] + sum(l['defeat'] is not None for l in laps),
                     currentStreak=status['currentStreak'] + len(laps), live=leg_progress(directory, pilot))
+            try:
+                freed, warnings = patrol_report_archive.retire(pilot, directory)
+            except (ValueError, OSError, LookupError, TypeError, RuntimeError) as exc:
+                # Leave the original reports. Give the gameplay result first
+                # if the batch did not retire cleanly.
+                freed, warnings = 0, [str(exc)]
+            publish('checking', archivedReportBytes=status.get('archivedReportBytes',0)+freed, reportWarnings=warnings)
             if result['exitCode'] != 0 or worker.get('status') != 'arrived' or len(laps) != count:
                 reason = stop_reason(status['live'], result.get('error') or 'No verified batch arrival.')
                 require(not recovering and result['exitCode'] == 2 and len(laps) < count, reason)
@@ -353,12 +367,6 @@ def play(args):
                 continue
             recovering = False
             retired(worker)
-            # Keep the most recent batch in native storage. Once the next
-            # one has finished, move the older reports beside its recording.
-            if archive_ready is not None:
-                freed = patrol_report_archive.archive(pilot, archive_ready)
-                publish('checking', archivedReportBytes=status.get('archivedReportBytes',0) + freed)
-            archive_ready = directory
             game = worker['game']
             if args.travel in CYCLES:
                 cycle = CYCLES[args.travel]

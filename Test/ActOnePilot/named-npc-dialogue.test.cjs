@@ -317,7 +317,10 @@ test('the native Auto-off text click uses the exact last frame and never clicks 
     const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
     const dir=path.resolve(__dirname,'../../BetterGenshinImpact/User/JsScript/ActOnePilot');
     const source=fs.readFileSync(path.join(dir,'bgi.js'),'utf8');
-    const member=source.slice(source.indexOf('        chooseChoice: function'),source.indexOf('        rotate: function',source.indexOf('        chooseChoice: function'))).trim().replace(/,$/,'');
+    const start=source.indexOf('        chooseChoice: function');
+    const end=source.indexOf('\n        },',start);
+    assert.ok(start>=0 && end>start);
+    const member=source.slice(start,end)+'\n        }';
     const frame=structuredClone(guildKeyboard),clicks=[];
     const runtime={checkStop(){},lastObservation:frame,Date:{now:()=>frame.timestamp},request:{mission:'dialogue',session:frame.session,talkTo:'Katheryne',expectedUid:uid},
         file:{readTextSync:n=>fs.readFileSync(path.join(dir,n),'utf8')},events:[],click:(x,y)=>clicks.push([x,y])};

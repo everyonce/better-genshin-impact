@@ -17,6 +17,7 @@ LAP_LENGTHS = {
     'waypoints': WAYPOINT_LENGTHS,
     'bridge': BRIDGE_LENGTHS,
     'stairs': [3,2,4,4,4,3,1,1,1],
+    'windmill': [3,2,4,4,4,4,4,4,2,1,1],
 }
 # Both of these legs end at the surveyed bridge midpoint.
 OUTBOUND, GUILD_VISIT, INBOUND = 5, 7, 9

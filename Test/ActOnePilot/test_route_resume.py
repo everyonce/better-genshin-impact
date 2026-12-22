@@ -699,7 +699,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         target = dict(map='Teyvat', x=-1390.082, y=1647.763)
         self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE, waypoints=[target, self.points[-1]])
         from itertools import product
-        cases = ('clear','ambiguous','threat','stale','settled','unchanged','arrow')
+        cases = ('clear','ambiguous','threat','stale','settled','clears','clears-wrong-join','unchanged','arrow')
         for mode, named in product(cases, (False, True)):
             if named:
                 self.route['talkTo'] = 'Katheryne'
@@ -716,7 +716,9 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                         waypoint=target,turnSent=True,viewChanged=mode!='unchanged',postScan='ambiguous'))
             if mode=='settled':
                 turn['result'].update(loweredCityView=True,viewChanged=False,awaitSettledView=True,measuredClear=False)
-            can_walk = mode in ('clear','settled')
+            if mode.startswith('clears'):
+                turn['result'].update(turnSent=False,viewChanged=False,postScan='clear',measuredClear=True)
+            can_walk = mode in ('clear','settled','clears')
             script = [turn, turn] if mode=='ambiguous' else [turn]
             if can_walk:
                 script.extend([dict(mission='questStep',source=controller_scene('inventory'),result=dict(pausedInventory=True)),
@@ -731,7 +733,8 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 out = replay(mission,source,fields,deadline,save_pending,**kwargs)
                 turn_result = out['receipt']['details']['result']
                 if fields.get('step') == 'explorationWaypointRelook':
-                    turn_result.update(sourceFrameId=source['frameId']+2,frameId=pilot.source['frameId'],
+                    start = source['frameId'] + (1 if mode=='clears' else 2)
+                    turn_result.update(sourceFrameId=start,frameId=pilot.source['frameId'],
                                        capturedAt=pilot.source['timestamp'])
                 if mode=='stale' and mission=='observe' and any(q.get('step')=='explorationWaypointRelook' for q in pilot.calls):
                     pilot.source['hud']['captureStamp']['capturedAt'] -= 100

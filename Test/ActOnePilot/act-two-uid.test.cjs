@@ -16,6 +16,15 @@ test('a cropped reread confirms guild glare only when both boxes and all digits 
     const confirmed = bgi.checkDamagedUidLabel(onRock,()=>[clippedBox]);
     assert.deepEqual(confirmed.map(r=>r.text),['ID:'+digits,digits]);
 
+    // A dusk frame under the windmill. The enlarged digit box fits
+    // completely inside the label but ends nine pixels earlier.
+    const street=[{text:'JID: '+digits,x:1694,y:1046,width:175,height:29}];
+    const dusk={...crop,x:8,y:38,width:369,height:63};
+    const check=box=>bgi.checkDamagedUidLabel(street,()=>[box]);
+    assert.equal(check(dusk).length,2);
+    for (const patch of [{text:'314159266'},{height:75},{width:357}])
+        assert.equal(check({...dusk,...patch}),street);
+
     for (const reading of [[],[crop,crop],[{...crop,text:digits+'0'}],[{...crop,x:60}],[{...crop,y:0}]])
         assert.equal(bgi.checkDamagedUidLabel(rows, () => reading), rows);
     for (const changed of [{text:'UID: '+digits}, {text:'ID: 987654321'}, {height:null}, {width:90}]) {

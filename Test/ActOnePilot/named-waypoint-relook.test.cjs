@@ -64,7 +64,10 @@ function gridRun(before,stationary,after,req=grid){
         const next=updates.shift();t=Math.max(t,next.timestamp);return next;},req)};
 }
 for(const [name,x,y,angle,tx,ty,selected] of [
-    ['Katheryne under the canopy',-913.6,2233.7,64,-913.51,2232.67,true],
+    ['Katheryne under the canopy',-913.6,2233.7,64,-913.51,2232.67,'Katheryne'],
+    ['NPC by the oven',-872.8,2275.2,54,-882.15,2262.4,'Mikhail'],
+    ['Alfry',-844.9,2224.4,48.5,-852,2225,'Alfry'],
+    ['the banner by the windmill',-832.1,2215.7,105,-830.4,2207.31],
     ['the rail above the fountain',-875.4,2272,52,-882.15,2262.4],
     ['guild stairs',-918,2235,326,-920,2237],
     ['sunset over the city walls',-1121.9,2190.8,176,-1120.64,2190.83],
@@ -76,7 +79,7 @@ for(const [name,x,y,angle,tx,ty,selected] of [
         Object.assign(f.map,{x,y});
         if(selected) {
             f.hud.interact=true;
-            f.ocr.push({text:'F',x:1094,y:518,height:42},{text:'Katheryne',x:1211,y:519,height:43});
+            f.ocr.push({text:'F',x:1094,y:518,height:42},{text:selected,x:1211,y:519,height:43});
         }
         return f;
     }
@@ -129,6 +132,23 @@ test('stationary sunset at the city teleport can lower the view but never walk f
     diagonal.x=1448; // A possible warning on the HUD ring still vetoes the look.
     const stopped=gridRun(start,city(59,1160),null,req);
     assert.equal((await stopped.result).turnSent,false);assert.deepEqual(stopped.inputs,[]);
+});
+test('a clear second capture completes the look without input',async()=>{
+    for(const first of ['clear','ambiguous']){
+        const a=gridFrame(58,1000,19,first), b=gridFrame(59,1150,19,'clear');
+        const trip=gridRun(a,b,null), result=await trip.result;
+        assert.deepEqual(trip.inputs,[]);
+        assert.equal(result.measuredClear,true);
+        assert.equal(result.turnSent,false);
+        assert.equal(result.sourceFrameId,a.frameId);
+        assert.equal(result.frameId,b.frameId);
+    }
+    const first=gridFrame(58,1000,19,'clear');
+    for(const next of [gridFrame(59,1150,19),gridFrame(59,1150,19,'threat'),gridFrame(59,1150,25,'clear')]){
+        const trip=gridRun(first,next,null);
+        await assert.rejects(trip.result);
+        assert.deepEqual(trip.inputs,[]);
+    }
 });
 test('Temple waypoint behind stationary character admits one bounded camera turn and can reveal a hostile',async()=>{
     for(const state of ['clear','threat','ambiguous']){

@@ -937,11 +937,41 @@ def at_guild_counter(source, target):
             and math.hypot(p['x']-target['x'],p['y']-target['y']) <= 2)
 
 
+# Convex district inside Mondstadt's walls, measured on City_102.
+# These bounds are only for looking down to get another observation.
+CITY_CENTER = ((-817,2313), (-920,2313), (-931,2238), (-911,2211), (-832,2190), (-808,2200))
+
+
+def inside_city(position):
+    """Check the player or waypoint against each edge of the inner district."""
+    return (position.get('map') == 'Teyvat'
+            and all(type(position.get(k)) in (int,float) and math.isfinite(position[k]) for k in ('x','y'))
+            and all(
+                (x2-x)*(position['y']-y) >= (y2-y)*(position['x']-x)
+                for (x,y),(x2,y2) in zip(CITY_CENTER,CITY_CENTER[1:] + CITY_CENTER[:1])))
+
+
+def away_from_warning_ring(items):
+    """Keep uncertain fragments in the area used by threat icons out of the city look."""
+    return isinstance(items,list) and all(
+        isinstance(p,dict) and type(p.get('x')) in (int,float) and type(p.get('y')) in (int,float)
+        and abs(math.hypot(p['x']-960,p['y']-540)-495) > 55
+        for p in items)
+
+
+def near_city_resident(p,target):
+    """Let the native controller verify the selected name before looking away."""
+    return inside_city(p) and inside_city(target) and any(
+        math.hypot(x-p['x'],y-p['y']) <= 4
+        for x,y in [(-844.9,2224.4),(-872.8,2275.2)])
+
+
 def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_look=False):
     """The live route may turn only when unanchored fragments are the sole unresolved field evidence."""
     if (not positive_parking_field(source, session, expected_uid) or not unanchored_ground_scan(source, expected_uid, now_ms)
             or any(source['hud'].get(k) for k in ('aerialBossVisible', 'hostileDirectionArrow'))
-            or source['hud'].get('interact') and not (city_look and at_guild_counter(source,target))):
+            or source['hud'].get('interact') and not (city_look and (at_guild_counter(source,target)
+                 or near_city_resident(source['map'],target)))):
         return False
     position = source['map']
     angle = position.get('cameraAngle')
@@ -950,7 +980,9 @@ def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_lo
     x, y = target['x'] - position['x'], target['y'] - position['y']
     bearing = math.degrees(math.atan2(-y, -x))
     items = (source['hud'].get('enemyBarDiagnostic') or {}).get('fieldCandidates')
-    if (city_look and on_market_walk(position) and on_market_walk(target)
+    if (city_look and (on_market_walk(position) and on_market_walk(target)
+                       or inside_city(position) and inside_city(target)
+                       and not near_path(position, FOUNTAIN_DESCENT) and away_from_warning_ring(items))
             and isinstance(items,list) and items and all(isinstance(c,dict)
                 and type(c.get('y')) in (int,float) and 30 <= c['y'] <= 540 for c in items)):
         return True
@@ -2029,8 +2061,12 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                     settled_pending = (isinstance(turn, dict) and turn.get('loweredCityView') is True
                                        and turn.get('postScan') == 'ambiguous' and turn.get('viewChanged') is False
                                        and turn.get('awaitSettledView') is True and turn.get('measuredClear') is False)
+                    already_clear = (isinstance(turn, dict) and turn.get('turnSent') is False
+                                     and turn.get('viewChanged') is False and turn.get('measuredClear') is True
+                                     and turn.get('postScan') == 'clear' and turn.get('sourceFrameId') == source['frameId']+1)
                     if (not isinstance(turn, dict) or turn.get('step') != 'explorationWaypointRelook' or turn.get('waypoint') != target
-                            or turn.get('turnSent') is not True or not (settled_pending or turn.get('viewChanged') is True)
+                            or not (already_clear or turn.get('turnSent') is True
+                                    and (settled_pending or turn.get('viewChanged') is True))
                             or turn.get('postScan') not in ('clear','ambiguous','threat') or type(turn.get('capturedAt')) is not int
                             or not source['timestamp'] < turn['capturedAt'] <= post['timestamp']
                             or type(turn.get('sourceFrameId')) is not int or type(turn.get('frameId')) is not int

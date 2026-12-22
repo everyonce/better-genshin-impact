@@ -155,7 +155,7 @@ class PatrolTests(unittest.TestCase):
               patch.object(launcher, 'select_owner', return_value=self.owner),
               patch.object(patrol.shutil, 'disk_usage', return_value=SimpleNamespace(free=10*1024**3)),
               patch.object(patrol, 'check_desktop'),
-              patch.object(patrol.patrol_report_archive,'archive',return_value=0),
+              patch.object(patrol.patrol_report_archive,'retire',return_value=(0,[])),
               patch.object(launcher, 'run', side_effect=run) as calls):
             code = patrol.play(patrol.parse_args(self.flags+list(options)))
         return calls.call_count, code, launcher.read(self.output/'status.json')
@@ -249,6 +249,11 @@ class PatrolTests(unittest.TestCase):
         """Start a stair lap, walk the bridge on the next lap and repeat the stairs."""
         self.assertEqual(self.run_warm(itinerary='bridge-and-stairs',expected_legs=30),
                          ['stairs','bridge','stairs'])
+
+    def test_underpass_alternates_with_bridge(self):
+        """Include the counter visit in the walk from beneath the windmill."""
+        self.assertEqual(self.run_warm(itinerary='bridge-and-windmill',expected_legs=34),
+                         ['windmill','bridge','windmill'])
 
     def test_never_restarts_uncertain_owner(self):
         """An unacknowledged cleanup must leave the next route unsent."""

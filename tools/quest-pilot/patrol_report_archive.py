@@ -39,21 +39,25 @@ def move(source, dest, digest, before):
 
 
 def closed_patrol(pilot, output):
-    """The patrol worker, launcher and native owner must agree the batch completed."""
+    """The patrol worker, launcher and native owner must agree the batch retired."""
     job = _json(_ordinary(output/'launch.json'))
     worker = _json(_ordinary(output/'worker-result.json'))
     launcher = _json(_ordinary(output/'launcher-result.json'))
     session = worker['session']
     require(re.fullmatch('[a-z0-9-]{6,96}', session))
     owner = worker['ownerAfter']
+    arrived = worker['status'] == 'arrived'
+    require(arrived or worker['status'] == 'failed')
     require(job.get('patrolLaps') and _ordinary(Path(job['output'])) == output
             and _ordinary(Path(job['owner']['child']['appDirectory'])) == pilot.parents[2]
-            and all(r['pilotRetired'] and r['status'] == 'arrived' for r in (worker, launcher))
-            and worker['leaseRemoved'] and not worker['cleanupErrors'] and worker['completedLaps']
+            and all(r['pilotRetired'] is True and r['status'] == worker['status'] for r in (worker, launcher))
+            and worker['leaseRemoved'] is True and worker['cleanupErrors'] == []
+            and owner['serviceOwnsPilot'] is False and owner['taskRunning'] is False
+            and (not arrived or worker['completedLaps'])
             and all(row['session'] == session for row in worker['completedLaps'])
             and owner['scriptSession'] == session
             and all(job['owner']['child'][k] == owner[k] for k in ('processId','windowsSessionId','instanceNonce')))
-    return session
+    return session, arrived
 
 
 def older_report(pilot, session):
@@ -63,16 +67,17 @@ def older_report(pilot, session):
         require(current and current != session, 'The native pilot still references this report.')
 
 
-def archive(pilot, output, *, dry=False):
+def archive(pilot, output, *, dry=False, expected_session=None):
     """Put the report pair beside the recording of the run that produced it.
 
-    These are completed patrols with no pending quest handoffs. Same-volume
+    These are retired patrols with no pending quest handoffs. Same-volume
     renames keep pauses short. The manifest also permits resuming an archive
     interrupted between the two renames without overwriting either original.
     """
     pilot, output = _ordinary(pilot), _ordinary(output)
     require(not output.is_relative_to(pilot))
-    session = closed_patrol(pilot, output)
+    session, arrived = closed_patrol(pilot, output)
+    require(expected_session is None or expected_session == session)
     older_report(pilot, session)
     folder = _ordinary(output/'native-reports')
     manifest = _ordinary(folder/'sha256.json')
@@ -90,8 +95,11 @@ def archive(pilot, output, *, dry=False):
     else:
         snapshot, log = [src for src, _ in pairs]
         rows = [json.loads(s) for s in log.read_text('utf-8-sig').splitlines()]
-        require(all(r['session'] == session for r in rows)
-                and rows[-1]['status'] == 'completed' and _json(snapshot) == rows[-200:])
+        terminal = {'completed'} if arrived else {'completed','failed','stopped','rejected'}
+        last = {r.get('id'):r['status'] for r in rows}
+        require(all(v in ('completed','failed','stopped','rejected') for v in last.values())
+                and all(r['session'] == session for r in rows) and rows[-1]['status'] in terminal
+                and _json(snapshot) == rows[-200:])
         if not dry:
             folder.mkdir(exist_ok=True)
             _atomic(manifest, hashes)
@@ -103,6 +111,37 @@ def archive(pilot, output, *, dry=False):
                 move(src, dest, hashes[src.name], lambda: older_report(pilot, session))
             require(_digest(dest) == hashes[src.name], 'Archived report changed.')
     return freed
+
+
+def retire(pilot, output):
+    """Remember where this session's reports belong, even if this is the final batch.
+
+    Each retired session leaves one ticket until a later batch releases the
+    native references. Losing power after either move is safe to retry. Keep
+    going if one archive is inaccessible, and tell the operator which one.
+    """
+    pilot, output = _ordinary(pilot), _ordinary(output)
+    queue = _ordinary(pilot.parents[1]/'PatrolReportQueue')
+    session, _ = closed_patrol(pilot, output)
+    queue.mkdir(exist_ok=True)
+    latest = _ordinary(queue/(session+'.json'))
+    entry = str(output)
+    if latest.exists():
+        require(_json(latest) == entry)
+    else:
+        _atomic(latest, entry)
+    freed, warnings = 0, []
+    for ticket in queue.glob('*.json'):
+        if ticket == latest:
+            continue
+        try:
+            path = Path(_json(_ordinary(ticket)))
+            require(path.is_absolute() and not path.as_posix().startswith('//'))
+            freed += archive(pilot, path, expected_session=ticket.stem)
+            ticket.unlink()
+        except (ValueError, OSError, LookupError, TypeError, RuntimeError) as exc:
+            warnings.append(f'{ticket.name}: {exc}')
+    return freed, warnings
 
 
 def arrival_after_report_error(pilot, output, current, cli, request, started, *, dry=False):

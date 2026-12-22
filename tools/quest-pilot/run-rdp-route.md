@@ -116,6 +116,14 @@ Local screenshots include the game UID. Keep them out of Git. The supervisor pre
 
 A longer pause can occur if the command store reaches 3,000 files. Continuous patrols now aim to make room for 50 more commands per visit to inventory, rounding up to whole retired sessions. BetterGI verifies independent copies before moving the original records. The byte limit can require a larger archive. The route’s `receiptMaintenance` entry gives the actual number archived.
 
+### Find recordings and reports
+
+Open the patrol’s output folder, then its numbered batch and `route.rdp`. Conversation and fight frame numbers are in `worker-result.json`. To find a failed walk, open that leg’s `progress.json`.
+
+The running and most recent batches keep their reports in BetterGI’s native `reports` folder. After another batch completes, the supervisor moves the older pair to `route.rdp/native-reports` alongside that batch’s recording. The archive includes SHA-256 checksums. The `archivedReportBytes` counter shows how much space this run has freed within BetterGI’s 64 MiB report limit. On the same drive as BetterGI, archiving uses a rename. On another drive, the supervisor verifies a durable copy before releasing the original.
+
+If saving a report fails just after reaching a waypoint, the receipt can still say “started.” The next launch checks the append-only journal, the stopped controller and the hashes of all three arrival captures. When they agree, it preserves the incident under `interrupted-arrival` and starts a new lap. The failed lap stays out of the count.
+
 ### Replay recognition on local images
 
 Use the same saved 1920 × 1080 PNGs for each profile. Set `BETTERGI_PATROL_IMAGES` to their directory. Choose `cpu`, `cpu4`, or `directml` with `BETTERGI_REPLAY_ENGINE`. For DirectML, also set `BETTERGI_REPLAY_ADAPTER` to the exact GPU name.

@@ -155,6 +155,7 @@ class PatrolTests(unittest.TestCase):
               patch.object(launcher, 'select_owner', return_value=self.owner),
               patch.object(patrol.shutil, 'disk_usage', return_value=SimpleNamespace(free=10*1024**3)),
               patch.object(patrol, 'check_desktop'),
+              patch.object(patrol.patrol_report_archive,'archive',return_value=0),
               patch.object(launcher, 'run', side_effect=run) as calls):
             code = patrol.play(patrol.parse_args(self.flags+list(options)))
         return calls.call_count, code, launcher.read(self.output/'status.json')

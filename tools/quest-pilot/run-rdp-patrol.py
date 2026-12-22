@@ -13,6 +13,7 @@ import time
 import patrol_paths
 import patrol_console
 import patrol_recovery
+import patrol_report_archive
 from patrol_retention import trim_empty_batch
 
 launcher = __import__('run-rdp-route')
@@ -301,6 +302,7 @@ def play(args):
 
     travel = 'waypoints' if args.travel == 'alternate' else args.travel
     game, number, recovering = None, 0, False
+    archive_ready = None
     publish('starting')
     try:
         while not args.laps or status['verifiedLaps'] < args.laps:
@@ -344,6 +346,12 @@ def play(args):
                 continue
             recovering = False
             retired(worker)
+            # Keep the most recent batch in native storage. Once the next
+            # one has finished, move the older reports beside its recording.
+            if archive_ready is not None:
+                freed = patrol_report_archive.archive(pilot, archive_ready)
+                publish('checking', archivedReportBytes=status.get('archivedReportBytes',0) + freed)
+            archive_ready = directory
             game = worker['game']
             if args.travel == 'alternate':
                 travel = 'bridge' if travel == 'waypoints' else 'waypoints'

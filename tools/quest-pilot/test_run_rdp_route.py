@@ -27,6 +27,8 @@ launcher = load(Path(__file__).with_name('run-rdp-route.py'), '_test_launcher')
 class Fixture:
     """Keep real files and complete worker control flow behind inert status and route boundaries."""
     def __init__(self, root, count=1):
+        # The worker resolves the pilot path. The case of TEMP can differ on Windows.
+        root = root.resolve()
         self.root = root
         self.app = root / 'app'
         self.pilot = self.app / 'User/JsScript/ActOnePilot'

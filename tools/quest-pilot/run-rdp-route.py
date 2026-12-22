@@ -382,7 +382,12 @@ def settle_retired_route(pilot, owner, game, current, new_output):
     req = leg.get('pending')
     require(isinstance(req,dict) and leg.get('session') == req.get('session') == worker['session'],
             'The retained request has a different session.')
-    slot = read(pilot/'request.json')
+    active_slot = pilot/'request.json'
+    archived_slot = previous/'interrupted-arrival/request.json'
+    slot = read(active_slot if active_slot.exists() else archived_slot)
+    if not active_slot.exists():
+        require(slot == req, 'Retired slot has a different request.')
+    consumed_by_journal = False
     pending_receipt = FILE_PROTOCOL.request_receipt_path(pilot,req['session'],req['id'])
     staged = pilot/'request.pending.json'
     archived_staged = previous/'unpublished-request.json'
@@ -398,6 +403,10 @@ def settle_retired_route(pilot, owner, game, current, new_output):
                 'The settled predecessor frame changed.')
     else:
         receipt = read(pending_receipt)
+        if receipt.get('status') == 'started' and current.get('scriptError') == f"Cannot write reports/{req['session']}.json":
+            from patrol_report_archive import arrival_after_report_error, archive_consumed_slot
+            consumed_by_journal = True
+            receipt = arrival_after_report_error(pilot, previous, current, helpers()[2], slot, receipt)
     observed = read(FILE_PROTOCOL.observation_path(pilot,req['session'],receipt['frameId']))
     frame = FILE_PROTOCOL.validate_terminal_receipt(slot,receipt,observed)
     heartbeat = read(pilot/'controller-status.json')
@@ -419,6 +428,14 @@ def settle_retired_route(pilot, owner, game, current, new_output):
         require(read(staged) == req and read(pilot/'request.json') == slot and not pending_receipt.exists(),
                 'The staged request changed before archival.')
         staged.rename(archived_staged)
+    if consumed_by_journal:
+        # Keep both leases in place until request retirement succeeds. A
+        # subsequent call can verify the archived slot after an interruption.
+        archive_consumed_slot(pilot, previous, req, lambda: (
+            launcher_lock.read_bytes() == launcher_bytes and lock_source.read_bytes() == route_bytes
+            and read(pilot/'controller-status.json') == heartbeat))
+    else:
+        require(read(active_slot) == slot, 'Request slot changed during retirement.')
     if lock_source == route_lock:
         require(route_lock.read_bytes() == route_bytes, 'Canonical lease changed during reconciliation.')
         route_lock.rename(retired_route)

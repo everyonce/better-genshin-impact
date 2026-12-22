@@ -72,6 +72,7 @@ for(const [name,x,y,angle,tx,ty,selected] of [
     ['the rail above the fountain',-875.4,2272,52,-882.15,2262.4],
     ['guild stairs',-918,2235,326,-920,2237],
     ['sunset over the city walls',-1121.9,2190.8,176,-1120.64,2190.83],
+    ['skyline on returning from the tower',-1126,2190.5,180.5,-1120.64,2190.83],
     ['standing on the waypoint',-1120.64,2190.83,176,-1120.64,2190.83]
 ])test('get a clear view of the ground at '+name,async()=>{
     const req = {...grid,waypoints:[{map:'Teyvat',x:tx,y:ty}]};

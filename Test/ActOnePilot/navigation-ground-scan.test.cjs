@@ -31,6 +31,139 @@ async function run(first, next, extensions = {}, plan = request) {
     return {result, moves};
 }
 
+// The bridge road meets the city wall at an angle. The measured collision with
+// the left post was at (-946.9,2225.6), 2.55 units left of center.
+async function crossGate(intoTown,bias,hostile=false){
+    const town={map:'Teyvat',x:-937.3,y:2227.9},road={map:'Teyvat',x:-962.6,y:2216.7};
+    const goal=intoTown?town:road,plan={...request,groundHandoff:true,waypoints:[goal]};
+    let {x,y}=intoTown?road:{x:-936.2,y:2229.4};
+    let yaw=intoTown?206:19.5,id=1,hit=false,fighting=false;
+    function place(){
+        const dx=x+944.74,dy=y-2223.81;
+        return {inGate:Math.abs(-.9*dx-.43*dy+1)<6,left:-.43*dx+.9*dy};
+    }
+    const atArch=[];
+    function see(now){
+        const f=frame(++id,now,y,fighting?'threat':'clear');
+        Object.assign(f.map,{x,y,cameraAngle:(yaw+bias+360)%360});
+        return f;
+    }
+    const {result}=await run(see(8000),see,{
+        rotate(dx){assert(!fighting);yaw+=dx/8;},
+        forward(ms){
+            assert(!fighting);
+            x-=5.5*ms/1000*Math.cos(yaw*Math.PI/180);
+            y-=5.5*ms/1000*Math.sin(yaw*Math.PI/180);
+            const p=place();
+            if(p.inGate){
+                atArch.push(ms);if(Math.abs(p.left)>=2.5)hit=true;
+                if(hostile)fighting=true;
+            }
+        }
+    },plan);
+    return {result,hit,atArch};
+}
+
+for(const [direction,enter] of [['enter',true],['leave',false]])test(direction+' the city between the posts',async()=>{
+    for(const bias of [-5,0,5]){
+        const {result,hit,atArch}=await crossGate(enter,bias);
+        assert.equal(result.status,'arrived',result.reason);
+        assert(!hit);
+        assert(atArch.length>=3&&atArch.every(ms=>ms<=400));
+        assert(result.archTrack.some(p=>Math.abs(p.along)<2&&Math.abs(p.left)<1));
+    }
+    const {result,atArch}=await crossGate(enter,0,true);
+    assert.equal(result.reason,'Enemy observed during exploration');
+    assert.equal(atArch.length,1);
+});
+
+// Recreate the blocked approach to the market tent. The world updates from the
+// actual camera and key commands, including a reversed or blocked step.
+async function byTent(scene, tent='right', road='tent'){
+    const banner=road==='banner';
+    const goal=banner?{map:'Teyvat',x:-902.8,y:2206.3}:{map:'Teyvat',x:-908.2,y:2208};
+    if(scene==='across block')Object.assign(goal,{x:-902,y:2244});
+    const plan={...request,groundHandoff:true,waypoints:[goal],expectedUid:'000000001'};
+    let [x,y]=banner?[-887.5,2212.1]:[-894.7,2209.5];
+    if(road==='tower'){
+        Object.assign(goal,{x:-1178.748,y:2208.937});
+        x=-1188.8;y=2205.6;
+    }
+    let yaw=mission.bearing({x,y},goal),id=1,turned=false;
+    const sideKeys=[],turns=[];
+    function see(now){
+        const crossed=id>1;
+        const f=frame(++id,now,y,crossed&&!turned?'ambiguous':'clear');
+        f.ocr.push({text:plan.expectedUid,x:1710,y:1050});
+        Object.assign(f.map,{x,y,cameraAngle:yaw});
+        if(f.hud.enemyBarObservation.state==='ambiguous'){
+            f.hud.enemyBarObservation.reason='unanchored_bar_shaped_components';
+            const c={x:tent==='right'?1560:360,y:41,width:15,height:10,rectangularity:.18};
+            f.hud.enemyBarDiagnostic={fieldCandidates:[c]};
+            if(scene==='warning')Object.assign(c,{x:1454,y:540});
+            if(scene==='bar')Object.assign(c,{width:30,rectangularity:.8});
+            if(scene==='off road')f.map.y-=20;
+        }
+        if(turned&&scene==='account')f.ocr=[];
+        if(turned&&scene==='archer'){
+            f.hud.enemyBars=[{x:800}];
+            Object.assign(f.hud.enemyBarObservation,{state:'threat',acceptedCount:1,candidateCount:1});
+        }
+        if(turned&&sideKeys.length&&scene==='enemy')f.hud.enemyBars=[{x:800}];
+        return f;
+    }
+    function walk(angle,units){
+        const r=angle*Math.PI/180;
+        x-=units*Math.cos(r);y-=units*Math.sin(r);
+    }
+    const {result}=await run(see(8000),see,{
+        forward(){walk(yaw,scene==='across block' ? .5:6);},
+        rotate(dx,guard){
+            guard();turns.push(dx);
+            if(scene!=='turn lost')yaw=(yaw+dx/8+360)%360;
+            turned=true;
+        },
+        stepSideways(f,side,ms,guard){
+            guard();assert.equal(f.frameId,id);
+            sideKeys.push(side);
+            if(scene!=='blocked')walk(yaw+(side==='right'?90:-90),ms/125);
+        }
+    },plan);
+    return {result,sideKeys,turns};
+}
+
+test('look toward the tower platform, even with red fragments to the right',async()=>{
+    const clear=await byTent('clear','right','tower');
+    assert.equal(clear.result.status,'arrived');
+    assert(clear.sideKeys.length&&clear.sideKeys.every(s=>s==='left'));
+    const archer=await byTent('archer','right','tower');
+    assert.equal(archer.result.reason,'Enemy observed during exploration');
+    assert.deepEqual(archer.sideKeys,[]);
+});
+
+test('pass the banner from ten units back while on the same street',async()=>{
+    const {result,sideKeys}=await byTent('clear','left','banner');
+    assert.equal(result.status,'arrived',JSON.stringify(result.sideSteps));
+    assert(sideKeys.length>=3&&sideKeys.length<=4&&sideKeys.every(s=>s==='left'));
+});
+
+for(const side of ['left','right'])test('walk past a tent on the '+side+' without discarding the suspect pixels',async()=>{
+    const {result,sideKeys,turns}=await byTent('clear',side);
+    assert.equal(result.status,'arrived',JSON.stringify(result.sideSteps));
+    assert.equal(turns.length,1);
+    assert(sideKeys.length && sideKeys.length<=4 && sideKeys.every(key=>key===side));
+    for(const step of result.sideSteps[0].steps)assert(step.to>step.from && step.progress>.5);
+});
+
+for(const [scene,turnCount,steps] of [
+    ['warning',0,0],['bar',0,0],['off road',0,0],['across block',0,0],['turn lost',1,0],['account',1,0],['blocked',1,1],['enemy',1,1]
+])test('hold by the tent when navigation changes ('+scene+')',async()=>{
+    const {result,sideKeys,turns}=await byTent(scene);
+    assert.equal(result.status,'stopped');
+    assert.equal(turns.length,turnCount);
+    assert.equal(sideKeys.length,steps);
+});
+
 // Run through the real listener and its handler table. Only game images and the
 // native inventory pause are simulated. Never substitute a test mission factory.
 async function lanternAtHandoff(scene='flame') {
@@ -591,6 +724,79 @@ async function slowStreet(sequence) {
     });
     return {result,inputs,index};
 }
+
+// The wrapper admitted the field 950 ms after capture. Dispatch to navigation
+// took another 100 ms. There is no previous waypoint measurement in this leg.
+async function startFromBridge(change = () => {}, delay = 300, entry = () => {}, options = {}) {
+    const plan = {...request, groundHandoff: true, expectedUid: '000000001', ...options};
+    let id = 2, now = 8000;
+    const inputs = [];
+    function road(start) {
+        const f = frame(id, start, inputs.length ? 2552 : 2564, 'clear');
+        f.timestamp = now;
+        f.ocr.push({text: 'UID: 000000001', x: 1700, y: 1040});
+        return f;
+    }
+    const first = road(now - 950);
+    entry(first);
+    now += 100;
+    const {result} = await run(first, () => {
+        assert(++id <= 5, 'passive retry limit exceeded');
+        const start = now;
+        now += delay;
+        const f = road(start);
+        change(f);
+        return f;
+    }, {now: () => now, sleep(ms) { now += ms; }, forward(ms) { inputs.push(id); now += ms; }}, plan);
+    return {result, inputs, id};
+}
+
+test('at a new leg, only the replacement for an expired entry scan can start walking', async () => {
+    const {result, inputs} = await startFromBridge();
+    assert.equal(result.status, 'arrived');
+    assert.deepEqual(result.passiveGroundRefreshFrames, [3]);
+    assert.deepEqual(inputs, [3]);
+});
+
+test('an overloaded bridge entry rechecks twice and preserves the cursor without pressing W', async () => {
+    const {result, inputs} = await startFromBridge(undefined, 1040);
+    assert.equal(result.reason, 'Clear ground capture expired after passive refresh');
+    assert.deepEqual(result.passiveGroundRefreshFrames, [3, 4]);
+    assert.equal(result.nextWaypointIndex, 0);
+    assert.deepEqual(inputs, []);
+});
+
+test('a changed scene after the bridge recapture leaves controls released', async () => {
+    for (const change of [
+        f => f.ocr[0].text = 'UID: 000000002',
+        f => f.hud.health.current--,
+        f => f.map.x += 3,
+        f => f.hud.hostileDirectionArrow = true,
+        f => f.hud.enemyBarObservation.state = 'threat',
+        f => f.session = 'different',
+        f => f.hud.enemyBarObservation.state = 'ambiguous',
+        f => f.mapPositionInherited = true
+    ]) {
+        const {result, inputs, id} = await startFromBridge(change);
+        assert.equal(result.status, 'stopped');
+        assert.deepEqual(inputs, []);
+        assert.equal(id, 3);
+        assert.equal(result.expiredGroundCapture, undefined);
+    }
+});
+
+test('a stale publication, unidentified player or missing handoff cannot start the bridge recheck', async () => {
+    for (const [change, plan] of [
+        [f => f.timestamp -= 950],
+        [f => f.ocr = []],
+        [undefined, {groundHandoff: false}]
+    ]) {
+        const {result, inputs, id} = await startFromBridge(undefined, undefined, change, plan);
+        assert.equal(result.status, 'stopped');
+        assert.deepEqual(inputs, []);
+        assert.equal(id, 2);
+    }
+});
 
 test('two passive slow-street refreshes can establish arrival without repeating the native W hold', async()=>{
     const {result,inputs,index}=await slowStreet([{delay:1038},{delay:1113},{delay:390}]);

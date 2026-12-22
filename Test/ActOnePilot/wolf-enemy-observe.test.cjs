@@ -46,7 +46,7 @@ async function observeStep(step, missionName='questStep', options={}) {
     RecognitionObject:{TemplateMatch:(mat,x,y,w,h)=>({mat,x,y,w,h}),Ocr:(x=0,y=0,w=1920,h=1080)=>({x,y,w,h})},
     ImageRegion:class{
       constructor(mat){this.mat=mat;this.width=1920;this.height=1080;}
-      findMulti(){const rows=this.mat&&this.mat.levelCrop?(options.railSample?.labels||[]).map(r=>({...r})):this.mat&&this.mat.healthCrop?[row(options.health||'626/1427',30,25,150,30)]:[];rows.count=rows.length;return rows;}
+      findMulti(){const rows=this.mat&&this.mat.levelCrop?(options.railSample?.labels||[]).map(r=>({...r})):this.mat&&this.mat.healthCrop?[row(options.health||'626/1427',30,25,150,30)]:(options.readStrip?.(this.mat)||[]);rows.count=rows.length;return rows;}
       dispose(){}
     },
     OpenCvSharp:{OpenCvSharp:{
@@ -110,7 +110,7 @@ async function observeStep(step, missionName='questStep', options={}) {
           },dispose(){}};
         },
         cvtColor:()=>({x,y,w,h,dispose(){}}),
-        resize:()=>({healthCrop:x===900&&y===990,levelCrop:w===130&&h===24})
+        resize:()=>({origin:[x,y],healthCrop:x===900&&y===990,levelCrop:w===130&&h===24})
       },dispose(){}}),dispose(){}}),
     sleep:async()=>{},click:()=>{},log:{info(){}}
   };
@@ -166,6 +166,21 @@ test('level-five enemy scan stays scoped away from Wolf entrance and unrelated q
 const groundRows=()=>[row('4015/4015',910,1000,100,25),row('E',1700,1015,30,20),row('UID: 693306810',1690,1050,180,25)];
 const groundOptions=()=>({rows:groundRows(),health:'4015/4015',map:{x:-1325.4,y:2565.19}});
 const measure=options=>observeStep(undefined,'observe',{...groundOptions(),...options});
+
+test('check an account label first seen in the enlarged control strip',async()=>{
+  for(const digits of ['000000001','000000002']){
+    const found=await measure({rows:groundRows().slice(0,1),
+      adviser:{files:{},identity:{expectedUid:'000000001'},inspect:(_,v)=>v.ocr.filter(r=>r.text==='000000001')},
+      readStrip({origin}){
+        switch(String(origin)){
+          case '1520,985': return [row('UD:000000001',484,202,538,38)];
+          case '1734,1040': return [row(digits,5,37,378,38)];
+        }
+      }
+    });
+    assert.equal(found.length,digits==='000000001'?1:0);
+  }
+});
 
 test('search near the last ground fix while standing between patrol legs',async()=>{
   const now=2000000, anchor={x:-906.8,y:2208.13,map:'Teyvat'};

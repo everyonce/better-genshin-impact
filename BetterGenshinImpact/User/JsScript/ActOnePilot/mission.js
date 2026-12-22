@@ -93,6 +93,12 @@ var ActOneMission = (function () {
     function withinMarketWalk(p) {
         return p.map==='Teyvat'&&(Math.hypot(p.x+902,p.y-2246)<16||nearPath(p,marketAndBridge));
     }
+    // Check the sunset skyline while walking back to the waypoint. Leave the
+    // camera height alone on the way to the tower so the archer stays in view.
+    var returnRoad=[[-1162,2195],[-1148,2193],[-1120.64,2190.83]];
+    function returningToGate(p,target){
+        return target.x>p.x-2 && nearPath(p,returnRoad) && nearPath(target,returnRoad);
+    }
     // Heading over the rail is unreliable. Use this centerline for a camera look only.
     var fountainDescent=[[-867.68,2281.37],[-882.15,2262.4]];
     // At the city teleport the player already faces the fountain. Roof tiles can
@@ -123,7 +129,7 @@ var ActOneMission = (function () {
         // When already at a waypoint, yaw toward that point is undefined.
         if((insideCity(p)&&insideCity(target)&&!nearPath(p,fountainDescent)&&Array.isArray(items)&&
             items.every(c=>c&&Math.abs(Math.hypot(c.x-960,c.y-540)-495)>55)||
-            withinMarketWalk(p)&&withinMarketWalk(target)&&
+            (withinMarketWalk(p)&&withinMarketWalk(target)||returningToGate(p,target))&&
             (Math.hypot(p.x-target.x,p.y-target.y)<=2||Math.abs(waypointHeadingError(p,target))<=12))&&
             Array.isArray(items)&&items.length>0&&items.every(c=>c&&Number.isFinite(c.y)&&c.y>=30&&c.y<=540))return true;
         // At the guild stairs, two turns can leave the sunset stalls centered.
@@ -147,6 +153,143 @@ var ActOneMission = (function () {
             Number.isInteger(scan.candidateCount)&&scan.candidateCount>=1&&scan.candidateCount<=64&&gridRelookFragments(h)&&
             h.health.current>=h.health.max*.85;
     }
+    // City_102 gives the axis between the two posts. Aiming at the far end of the
+    // road corrected drift too slowly and Kaeya climbed the left post on the way out.
+    function archCenterAhead(position,waypoint){
+        if(position.map!=='Teyvat'||waypoint.map!=='Teyvat')return null;
+        var centerX=-944.74,centerY=2223.81;
+        var scale=Math.hypot(1,.48),ux=-1/scale,uy=-.48/scale;
+        function project(p){
+            var x=p.x-centerX,y=p.y-centerY;
+            return {along:x*ux+y*uy,left:x*uy-y*ux};
+        }
+        var here=project(position),goal=project(waypoint);
+        if(here.along< -14||here.along>14||Math.abs(here.left)>4||
+           Math.abs(goal.left)>2||Math.abs(goal.along)>32)return null;
+        var out=goal.along>=4 && here.along<6 && goal.along-here.along>=2;
+        var intoTown=goal.along<=-6 && here.along> -8 && here.along-goal.along>=2;
+        if(!out&&!intoTown)return null;
+
+        // Look a few steps ahead down the middle. Keep checking until we're past the posts.
+        var lead=out?Math.min(here.along+4,goal.along):Math.max(here.along-4,goal.along);
+        return {map:'Teyvat',x:centerX+ux*lead,y:centerY+uy*lead,
+                offset:here.left,distanceAlong:here.along};
+    }
+
+    // On this level section of the market, a red stall can stay in view even when the
+    // camera looks straight down. Change the view. Never discard the possible enemy.
+    function onOpenMarket(p) {
+        return p && p.x>=-930 && p.x<=-880 && (nearPath(p,guildLowerStreet)||nearPath(p,marketAndBridge));
+    }
+    // Trace the proposed walking line in one-unit sections. A section is fully
+    // on the street when both ends fit in the same straight segment's corridor.
+    function marketPathClear(from,to){
+        function covered(a,b,street){
+            for(var i=1;i<street.length;i++){
+                var segment=[street[i-1],street[i]];
+                if(nearPath(a,segment)&&nearPath(b,segment))return true;
+            }
+            return false;
+        }
+        var dx=to.x-from.x,dy=to.y-from.y,count=Math.ceil(Math.hypot(dx,dy)),previous=from;
+        for(var n=1;n<=count;n++){
+            var next={map:to.map,x:from.x+dx*n/count,y:from.y+dy*n/count};
+            if(!covered(previous,next,guildLowerStreet)&&!covered(previous,next,marketAndBridge))return false;
+            previous=next;
+        }
+        return true;
+    }
+    // At the end of the firing lane, walking forward faces the sunset. Looking to
+    // the right faces the tower instead (measured bearing 292.5 degrees).
+    var towerRoadEnd=[[-1187,2207],[-1178.748,2208.937]];
+    async function walkSideways(api,observe,request,image,lastClear,target,deadline) {
+        if(!api.stepSideways || !request.groundHandoff || !request.requireMeasuredGround || !lastClear ||
+           !fieldNeedsRelook(request,image,api.now()))return null;
+
+        var atTower=nearPath(target,towerRoadEnd) &&
+            Math.hypot(target.x-towerRoadEnd[1][0],target.y-towerRoadEnd[1][1])<1;
+        function onRoad(p){return atTower ? nearPath(p,towerRoadEnd) : onOpenMarket(p);}
+        function pathToGoal(p){return atTower ? onRoad(p) : marketPathClear(p,target);}
+        if(!onRoad(lastClear.map)||!onRoad(target))return null;
+        var current=image, proof={waypoint:target,sourceFrameId:image.frameId,turns:0,steps:[],inputMs:0};
+        function gap(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
+        // Include the pose, clock and player on the actual frame used for input.
+        function agrees(previous) {
+            return relookField(current,request,api.now(),false) && onRoad(current.map) &&
+                current.frameId>previous.frameId && current.hud.captureStamp.capturedAt>previous.hud.captureStamp.capturedAt &&
+                current.hud.health.max===previous.hud.health.max && current.hud.health.current===previous.hud.health.current &&
+                !current.hud.objectiveChanged && !current.hud.interact &&
+                Array.isArray(current.hud.objectives) && current.hud.objectives.every(x=>typeof x==='string'&&!x.trim());
+        }
+        function difference(a,b){return (a-b+540)%360-180;}
+        function clear(){return !groundScanStopReason(current,api.now());}
+        async function read(maxMove) {
+            var previous=current;
+            api.checkStop();await api.sleep(150);
+            current=await observe();
+            return agrees(previous)&&gap(previous.map,current.map)<=maxMove;
+        }
+
+        // Start only during normal forward travel, facing the next waypoint. Require two
+        // stationary views with no anchor, solid bar, or warning shape in either image.
+        if(!agrees(lastClear)||gap(lastClear.map,image.map)>8||!pathToGoal(image.map)||
+           Math.abs(waypointHeadingError(image.map,target))>12||api.now()+10000>=deadline)return null;
+        function finish(error){return {error:error,field:current,proof:proof};}
+        if(!await read(1)||Math.abs(difference(current.map.cameraAngle,image.map.cameraAngle))>4)
+            return finish('Road view changed');
+        proof.pairedFrameId=current.frameId;
+        if(clear())return finish();
+
+        // Face away from the market stall or toward the platform.
+        var flecks=image.hud.enemyBarDiagnostic.fieldCandidates;
+        var lookLeft=!atTower&&flecks.reduce((n,c)=>n+c.x-960,0)>=0;
+        proof.side=lookLeft?'right':'left';
+        var nextYaw=normalize(bearing(image.map,target)+(lookLeft?-90:90));
+        if(atTower&&Math.abs(difference(nextYaw,292.5))>25)return finish('Sideways view would miss the tower');
+        // Recheck immediately before pressing the key, including time to park.
+        function requireInput(walking) {
+            if(api.now()+7000>=deadline || !relookField(current,request,api.now(),false) ||
+               !(clear()||!walking&&fieldNeedsRelook(request,current,api.now())))
+                throw new Error('Road input needs a current ground scan');
+        }
+
+        var err=difference(current.map.cameraAngle,nextYaw);
+        while(Math.abs(err)>12){
+            if(proof.turns>=3)return finish('Could not turn away from the scenery');
+            var t=api.now();
+            await api.rotate(navigationTurnPixels(err),()=>requireInput(false));
+            proof.inputMs+=api.now()-t;
+            proof.turns++;
+            if(!await read(1)||gap(image.map,current.map)>1)return finish('Field changed during camera turn');
+            var angle=difference(current.map.cameraAngle,nextYaw);
+            if(Math.abs(angle)>=Math.abs(err))return finish('Road turn was not visible');
+            err=angle;
+        }
+        if(!clear())return finish('No clear view after turning');
+        proof.clearViewId=current.frameId;
+        if(!await read(1)||gap(image.map,current.map)>1)return finish('Field changed before side step');
+
+        // The first step tests the actual walking direction. Measure each subsequent
+        // step too, and return control to ordinary navigation for the arrival check.
+        while(true){
+            if(!clear()||!pathToGoal(current.map))return finish('Lost clear path after turning');
+            var start=current, distance=gap(start.map,target);
+            if(distance<=1.7||proof.steps.length>=4)return finish();
+            if(Math.abs(waypointHeadingError(start.map,target)+(lookLeft?90:-90))>20)
+                return finish('Side step is no longer aligned with the road');
+            if(atTower&&Math.abs(difference(start.map.cameraAngle,292.5))>25)
+                return finish('Lost sight of the tower');
+            var began=api.now();
+            await api.stepSideways(start,proof.side,proof.steps.length&&distance>4?400:250,()=>requireInput(true));
+            proof.inputMs+=api.now()-began;
+            var step={from:start.frameId};proof.steps.push(step);
+            if(!await read(4))return finish('Could not measure side step');
+            step.to=current.frameId;
+            step.progress=distance-gap(current.map,target);
+            if(step.progress<.5)return finish('No progress along road');
+        }
+    }
+
     function atProvenWaypoint(request, result, image) {
         var target=request.waypoints[request.waypoints.length-1], proof=result.worldArrival;
         if(request.objective!=='Explore for Adventure Rank'||request.talkTo||request.groundHandoff!=='world'||
@@ -463,6 +606,8 @@ var ActOneMission = (function () {
         var began = api.now(), initialHealth = observation.hud.health, totalInputMs = 0, turns = 0, movements = 0;
         var current = observation, afterForward = null, stalled = 0, turnAttempts = 0, jumpRecoveries = 0, climbReleases=0, climbSteps=0, climbEpisodeSteps=0, climbLimit=null, climbIsVerified=false, waypointIndex=0;
         var lastMeasured=null, refreshFrames=[], fountainFrames=[];
+        var archTrack=[];
+        var strafeProof=[];
         var mapFixes=[];
         // Wait on foot when the minimap briefly loses position, as it can under the city gate.
         // Resume only after two new scans agree on a nearby location and clear ground.
@@ -531,13 +676,22 @@ var ActOneMission = (function () {
             fountainFrames.push(current.frameId);
             return null; // Recheck the new scan, objective and deadline at the top of the loop.
         }
-        // Reacquire a slow, otherwise clear capture only after this navigation has established its own safe field.
+        // A field accepted at the start of a leg can expire before its first input.
+        // It can serve as a reference for a stationary recapture, never as permission to move.
+        function stillAtEntry(frame,now) {
+            return exploring && request.groundHandoff &&
+                lateEntry(observation,began) && lateEntry(frame,now) &&
+                frame.hud.health.max===initialHealth.max && frame.hud.health.current===initialHealth.current &&
+                Math.hypot(frame.map.x-observation.map.x,frame.map.y-observation.map.y)<=1;
+        }
+        // Reacquire a slow, otherwise clear capture only while still on verified ground.
         async function refreshExpiredGround(reason,target) {
-            var now=api.now(), h=current.hud;
-            if (reason!=='Fresh ground enemy scan required' || !lastMeasured || current.session!==request.session ||
-                !matchingGroundScanIdentity(current,now) || measuredGroundIssue(h) || now-current.timestamp>1000 ||
-                !refreshableField(current,target) || current!==lastMeasured && (current.frameId<=lastMeasured.frameId ||
-                    current.hud.captureStamp.capturedAt<=lastMeasured.hud.captureStamp.capturedAt))
+            if (reason!=='Fresh ground enemy scan required') return reason;
+            var now=api.now(), reference=lastMeasured || (stillAtEntry(current,now) ? observation : null);
+            if (!reference || current.session!==request.session ||
+                !matchingGroundScanIdentity(current,now) || measuredGroundIssue(current.hud) || now-current.timestamp>1000 ||
+                !refreshableField(current,target) || current!==reference && (current.frameId<=reference.frameId ||
+                    current.hud.captureStamp.capturedAt<=reference.hud.captureStamp.capturedAt))
                 return reason;
             if (refreshFrames.length>=2) return 'Clear ground capture expired after passive refresh';
             if (now-began>=request.deadlineMs) return 'Navigation deadline reached before ground refresh';
@@ -551,7 +705,7 @@ var ActOneMission = (function () {
             refreshFrames.push(current.frameId);
             var issue=measuredGroundIssue(current.hud);
             if (issue) return issue;
-            if (!refreshableField(current,target))
+            if (!refreshableField(current,target) || (!lastMeasured && !stillAtEntry(current,now)))
                 return 'Ground refresh left the verified navigation scene';
             return null;  // Restart the outer loop; heading, health, deadline and ground are checked on the replacement.
         }
@@ -571,6 +725,8 @@ var ActOneMission = (function () {
         async function stop(reason) {
             if (useAdviser) api.gpuAdviserStopped(current,reason);
             var result={ status: 'stopped', reason: reason, nextWaypointIndex: waypointIndex, inputMs: totalInputMs, turns: turns, movements: movements, jumpRecoveries: jumpRecoveries, climbSteps:climbSteps, climbReleases:climbReleases };
+            if (archTrack.length) result.archTrack=archTrack;
+            if (strafeProof.length) result.sideSteps=strafeProof;
             if (headingSamples.length) result.walkedHeadings=headingSamples;
             if (refreshFrames.length) result.passiveGroundRefreshFrames=refreshFrames.slice();
             if (fountainFrames.length) result.fountainRecheckFrames=fountainFrames.slice();
@@ -614,6 +770,7 @@ var ActOneMission = (function () {
         for (var w = 0; w < request.waypoints.length; w++) {
             waypointIndex = w;
             var lastError=0, reversals=0, walkedHeading=null, probed=false, measuring=false;
+            var triedStrafe=false;
             var turnSource=null, lastTurnPixels=0;
             var target = request.waypoints[w];
             if (useAdviser) api.setGpuAdviserWaypoint(target);
@@ -662,6 +819,26 @@ var ActOneMission = (function () {
                     if (groundStop) {
                         groundStop=groundStop==='Ground enemy scan did not establish clear ground'?
                             await refreshFountain(groundStop,target):await refreshExpiredGround(groundStop,target);
+                        if (groundStop && !triedStrafe) {
+                            var detour=await walkSideways(api,observe,request,current,lastMeasured,target,began+request.deadlineMs);
+                            if(detour){
+                                triedStrafe=true;
+                                strafeProof.push(detour.proof);
+                                turns+=detour.proof.turns;
+                                movements+=detour.proof.steps.length;
+                                totalInputMs+=detour.proof.inputMs;
+                                turnSource=walkedHeading=null;
+                                measuring=false;
+                                current=detour.field;
+                                groundStop=null;
+                                if(detour.error){
+                                    detour.proof.reason=detour.error;
+                                    groundStop=groundScanStopReason(current,api.now())||detour.error;
+                                } else {
+                                    if(detour.proof.steps.length)afterForward=null;
+                                }
+                            }
+                        }
                         if (groundStop) return stop(groundStop);
                         continue;
                     }
@@ -826,7 +1003,10 @@ var ActOneMission = (function () {
                 var markerApproach = investigating && distance < 15;
                 if (markerApproach && !current.hud.worldMarker) return stop('Unique crystal marker unavailable');
                 var markerError = markerApproach ? current.hud.worldMarker.x - 960 : 0;
-                var diff = markerApproach ? -markerError * 0.08 : waypointHeadingError(current.map,target);
+                var guide=exploring&&request.groundHandoff&&request.requireMeasuredGround&&!namedFinal&&
+                    archCenterAhead(current.map,target);
+                var aim=guide||target;
+                var diff = markerApproach ? -markerError * 0.08 : waypointHeadingError(current.map,aim);
                 // Shop icons can obscure the minimap cone on the surveyed guild street.
                 // After repeated reversals take one short probe, then verify displacement
                 // on every step. Turns still use the native deadline and convergence limit.
@@ -834,7 +1014,7 @@ var ActOneMission = (function () {
                     current.hud.groundControls && !current.fastSample && !current.mapPositionInherited &&
                     onSurveyedStreet(current.map) && onSurveyedStreet(target);
                 if(!street)walkedHeading=null;
-                if(walkedHeading!==null)diff=(walkedHeading-bearing(current.map,target)+540)%360-180;
+                if(walkedHeading!==null)diff=(walkedHeading-bearing(current.map,aim)+540)%360-180;
                 // After two stationary turns fail to align, check the movement
                 // of the view cone. Keep a heading measured by walking if available.
                 var verifyHeading=turnAttempts>=2&&Math.abs(diff)>8&&turnSource&&
@@ -852,7 +1032,7 @@ var ActOneMission = (function () {
                         continue;
                     }
                     if(reading&&Number.isFinite(reading.yaw)&&reading.yaw>=0&&reading.yaw<360){
-                        diff=(reading.yaw-bearing(current.map,target)+540)%360-180;
+                        diff=(reading.yaw-bearing(current.map,aim)+540)%360-180;
                     }
                 }
                 turnSource=null;
@@ -894,6 +1074,7 @@ var ActOneMission = (function () {
                     // Allow the same 250 ms step used for a short stalled tap.
                     held=Math.min(400,Math.max(250,held),Math.floor(request.deadlineMs-(api.now()-began)));
                 }
+                if(guide)held=Math.min(400,held);
                 if (held <= 0) return stop('Navigation deadline reached');
                 if(exploring&&typeof api.releaseClimb==='function'&&current.hud.groundControls&&!current.hud.climbing&&request.deadlineMs-(api.now()-began)<held+6500) return stop('Navigation stopped before movement to reserve incidental-climb recovery time');
                 if(lisaUnsafe(current)) return stop(lisaUnsafeReason(current));
@@ -942,6 +1123,7 @@ var ActOneMission = (function () {
                     if(expired)return stop(expired);
                     continue;
                 }
+                if(guide)archTrack.push({frameId:current.frameId,along:guide.distanceAlong,left:guide.offset});
                 afterForward = { x: current.map.x, y: current.map.y, minProgress: travelHeld === null ? 0.5 : Math.min(0.5, held / 1000), groundWitness: current.hud.groundControls&&!current.hud.climbing?current:null, groundWitnessAt: request.requireMeasuredGround?scanCheckedAt:null };
                 if(stream && Number.isFinite(actualHeld)){
                     afterForward.minProgress=Math.min(0.5,actualHeld/1000);
@@ -952,6 +1134,8 @@ var ActOneMission = (function () {
             }
         }
         var arrival={ status: 'arrived', nextWaypointIndex: request.waypoints.length, inputMs: totalInputMs, turns: turns, movements: movements, jumpRecoveries: jumpRecoveries, climbSteps:climbSteps, climbReleases:climbReleases };
+        if (archTrack.length) arrival.archTrack=archTrack;
+        if (strafeProof.length) arrival.sideSteps=strafeProof;
         if (headingSamples.length) arrival.walkedHeadings=headingSamples;
         if (refreshFrames.length) arrival.passiveGroundRefreshFrames=refreshFrames.slice();
         if (fountainFrames.length) arrival.fountainRecheckFrames=fountainFrames.slice();

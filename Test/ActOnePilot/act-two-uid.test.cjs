@@ -51,6 +51,13 @@ test('guild frame 6 full-screen digits and scaled UID form one native OCR row',(
  const original=pair=>pair.map(r=>({...r,text:r.text.replace('123456789',historical)}));
  assert.equal(bgi.originalAccount(original(merged)),true);
  assert.deepEqual(Array.from(ctx.actOneCanonicalUidRows([named,bare])),[named]);
+ // On leaving the guild, the full-screen read kept the colon while the crop kept the entire label.
+ const digits='000000001',tail={text:':'+digits,x:1722,y:1052,width:139,height:23};
+ const label={text:'UID:'+digits,x:5,y:37,width:537,height:38};
+ const read=row=>ctx.actOneMergeControlCropRows([row],[label],1680,1040);
+ assert.deepEqual(Array.from(read(tail),r=>r.text),[label.text]);
+ for(const change of [{x:1712},{width:123},{text:':000000002'},{text:'::'+digits}])
+    assert.equal(read({...tail,...change}).length,2);
  const alt=rows.map(r=>({...r,text:r.text.replace('123456789','1234567890')}));
  assert.deepEqual(Array.from(ctx.actOneCanonicalUidRows(alt)),[alt[1]]);
  for(const pair of [[bare,{...named,text:'UID:123456780'}],[bare,{...named,x:named.x+12}],

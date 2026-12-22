@@ -867,13 +867,32 @@ def ground_scan_matches(source, now_ms, state, count, *, candidate_count=None, m
             and isinstance(hud.get('enemyBars'), list) and len(hud['enemyBars']) == count)
 
 
+def close_camp_target(bar):
+    """Match GateTowerCombat.closeTargets before handing a four-enemy fight to Kaeya."""
+    keys = ('x', 'y', 'width', 'height', 'rectangularity')
+    if not isinstance(bar, dict) or not all(type(bar.get(k)) in (int, float) for k in keys):
+        return False
+    return (100 <= bar['x'] <= 1810 and 25 <= bar['y'] <= 875
+            and 85 <= bar['width'] <= 300 and 7 <= bar['height'] <= 22
+            and bar['width'] / bar['height'] >= 4 and 0.8 <= bar['rectangularity'] <= 1.05)
+
+
 def ground_scan_has_combat_pack(source, now_ms):
     """Count accepted hostiles separately from the image components the detector considered."""
     hud = source['hud']
     bars = hud['enemyBars']
     diagnostic = hud.get('enemyBarDiagnostic', {})
-    if not isinstance(diagnostic, dict) or diagnostic.get('overloaded') or not 1 <= len(bars) <= 3:
+    if not isinstance(diagnostic, dict) or diagnostic.get('overloaded') or not 1 <= len(bars) <= 4:
         return False
+    # The tower respawns as three melee enemies plus the platform archer.
+    # Native camp combat handles four bars on this firing lane.
+    if len(bars) == 4:
+        lane = [(-1181.3418,2194.7031),(-1186.1875,2206.2676)]
+        p = source.get('map') or {}
+        if (not isinstance(diagnostic.get('fieldCandidates'), list)
+                or not all(type(p.get(k)) in (int,float) and math.isfinite(p[k]) for k in ('x','y'))
+                or path_distance(p, lane) > 9 or not any(close_camp_target(b) for b in bars)):
+            return False
     # The full-width detector records its candidates before level/shape rejection. When that
     # list is absent, retain the old exact-count contract for older observations.
     candidates = diagnostic.get('fieldCandidates', bars)
@@ -910,23 +929,37 @@ MARKET_WALK = [
 FOUNTAIN_DESCENT = [(-867.68, 2281.37), (-882.15, 2262.4)]
 
 
-def near_path(position, points):
-    """Stay within three map units of a surveyed segment."""
+def path_distance(position, points):
+    """Measure the shortest distance to a surveyed path on the world map."""
     if position.get('map') != 'Teyvat':
-        return False
+        return math.inf
+    nearest = math.inf
     px, py = position['x'], position['y']
     for (ax,ay),(bx,by) in zip(points,points[1:]):
         dx,dy,x,y = bx-ax,by-ay,px-ax,py-ay
         t = max(0,min(1,(x*dx+y*dy)/(dx*dx+dy*dy)))
-        if math.hypot(x-t*dx,y-t*dy) < 3:
-            return True
-    return False
+        nearest = min(nearest, math.hypot(x-t*dx,y-t*dy))
+    return nearest
+
+
+def near_path(position, points):
+    """Stay within three map units of a surveyed segment."""
+    return path_distance(position, points) < 3
 
 
 def on_market_walk(position):
     """Check the same surveyed centerline as native steering before requesting a look."""
     return position.get('map') == 'Teyvat' and (
         math.hypot(position['x']+902, position['y']-2246) < 16 or near_path(position, MARKET_WALK))
+
+
+RETURN_ROAD = [[-1162,2195],[-1148,2193],[-1120.64,2190.83]]
+
+
+def returning_to_gate(position, target):
+    """The same road and direction as the camera-only check in the child."""
+    return (target['x'] > position['x'] - 2 and near_path(position, RETURN_ROAD)
+            and near_path(target, RETURN_ROAD))
 
 
 def at_guild_counter(source, target):
@@ -980,6 +1013,7 @@ def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_lo
     bearing = math.degrees(math.atan2(-y, -x))
     items = (source['hud'].get('enemyBarDiagnostic') or {}).get('fieldCandidates')
     if (city_look and (on_market_walk(position) and on_market_walk(target)
+                       or returning_to_gate(position, target)
                        or inside_city(position) and inside_city(target)
                        and not near_path(position, FOUNTAIN_DESCENT) and away_from_warning_ring(items))
             and isinstance(items,list) and items and all(isinstance(c,dict)
@@ -1310,13 +1344,12 @@ def city_stair_climb(source, session, expected_uid):
                    for row in source['ocr']) for label, low, high in (('X', 1572, 1615), ('Space', 1655, 1710)))
 
 
-def positive_parking_field(source, session, expected_uid):
-    """A known living field may request protection; threat/objective evidence grants no extra gameplay."""
+def living_field(source, session):
+    """Read the scene independently of the account label."""
     hud = source.get('hud', {})
     hp, position = hud.get('health'), source.get('map')
     return (source.get('session') == session and type(source.get('frameId')) is int
             and source['frameId'] > 0 and isinstance(source.get('ocr'), list)
-            and source_account_matches(source, expected_uid)
             and not source.get('fastSample') and not source.get('mapPositionInherited')
             and hud.get('world') is True and hud.get('groundControls') is True
             and not any(hud.get(k) for k in ('loading', 'unknownHud', 'auto', 'climbing', 'swimming',
@@ -1327,11 +1360,25 @@ def positive_parking_field(source, session, expected_uid):
             and all(type(position.get(k)) in (int, float) and math.isfinite(position[k]) for k in ('x', 'y')))
 
 
+def positive_parking_field(source, session, expected_uid):
+    """Require the expected account before opening inventory, even for failure cleanup."""
+    return living_field(source, session) and source_account_matches(source, expected_uid)
+
+
+def clear_arrival_scene(source, session, now, max_age_ms):
+    """Watch for a healthy character standing on freshly measured clear ground."""
+    if not living_field(source, session) or not ground_scan_matches(
+            source, now, 'clear', 0, max_age_ms=max_age_ms):
+        return False
+    hud, hp = source['hud'], source['hud']['health']
+    return not hud.get('lowHealth') and hp['current'] >= .85 * hp['max']
+
+
 def continuous_ground_ready(source, session, uid, now, *, max_age_ms=1000):
-    """World handoff uses the current measured clear capture and the navigation health floor."""
-    return (isinstance(uid,str) and re.fullmatch(r'[0-9]{9,10}',uid) is not None
-            and positive_parking_field(source,session,uid) and ground_scan_matches(source,now,'clear',0,max_age_ms=max_age_ms)
-            and not source['hud'].get('lowHealth') and source['hud']['health']['current']/source['hud']['health']['max']>=.85)
+    """A complete reading on the expected account is required to establish arrival."""
+    return (isinstance(uid, str) and re.fullmatch(r'[0-9]{9,10}', uid) is not None
+            and clear_arrival_scene(source, session, now, max_age_ms)
+            and source_account_matches(source, uid))
 
 
 def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=False, allow_field_combat=False,
@@ -1550,6 +1597,22 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             return (continuous_ground_ready(frame, pilot.session, expected_uid, now, max_age_ms=max_age_ms)
                     and math.hypot(frame['map']['x'] - waypoint['x'], frame['map']['y'] - waypoint['y']) <= 2)
 
+        # If only the label is unreadable, ask for one fresh image. Never
+        # send an input or establish arrival from the partial reading.
+        def unreadable_label(frame, now):
+            if (not clear_arrival_scene(frame, pilot.session, now, 1000)
+                    or math.hypot(frame['map']['x']-waypoint['x'], frame['map']['y']-waypoint['y']) > 2
+                    or any(frame['hud'].get(k) for k in ('aerialBossVisible','hostileDirectionArrow'))):
+                return False
+            numbers = []
+            for row in frame['ocr']:
+                if (not isinstance(row, dict) or not isinstance(row.get('text'), str)
+                        or not all(type(row.get(k)) in (int,float) and math.isfinite(row[k]) for k in ('x','y'))):
+                    return False
+                if row['x'] > 1600 and row['y'] > 1020:
+                    numbers.extend(re.findall('[0-9]+', row['text']))
+            return not numbers or numbers == [expected_uid]
+
         started = now = clock_ms()
         until = min(deadline, monotonic() + 10)
         captures = []
@@ -1560,9 +1623,9 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                     state['arrivalRefresh'] = dict(previousFrameId=field['frameId'], frameId=image['frameId'],
                         previousAgeMs=int(started - field['hud']['captureStamp']['capturedAt']), frames=captures)
                 return image
-            # A slower but otherwise valid view can justify another observation.
-            # Only the normal freshness check above can establish arrival.
-            if len(captures) >= 3 or not at_destination(image, now, max_age_ms=3000):
+            can_refresh = (at_destination(image, now, max_age_ms=3000)
+                           or not captures and unreadable_label(image, now))
+            if len(captures) >= 3 or not can_refresh:
                 break
             dispatch('observe', image, {}, observation_deadline=min(until, monotonic() + 5))
             newer = state['records'][-1]['observation']

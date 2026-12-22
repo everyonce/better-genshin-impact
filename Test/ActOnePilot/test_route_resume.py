@@ -674,6 +674,26 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         target.update(x=-889.15, y=2253.4)
         self.assertFalse(route_tool.grid_relook_ready(*args))
 
+    def test_waypoint_return_with_the_sunset_skyline_in_view(self):
+        target = dict(map='Teyvat', x=-1120.64, y=2190.83)
+        field = controller_scene(objective='')
+        field['map'].update(x=-1126, y=2190.5, cameraAngle=180.5)
+        record_ground_scan(field)
+        hud = field['hud']
+        hud['enemyBarObservation'].update(state='ambiguous', candidateCount=1,
+            reason='unanchored_bar_shaped_components')
+        skyline = dict(x=1231, y=164.5, width=4, height=15, rectangularity=.23)
+        hud.update(enemyBarDiagnostic=dict(fieldCandidates=[skyline]))
+        uid = field['ocr'][0]['text'].split()[-1]
+        args = (field, field['session'], uid, target, field['timestamp'])
+        self.assertTrue(route_tool.grid_relook_ready(*args))
+        hud['hostileDirectionArrow'] = True
+        self.assertFalse(route_tool.grid_relook_ready(*args))
+        hud['hostileDirectionArrow'] = False
+        for x, y in ((-1148,2193), (-1187,2207), (-1120,2197)):
+            target.update(x=x, y=y)
+            self.assertFalse(route_tool.returning_to_gate(field['map'], target))
+
     def test_canopy_on_leaving_katheryne(self):
         target = dict(map='Teyvat', x=-920, y=2237)
         field = controller_scene(objective='')
@@ -1523,7 +1543,8 @@ class SupervisedRouteControllerTests(unittest.TestCase):
 
     def test_continuous_arrival_late_after_receipt_wait_gets_bounded_stationary_recheck(self):
         self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
-        for case in ('fresh', 'slow_ocr', 'too_old', 'threat', 'moved', 'foreign', 'expired', 'cached', 'brokenProof'):
+        fresh = ('fresh','slow_ocr','no label','damaged')
+        for case in (*fresh, 'changed', 'too_old', 'threat', 'moved', 'foreign', 'expired', 'cached', 'brokenProof'):
             with self.subTest(case=case):
                 self.progress = Path(self.temp.name) / (case + '-arrival.json')
                 clear = controller_scene(objective='')
@@ -1544,7 +1565,15 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                         out['receipt']['details']['result']['worldArrival'] = dict(
                             session=pilot.session, arrivalFrameId=terminal-2, waypoint=self.points[-1],
                             confirmedFrameId=terminal if case == 'brokenProof' else terminal-1)
-                        self.clock.advance(1.011)
+                        account = next(r for r in frame['ocr'] if r['x'] > 1600 and r['y'] > 1020)
+                        if case == 'no label':
+                            frame['ocr'].remove(account)
+                        elif case == 'damaged':
+                            account['text'] = account['text'].replace('UID', 'UD')
+                        elif case == 'changed':
+                            account['text'] = 'ID 000000001'
+                        else:
+                            self.clock.advance(1.011)
                     elif mission == 'observe' and terminal is not None:
                         if case == 'foreign':
                             frame['ocr'][0]['text'] = 'UID: 123456789'
@@ -1566,13 +1595,14 @@ class SupervisedRouteControllerTests(unittest.TestCase):
 
                 pilot.execute = measured
                 report = self.run_controller(pilot, continuous_ground='world')
-                self.assertEqual(report['status'], 'arrived' if case in ('fresh','slow_ocr') else 'stopped', report.get('reason'))
+                self.assertEqual(report['status'], 'arrived' if case in fresh else 'stopped', report.get('reason'))
                 self.assertEqual([r['mission'] for r in pilot.calls if r['mission'] != 'observe'], ['navigation'])
                 self.assertEqual(len([r for r in pilot.calls if r['expectedFrameId'] >= terminal]),
-                                 {'brokenProof':0, 'expired':3, 'slow_ocr':2}.get(case,1))
-                if case in ('fresh','slow_ocr'):
+                                 {'changed':0, 'brokenProof':0, 'expired':3, 'slow_ocr':2}.get(case,1))
+                if case in fresh:
                     self.assertEqual(report['worldArrival']['terminalFrameId'], terminal + (2 if case=='slow_ocr' else 1))
                     self.assertEqual(report['arrivalRefresh']['previousFrameId'], terminal)
+                if case in ('fresh', 'slow_ocr'):
                     self.assertGreater(report['arrivalRefresh']['previousAgeMs'], 1000)
                     self.assertEqual(report['nextWaypointIndex'], len(self.points))
 
@@ -1592,6 +1622,36 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             self.assertEqual(phase(sample, False), 'wait')
             sample['hud']['enemyBarObservation']['candidateCount'] += 1
             self.assertEqual(phase(sample, True), 'wait')
+
+    def test_tower_camp_respawn_with_three_melee_enemies_and_an_elevated_archer(self):
+        field = controller_scene(objective='', enemies=True)
+        field['map'].update(x=-1181.8, y=2202.5)
+        hud = field['hud']
+        # At the respawn, only the nearest club enemy was already in sword range.
+        hud['enemyBars'] = [dict(x=x, y=y, width=w, height=h, rectangularity=0.95) for x, y, w, h in (
+            (448.5, 528.5, 109, 9), (438, 490, 78, 6), (570, 467, 72, 6), (598, 218.5, 66, 5))]
+        record_ground_scan(field)
+        hud['enemyBarDiagnostic'] = dict(fieldCandidates=hud['enemyBars'][:])
+        def ready():
+            return route_tool.ground_scan_has_combat_pack(field, field['timestamp'])
+        self.assertTrue(ready())
+        # Displacement to the right of the south end of the firing lane.
+        field['map'].update(x=-1181.3418 + 9, y=2194.7031)
+        self.assertTrue(ready())
+        field['map']['x'] += 0.01
+        self.assertFalse(ready())
+        field['map']['x'] -= 2
+        self.assertTrue(ready())
+        field['map']['map'] = 'other'
+        self.assertFalse(ready())
+        field['map']['map'] = 'Teyvat'
+        for bar in [dict(width=84), dict(height=0), dict(rectangularity=None), dict(x='448'), dict(y=900)]:
+            closest = hud['enemyBars'][0]
+            hud['enemyBars'][0] = {**closest, **bar}
+            self.assertFalse(ready())
+            hud['enemyBars'][0] = closest
+        hud['enemyBarDiagnostic']['fieldCandidates'].pop()
+        self.assertFalse(ready())
 
     def test_temple_accepted_hostiles_survive_rejected_field_fragments(self):
         now = self.clock.milliseconds()

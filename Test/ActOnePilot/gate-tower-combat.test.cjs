@@ -57,6 +57,17 @@ test('stale, unidentified, ungrounded, weak or wrongly faced parties cannot ente
 });
 // Only the pre-switch Kaeya frames are recorded game data. Simulate post-switch state transitions
 // to test the software contract without invoking BetterGI, the game or any actual keyboard/device.
+test('locate the archer after Kaeya finishes melee beside the firing lane',()=>{
+ const v=structuredClone(measured),api={...ctx(v),aimed:true};
+ Object.assign(v.map,{x:-1179.98,y:2202.65,cameraAngle:327});
+ const b={x:717,y:169,width:66,height:4,rectangularity:.982};
+ v.hud.enemyBars=[b];
+ assert(tower.candidate(v,api));
+ b.x-=75;assert(!tower.candidate(v,api));
+ b.x+=75;b.y=490;assert(!tower.candidate(v,api));
+ b.y=169;v.map.x+=2;assert(!tower.candidate(v,api));
+});
+
 function next(n,avatar){
  const o=structuredClone(measured),delta=(n-measured.frameId)*650;
  o.frameId=n;o.timestamp+=delta;o.hud.captureStamp.frameId=n;o.hud.captureStamp.capturedAt+=delta;

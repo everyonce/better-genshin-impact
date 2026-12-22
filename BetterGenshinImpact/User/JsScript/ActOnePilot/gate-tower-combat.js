@@ -81,13 +81,20 @@
   return o.hud.health.max!==4015&&(k2===0&&k3===1||amberLayout&&(k2===0&&k3===0||k2===1&&k3===1));
  }
  function onPlatformPan(o,b){
-  // In three earlier firing sequences the bar traveled about 11 pixels
-  // per degree of yaw. At 292.5 degrees its left edge was at x=1004.
-  // Two later approaches at different yaw matched this within 30 pixels.
-  // Only extend the ground search outside the old window in this lane.
-  if(!firingLane(o.map)||!Number.isFinite(o.map.cameraAngle))return false;
+  if(!firingLane(o.map,5.5)||!Number.isFinite(o.map.cameraAngle))return false;
   const yaw=(o.map.cameraAngle-292.5+540)%360-180;
-  return Math.abs(yaw)<=38&&Math.abs((b.x-b.width/2)-(1004-11*yaw))<=65;
+  if(Math.abs(yaw)>38)return false;
+  const left=b.x-b.width/2;
+  if(firingLane(o.map)){
+   // The original pans within the lane measured 11 pixels per degree.
+   return Math.abs(left-(1004-11*yaw))<=65;
+  }
+
+  // Melee can leave Kaeya beside the lane. Fit from ground frames at this tower
+  // (1920x1080). Moving sideways changes the platform's screen position even
+  // with the same yaw. This finds the bar. Firing still needs a separate sight.
+  const across=(o.map.x+1186.2)*.924+(o.map.y-2206.3)*.383;
+  return across>3 && Math.abs(left-(990-13*yaw+32*across))<=50;
  }
  function bar(o){
   const bars=o&&o.hud&&o.hud.enemyBars,visible=Array.isArray(bars)&&bars.length===1&&bars[0];

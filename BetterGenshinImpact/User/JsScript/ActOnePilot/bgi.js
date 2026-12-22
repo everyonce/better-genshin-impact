@@ -146,7 +146,8 @@ function actTwoIndoorSafe(o,now,session){
 function actOneCanonicalUidRows(rows) {
     var ids=(rows||[]).filter(function(r){return r&&typeof r.text==='string'&&r.x>1600&&r.y>1020&&/^(?:UID)?[: ]*[0-9]{9,10}$/.test(String(r.text||'').trim());});
     if(ids.length!==2)return rows;
-    var bare=ids.find(function(r){return /^[0-9]{9,10}$/.test(r.text.trim());});
+    // A split label can leave its colon on the digits row at the guild desk.
+    var bare=ids.find(function(r){return /^:?[0-9]{9,10}$/.test(r.text.trim());});
     var named=ids.find(function(r){return /^UID[: ]+[0-9]{9,10}$/.test(r.text.trim());});
     function inCrop(r){
         return [r.x,r.y,r.width,r.height].every(Number.isFinite)&&r.width>=60&&r.height>=6&&r.x>=1680&&r.y>=1040&&
@@ -157,7 +158,7 @@ function actOneCanonicalUidRows(rows) {
     // Map 3× OCR coordinates back to actual screen pixels before comparing edges.
     if(Math.abs(Math.round(a.x+a.width)-Math.round(b.x+b.width))>5||overlap<0.75*Math.min(a.height,b.height)||
         Math.abs(a.y+a.height/2-b.y-b.height/2)>8)return rows;
-    if(bare&&named&&named.text.trim().replace(/^UID[: ]+/,'')===bare.text.trim()&&
+    if(bare&&named&&named.text.trim().replace(/^UID[: ]+/,'')===bare.text.trim().replace(/^:/,'')&&
         bare.x-named.x>=15&&bare.x-named.x<=72)return rows.filter(r=>r!==bare);
     // The scaled crop may also print the prefix and omit its padding. Require both printed
     // labels, the same complete digits, nearly identical edges and the two distinct OCR heights.
@@ -514,6 +515,60 @@ function actOneExplorationEntryThreat(request,current) {
     return {status:'stopped',reason:measured?'Enemy observed during exploration':'Ground enemy scan did not establish clear ground',
         nextWaypointIndex:0,movements:0,turns:0,fieldFrameId:current.frameId,questComplete:false};
 }
+// Along the guild street, tiny petals and broad awnings share the orange edge of the
+// bar detector's red range. Compare green and blue at each pixel across a single crop.
+function actOneGuildMaterial(img,position,bar,dispose,budget){
+    if(budget.remaining<=0||!img||!img.srcMat||typeof img.srcMat.split!=='function'||!position||position.map!=='Teyvat'||
+       !Number.isFinite(position.x)||!Number.isFinite(position.y)||
+       Math.hypot(position.x+919,position.y-2235)>14)return null;
+    var w=bar.width,h=bar.height,x=bar.x-w/2,y=bar.y-h/2;
+    var density=bar.rectangularity;
+    if(!(w<=64&&h<=20&&(density<.6||w<=9&&density<.8)&&x>=350&&x+w<=1600&&y>=2&&y+h<=1078))return null;
+    // Protect both warning-icon regions. Larger fragments need a wider margin.
+    if(Math.abs(bar.x-960)>=370-w/2&&Math.abs(bar.y-540)<=250+h/2&&
+       Math.abs(Math.hypot(bar.x-960,bar.y-540)-495)<=55+Math.hypot(w,h)/2)return null;
+    budget.remaining--;
+
+    var cv=OpenCvSharp.OpenCvSharp,inner=new cv.Rect(2,2,w,h),area=(w+4)*(h+4),rim=area-w*h;
+    var crop,channels,delta,orange,red,warm;
+    function pixels(mask,center){
+        var roi=center?new cv.Mat(mask,inner):mask;
+        try{
+            var n=Number(cv.Cv2.countNonZero(roi));
+            if(!Number.isInteger(n)||n<0||n>(center?w*h:area))throw new Error('Invalid guild color count');
+            return n;
+        }finally{if(center)dispose(roi);}
+    }
+
+    try{
+        crop=img.deriveCrop(x-2,y-2,w+4,h+4);
+        channels=crop.srcMat.split();
+        delta=new cv.Mat();
+        cv.Cv2.subtract(channels[1],channels[0],delta);
+        orange=delta.inRange(new cv.Scalar(5),new cv.Scalar(255));
+
+        // Every red detector pixel must fall on the orange side. Even a trace of
+        // the pink core seen on depleted enemy bars keeps the candidate unresolved.
+        red=crop.srcMat.inRange(new cv.Scalar(75,75,230),new cv.Scalar(110,110,255));
+        var signal=pixels(red,true);
+        if(!signal)return null;
+        cv.Cv2.bitwiseAnd(orange,red,delta);
+        if(pixels(delta,true)!==signal)return null;
+
+        // Confirm that the color continues into the surrounding material.
+        warm=crop.srcMat.inRange(new cv.Scalar(35,55,182),new cv.Scalar(150,187,255));
+        cv.Cv2.bitwiseAnd(orange,warm,delta);
+        var edge=pixels(delta,false)-pixels(delta,true);
+        if(edge<rim*.55||edge>rim)return null;
+        return {x:bar.x,y:bar.y,redPixels:signal,warmRedPixels:signal,
+            warmRimMinimum:edge,rimPixels:rim,guildStreet:true};
+    }finally{
+        dispose(warm);dispose(red);dispose(orange);dispose(delta);
+        for(var i=0;channels&&i<channels.length;i++)dispose(channels[i]);
+        dispose(crop);
+    }
+}
+
 function actOneOutdoorEnemyBarCandidate(bar,rows) {
     if(!bar||![bar.x,bar.y,bar.width,bar.height].every(Number.isFinite))return false;
     if(bar.width>=16&&bar.width/bar.height>=3.5&&
@@ -4285,6 +4340,7 @@ function createActOneAdapter(sessionId,options) {
                 // Small near-square fragments in the side HUD are not field bars. Wide edge bars
                 // and same-image level-anchored depleted bars remain candidates, never silently clear.
                 enemyBarDiagnostic.flameTips=[];
+                var guildBudget={remaining:12};
                 var terrainReads=0,glowReads=0;
                 // Only the city waypoint, fountain and guild corridor share this roof palette.
                 var cityStreet=position&&position.map==='Teyvat'&&Number.isFinite(position.x)&&Number.isFinite(position.y)&&
@@ -4338,6 +4394,12 @@ function createActOneAdapter(sessionId,options) {
                             enemyBarDiagnostic.cookingGlows.push(glow);
                             return false;
                         }
+                    }
+                    var guild=actOneGuildMaterial(img,position,bar,dispose,guildBudget);
+                    if(guild){
+                        if(!enemyBarDiagnostic.warmTerrain)enemyBarDiagnostic.warmTerrain=[];
+                        enemyBarDiagnostic.warmTerrain.push(guild);
+                        return false;
                     }
                     return bar.x>=350&&bar.x<=1600||bar.width/bar.height>=3.5;
                 });
@@ -10365,6 +10427,17 @@ function createActOneAdapter(sessionId,options) {
             lastTurn={type:'rotate',dx:dx,frameId:lastObservation&&lastObservation.frameId,startedAt:Date.now()};
             events.push(lastTurn);moveMouseBy(dx,0);
         },
+        // A measured sideways step on a surveyed street. Recheck the scene after
+        // any blocking stop / key-release work and always record the source frame.
+        stepSideways: async function(o,side,ms,guard){
+            if(!request||request.mission!=='navigation'||request.objective!=='Explore for Adventure Rank'||
+               !request.groundHandoff||!request.requireMeasuredGround||typeof guard!=='function'||
+               !o||!lastObservation||o.session!==request.session||o.session!==lastObservation.session||
+               o.frameId!==lastObservation.frameId||o.hud.captureStamp.capturedAt!==lastObservation.hud.captureStamp.capturedAt||
+               !(ms===250||ms===400)||!(side==='left'||side==='right'))
+                throw new Error('Current ground navigation request required for a sideways step');
+            await boundedKey(side==='left'?'VK_A':'VK_D',ms,o.frameId,guard);
+        },
         forward: async function (ms,stream) {
             if (!Number.isInteger(ms) || ms < 1 || ms > 800) throw new Error('Invalid movement duration');
             if(lisaNavigationRequest()){
@@ -10460,7 +10533,6 @@ function createActOneAdapter(sessionId,options) {
                 var statueCropAnchors=actOneStatueDialogueScope(request)&&actOneStatueDialogueAnchors(rows,true);
                 if(statueCropAnchors&&!statueCropAnchors.auto)
                     rows=actOneMergeControlCropRows(rows,scaledRows(img,90,20,100,65),90,20);
-                rows=actOneCheckDamagedUidLabel(rows,(x,y,w,h)=>scaledRows(img,x,y,w,h));
                 var fullOcrMs = Date.now() - o0,reviveStockOcrMs=0;
                 if(request&&request.mission==='recover'&&actOneWolfReviveItemModalVisible({ocr:rows})&&
                    rows.some(function(r){return String(r.text||'').trim()==='Teyvat Fried Egg';})&&
@@ -10605,6 +10677,8 @@ function createActOneAdapter(sessionId,options) {
                     rows=actOneMergeControlCropRows(rows,controlLocal,1520,985);
                     controlOcrMs=Date.now()-control0;ocrMs=Date.now()-o0;
                 }
+                // The enlarged control strip can be the first place a damaged UID label appears.
+                rows=actOneCheckDamagedUidLabel(rows,(x,y,w,h)=>scaledRows(img,x,y,w,h));
                 var wolfPartyRequest=request&&request.mission==='questStep'&&
                     (request.step==='wolfEntryApproach'||/^wolf(Combat|RecoveryCombat|BurstRecovery|CryoWait|CharactersOpen|WitnessAction|SpikeCrossFirst|SpikeCrossSecond|ReviveKaeyaPrompt|DefensiveCryo|Forward|ForwardFine|Advance|Left|Right|LookRight|LookLeft|LookDown|LookUp|Pause|Continue|Info|OpeningDialogue|KaeyaSkill|ChestInteract|LootInteract|WindTakeoff|WindRide|GlideForward|ConsoleInteract|ApproachEnemy)$/.test(request.step));
                 wolfPartyRequest=wolfPartyRequest||recoverWolfSafe||recoverWolfFoodDomainRequest;

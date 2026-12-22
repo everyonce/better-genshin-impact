@@ -74,6 +74,30 @@ class ReceiptArchiveTests(unittest.TestCase):
         self.put_json(self.root / "observation.json", observation)
         self.put_json(self.root / "observations" / "active" / "frame-0007.json", observation)
 
+    def test_short_patrol_archive_keeps_whole_sessions(self):
+        """Run the actual route client's maintenance path at its file-count trigger."""
+        from unittest.mock import Mock
+        route = __import__('act-one-route')
+        pilot = route.GuardedPilot.__new__(route.GuardedPilot)
+        pilot.root, pilot.command, pilot.continuous = self.root, route.load_command(self.root.parents[2]), True
+        pilot.current, pilot.stopped = Mock(), Mock(return_value=False)
+        pilot.inventory_ready, pilot._admit = Mock(return_value=True), Mock(return_value=self.status)
+
+        # closed (3), six closed laps (35 each), and the active session.
+        for i in range(6):
+            self.add_receipts(f'lap-{i}', 35)
+        self.add_receipts('active', 2787)
+        self.write_pause_boundary()
+        result = pilot.maintain_while_parked()
+        self.assertEqual(result['status'], 'archived')
+        self.assertFalse(result['activeSessionTouched'])
+        self.assertLessEqual(result['remainingReceipts'], 2950)
+        self.assertLess(result['archivedReceipts'], 50+35)
+        for session in result['archivedSessions']:
+            originals = self.base/'receipt-archives'/'batches'/result['batchId']/'sessions'/session
+            self.assertEqual(len(list(originals.iterdir())), 3 if session=='closed' else 35)
+        self.assertEqual(pilot.maintain_while_parked()['status'], 'not_needed')
+
     def run_maintenance(self, **kwargs):
         self.write_status()
         return subject.maintain(self.root, self.archive, "active", 42, 2,

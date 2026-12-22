@@ -94,6 +94,7 @@ for(const [name,x,y,angle,tx,ty,selected] of [
             const result = await check.result;
             assert.deepEqual(check.inputs,['lower']);
             assert.equal(result.measuredClear,scene==='clear');
+            assert.equal(result.awaitSettledView===true,scene==='ambiguous');
         }
     }
 });
@@ -107,6 +108,19 @@ test('stationary sunset at the city teleport can lower the view but never walk f
         const result=await x.result;
         assert.deepEqual(x.inputs,['lower']);assert.equal(result.loweredCityView,true);
         assert.equal(result.measuredClear,state==='clear');assert.equal(result.viewChanged,state!=='ambiguous');
+    }
+    const departure=(pair,end=city(60,1500,'clear'))=>gridRun(city(58,1000,'clear'),pair,end,req);
+    const clear=departure(city(59,1160,'clear'));
+    assert.equal((await clear.result).measuredClear,true);
+    assert.deepEqual(clear.inputs,['lower']);
+    const warned=city(59,1160,'clear');
+    warned.hud.hostileDirectionArrow={};
+    const turned=city(59,1160,'clear');
+    turned.map.cameraAngle+=20;
+    for(const newer of [city(59,1160,'threat'),warned,turned]){
+        const attempt=departure(newer);
+        await assert.rejects(attempt.result);
+        assert.deepEqual(attempt.inputs,[]);
     }
     const start=city(58,1000),diagonal={x:1335,y:465,width:24,height:18,rectangularity:.36};
     start.hud.enemyBarDiagnostic.fieldCandidates=[diagonal];

@@ -6,21 +6,46 @@ const vm = require('node:vm');
 const bgi = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js');
 const packageDir = path.resolve(__dirname, '../../BetterGenshinImpact/User/JsScript/ActOnePilot');
 const row=(text,x,y,width=101,height=20)=>({text,x,y,width,height});
-async function adapterHealth({full='369/1055',primary='369/1053',left='369',right='1055',narrowLeft=left}) {
+async function adapterHealth({full='369/1055',primary='369/1053',left='369',right='1055',narrowLeft=left,fillEdge,prompt}) {
   const cropRows={health: [row(primary,5,5,280,50)],left:[row(left,5,5,80,45)],narrowLeft:[row(narrowLeft,5,5,80,45)],right:[row(right,5,5,80,45)]};
   const fullRows=[row(full,906,1001,101,20),row('E',1700,1015,30,20),row('Q',1760,1015,30,20)];
+  if(prompt)fullRows.push(prompt);
   const context={Date:class extends Date{static now(){return 2000000;}},
     genshin:{isRemoteDesktopSession:true,windowsSessionId:7,isGameForeground:true,getPositionFromMap:()=>({x:-1640,y:2159}),getCameraOrientation:()=>0},
     file:{isExists:()=>false,readTextSync:p=>fs.readFileSync(path.join(packageDir,p),'utf8'),writeTextSync:()=>true,writeImageSync:()=>true},
     RecognitionObject:{Ocr:()=>({})},
     ImageRegion:class{constructor(mat){this.mat=mat;this.width=1920;this.height=1080;}findMulti(){const found=(this.mat&&this.mat.cropKey?cropRows[this.mat.cropKey]:fullRows).map(r=>({...r}));found.count=found.length;return found;}dispose(){}},
-    OpenCvSharp:{OpenCvSharp:{Size:class{constructor(w,h){this.width=w;this.height=h;}}}},
-    captureGameRegion:()=>({width:1920,height:1080,srcMat:{},findMulti:()=>{const found=fullRows.map(r=>({...r}));found.count=found.length;return found;},deriveCrop:(x,y,w)=>({srcMat:{resize:()=>({cropKey:x===900?'health':x===905?'narrowLeft':x===893?'left':'right'})},dispose(){}}),dispose(){}}),
+    OpenCvSharp:{OpenCvSharp:{Scalar:class{},Cv2:{countNonZero:mask=>mask.pixels},Size:class{constructor(w,h){this.width=w;this.height=h;}}}},
+    captureGameRegion:()=>({width:1920,height:1080,srcMat:{},findMulti:()=>{const found=fullRows.map(r=>({...r}));found.count=found.length;return found;},deriveCrop:(x,y,w,h)=>({srcMat:{
+      inRange:()=>{
+        if(fillEdge===undefined)throw new Error('No color available');
+        assert.deepEqual([y,h],[1009,3]);
+        return {pixels:h*Math.max(0,Math.min(x+w,fillEdge)-Math.max(x,807)),dispose(){}};
+      },
+      resize:()=>({cropKey:x===900?'health':x===905?'narrowLeft':x===893?'left':'right'})},dispose(){}}),dispose(){}}),
     sleep:async()=>{},click:()=>{},log:{info(){}}};
   vm.runInNewContext(fs.readFileSync(path.join(packageDir,'bgi.js'),'utf8'),context);
   const adapter=context.createActOneAdapter(7);adapter.beginMission({mission:'observe',session:'hp',createdAt:2000000});
   return adapter.observe('hp',1);
 }
+test('keep party portraits out of the interaction menu',async()=>{
+  const portrait=row('F',1754,415,68,80);
+  for(const [r,visible] of [[portrait,false],[row('F',1094,518),true],
+      [row('F',1214,650),true],[row('Teleport Waypoint',1453,510),true]]) {
+    assert.equal((await adapterHealth({prompt:r})).hud.interact,visible);
+  }
+});
+test('require the measured green fill if full-screen OCR drops a leading HP digit',async()=>{
+  const image={full:'959/4015',primary:'3959/4015',left:'3959',right:'4015',fillEdge:1109};
+  const {hud}=await adapterHealth(image);
+  assert.equal(hud.health?.current,3959);
+  assert.equal(hud.health?.max,4015);
+  assert.equal(hud.healthDiagnostic.decision,'scaled-and-fill-agree');
+  for(const change of [{fillEdge:880},{fillEdge:1080},{fillEdge:1200},{fillEdge:undefined},
+                        {primary:'3759/4015'},{right:'4016'},{full:'959/4016'},{full:'1959/4015'}]){
+    assert.equal((await adapterHealth({...image,...change})).hud.health,null);
+  }
+});
 test('numeric halves may rescue a low full-frame HP row only when both readings agree exactly',()=>{
  const full=[row('369/1055',906,1001)];
  assert.deepEqual(bgi.corroboratedFullHealth(full,[row('369',0,0)],[row('1055',0,0)]),full[0]);

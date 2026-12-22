@@ -339,6 +339,15 @@ var ActOnePilot = (function () {
                         // Retain a confirmed arrival through a change in the terminal scene.
                         if(req.mission==='navigation' && routeResult && routeResult.worldArrival && typeof api.parkArrival==='function'){
                             var navigation=missionFactory();
+                            while(typeof navigation.needsArrivalImage==='function'&&navigation.needsArrivalImage(
+                                req,routeResult,terminalObservation,api.now())&&api.now()+150<req.createdAt+req.deadlineMs) {
+                                var checks=routeResult.arrivalHealthRechecks||[];
+                                if(checks.length>=2)break;
+                                routeResult.arrivalHealthRechecks=checks.concat(terminalObservation.frameId);
+                                api.checkStop();
+                                await api.sleep(150);
+                                terminalObservation=await observe();
+                            }
                             if(typeof navigation.pauseAtArrival==='function' && navigation.pauseAtArrival(req,routeResult,terminalObservation,api.now()))
                                 routeResult=await api.parkArrival(terminalObservation,observe,routeResult);
                         }

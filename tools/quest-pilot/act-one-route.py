@@ -234,8 +234,10 @@ class GuardedPilot:
     over an unresolved request. A pending request leaves the exclusive lock held.
     """
 
-    def __init__(self, app, session, process_id, windows_session_id, stop_paths=()):
+    def __init__(self, app, session, process_id, windows_session_id, stop_paths=(), *, continuous=False):
         """Pin the already-running native lifetime before acquiring a local lease."""
+        self.continuous = continuous
+        self.inspector = None
         self.command = load_command(app)
         self.root = Path(app).resolve() / 'User/JsScript/ActOnePilot'
         self.session, self.pid, self.wts = session, process_id, windows_session_id
@@ -313,7 +315,7 @@ class GuardedPilot:
         if self.stopped() or not self.inventory_ready(image):
             return None
         heartbeat = self._admit(image, passive=True)
-        return self.command.maintain_receipts_for_controller(self.root, heartbeat)
+        return self.command.maintain_receipts_for_controller(self.root, heartbeat, short_pause=self.continuous)
 
     def supports_field_combat_world_entry(self, source):
         """Check the capability on the live, idle pilot that owns this exact frame."""
@@ -485,6 +487,38 @@ class GuardedPilot:
         """Keep the existing command's finite route admission before any pause or request."""
         self.command.validate_navigation_plan(route, min(45000, deadline_ms))
 
+    def _start_inspector(self):
+        """Load the same native inspector only after receiving this walk's witness on stdin."""
+        check = """
+            const [plan, world] = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            const guard = require(process.argv[1]);
+            const reason = guard.inspect(world, plan.route, plan.createdAt, plan.session);
+            if (reason) {
+                console.error(reason);
+                process.exitCode = 2;
+            } else {
+                process.stdout.write(plan.requestId);
+            }
+        """
+        proc = self.command.subprocess
+        return proc.Popen(['node', '-e', check, str(self.root/'navigation-safety.js')],
+            stdin=proc.PIPE, stdout=proc.PIPE, stderr=proc.PIPE, encoding='utf-8',
+            creationflags=getattr(proc, 'CREATE_NO_WINDOW', 0))
+
+    def _inspect_once(self, safety, witness):
+        """One child per preflight. An unused child exits on EOF if its launcher dies."""
+        child = self.inspector or self._start_inspector()
+        self.inspector = None
+        with child:
+            try:
+                acknowledgement, error = child.communicate(json.dumps([safety, witness]), timeout=5)
+                if child.returncode or acknowledgement != safety['requestId']:
+                    raise RouteError(error.strip() or 'Native exploration safety preflight refused.')
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.communicate()
+
     def _prepare_exploration(self, request):
         """Use the existing native safety inspector and exact request-bound sidecar."""
         witness = None
@@ -503,12 +537,7 @@ class GuardedPilot:
             frameId=request['expectedFrameId'], createdAt=request['createdAt'],
             witnessFrameId=witness['frameId'],
             route=dict(objective=request['objective'], waypoints=request['waypoints']))
-        check = self.command.subprocess.run(['node', '-e',
-            "const g=require(process.argv[1]),p=JSON.parse(process.argv[2]),w=JSON.parse(process.argv[3]);const reason=g.inspect(w,p.route,p.createdAt,p.session);if(reason){console.error(reason);process.exit(2);}",
-            str(self.root / 'navigation-safety.js'), json.dumps(safety), json.dumps(witness)],
-            capture_output=True, text=True, encoding='utf-8', timeout=5)
-        if check.returncode:
-            raise RouteError(check.stderr.strip() or 'Native exploration safety preflight refused.')
+        self._inspect_once(safety, witness)
         self.command.atomic(self.root / 'navigation-safety-request.json', safety)
 
     def deadline_resume(self, route, start, receipt, request):
@@ -629,7 +658,7 @@ class GuardedPilot:
             self.command.validate_navigation_plan(fields, fields['deadlineMs'])
         heartbeat = self._admit(source, passive=mission == 'observe')
         maintenance = self.command.maintain_receipts_for_controller(
-            self.root, heartbeat, defer_for_input=mission != 'observe')
+            self.root, heartbeat, defer_for_input=mission != 'observe', short_pause=self.continuous)
         if maintenance.get('status') == 'archived' and mission != 'observe':
             raise RouteError('Receipt maintenance requires a new passive observation.')
         # The request slot must already have a matching terminal receipt. Never
@@ -675,6 +704,15 @@ class GuardedPilot:
                 self.pending = None
                 save_pending(None)
             raise
+        # Overlap Node startup with this passive capture. If the speculative
+        # start fails, settle the capture normally. Walking still requires a
+        # successful preflight, including when Node starts synchronously.
+        if mission == 'observe' and self.continuous and self.inspector is None:
+            try:
+                self.inspector = self._start_inspector()
+            except OSError:
+                pass
+
         # A passive request already published can outlast the scan window. Share one
         # bounded interval between reading its terminal receipt and verifying the idle owner.
         receipt_deadline = deadline + (PASSIVE_TERMINAL_SETTLEMENT_SECONDS if mission == 'observe' else 0)
@@ -724,6 +762,11 @@ class GuardedPilot:
 
     def close(self):
         """Release only our known-retired lease; unresolved ownership stays visibly reserved."""
+        if self.inspector is not None:
+            with self.inspector as child:
+                self.inspector = None
+                child.kill()
+                child.communicate()
         if self.pending is None and self.lock.read_bytes() == self.lock_bytes:
             self.lock.unlink()
 
@@ -936,13 +979,35 @@ def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_lo
                 for c in items))
 
 
+def clear_fountain_departure(source, session, uid, target, now):
+    """Allow a camera look from clear ground while facing the path down from the city waypoint."""
+    if target.get('map') != 'Teyvat' or math.hypot(target['x']+882.15,target['y']-2262.4) >= 1:
+        return False
+    if not continuous_ground_ready(source, session, uid, now):
+        return False
+    h, p = source['hud'], source['map']
+    bearing = math.degrees(math.atan2(p['y']-target['y'],p['x']-target['x']))
+    yaw = p.get('cameraAngle')
+    return (math.hypot(p['x']+867.68,p['y']-2281.37) < 2 and type(yaw) in (int,float)
+            and abs((yaw-bearing+180)%360-180) <= 8 and isinstance(h.get('objectives'),list)
+            and not any(h['objectives'])
+            and not any(h.get(k) for k in ('interact','aerialBossVisible','hostileDirectionArrow')))
+
+
 def grid_relook_ready(source, session, expected_uid, target, now_ms):
     """An ordinary travel look needs the actual next bearing and no credible marker among the raw fragments."""
+    if clear_fountain_departure(source, session, expected_uid, target, now_ms):
+        return True
     if not named_relook_ready(source, session, expected_uid, target, now_ms, city_look=True):
         return False
     hud = source['hud']
     if hud['health']['current'] < .85 * hud['health']['max'] or any(hud['objectives']):
         return False
+    return travel_fragments(hud)
+
+
+def travel_fragments(hud):
+    """A second component can mask a warning. Check each raw fragment for a chevron or health bar."""
     items = (hud.get('enemyBarDiagnostic') or {}).get('fieldCandidates')
     if not isinstance(items, list) or len(items) != hud['enemyBarObservation']['candidateCount']:
         return False
@@ -1292,6 +1357,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
 
     inspect_after_encounter = False
     interrupted_navigation = None
+    unsent_walk = object()  # Distinguish an expired source from a native result.
     unresolved_field_threat = False
     if allow_field_combat:
         state['fieldRotations'] = 0
@@ -1341,7 +1407,20 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 and type(result.get('beforeFrameId')) is int and type(result.get('afterFrameId')) is int
                 and result['beforeFrameId'] < result['afterFrameId'])
 
-    def dispatch(mission, source, fields, *, allow_deadline_checkpoint=False, expected_previous=None,
+    def dispatch(mission, source, fields, **options):
+        """Return to observation when a direct walk expires before publication."""
+        settled_count = len(state['records'])
+        try:
+            return submit(mission, source, fields, **options)
+        except ExpiredInputSource:
+            if (mission == 'navigation' and fields.get('groundHandoff') in ('world','park')
+                    and state['pending'] is None and getattr(pilot,'pending',None) is None
+                    and len(state['records']) == settled_count and monotonic() < deadline
+                    and len(state.get('expiredWalkSources', [])) < 2):
+                return unsent_walk
+            raise
+
+    def submit(mission, source, fields, *, allow_deadline_checkpoint=False, expected_previous=None,
                  observation_deadline=None):
         """Keep the original request/receipt result, including a failed native handoff."""
         options = {} if expected_previous is None else dict(expected_previous=expected_previous)
@@ -1925,7 +2004,10 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 continue
             # The NPC interaction belongs to the final waypoint. On the way there,
             # each turn still looks toward the same committed intermediate point.
-            if (phase == 'wait' and objective == EXPLORATION_OBJECTIVE and not reward
+            before_descent = (phase == 'navigation' and destination == 'mondstadt-city' and cursor == 0
+                              and not grid_looks and clear_fountain_departure(
+                                  source, pilot.session, expected_uid, points[0], now_ms))
+            if ((phase == 'wait' or before_descent) and objective == EXPLORATION_OBJECTIVE and not reward
                     and (not talk_to or state['nextWaypointIndex'] < len(points)-1
                          or talk_to == 'Katheryne' and at_guild_counter(source, points[-1]))
                     and not unresolved_field_threat and not paused_navigation and state['nextWaypointIndex'] < len(points)
@@ -1944,8 +2026,11 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                                                              deadlineMs=min(5000,int((deadline-monotonic())*1000))))
                     post = pilot.current()
                     require_fresh_source(post, pilot.session, clock_ms())
+                    settled_pending = (isinstance(turn, dict) and turn.get('loweredCityView') is True
+                                       and turn.get('postScan') == 'ambiguous' and turn.get('viewChanged') is False
+                                       and turn.get('awaitSettledView') is True and turn.get('measuredClear') is False)
                     if (not isinstance(turn, dict) or turn.get('step') != 'explorationWaypointRelook' or turn.get('waypoint') != target
-                            or turn.get('turnSent') is not True or turn.get('viewChanged') is not True
+                            or turn.get('turnSent') is not True or not (settled_pending or turn.get('viewChanged') is True)
                             or turn.get('postScan') not in ('clear','ambiguous','threat') or type(turn.get('capturedAt')) is not int
                             or not source['timestamp'] < turn['capturedAt'] <= post['timestamp']
                             or type(turn.get('sourceFrameId')) is not int or type(turn.get('frameId')) is not int
@@ -2103,9 +2188,17 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 fields.update(talkTo=talk_to, expectedUid=expected_uid)
             if value == EXPLORATION_OBJECTIVE:
                 fields['requireMeasuredGround'] = True
-            interrupted_navigation = None
             state['navigationRequests'] += 1
             result = dispatch('navigation', source, fields, allow_deadline_checkpoint=True)
+            if result is unsent_walk:
+                retries = state.get('expiredWalkSources', [])
+                # Nothing was sent. Re-observe and decide again, including
+                # whether an enemy or a different screen has since appeared.
+                state['navigationRequests'] -= 1
+                state['expiredWalkSources'] = [*retries, source['frameId']]
+                save()
+                continue
+            interrupted_navigation = None
             terminal = state['records'][-1]
             if direct_ground and terminal['receipt']['status']=='completed':
                 proof = result.get('worldArrival') if isinstance(result,dict) else None
@@ -2224,7 +2317,8 @@ def main():
                 raise RouteError('Progress must be outside the native pilot protocol directory.')
             stops = [args.progress.parent / 'STOP', args.progress.with_suffix('.STOP'),
                      args.app_dir / 'User/JsScript/ActOnePilot/STOP', *args.stop_file]
-            pilot = GuardedPilot(args.app_dir, args.session, args.process_id, args.expected_windows_session_id, stops)
+            pilot = GuardedPilot(args.app_dir, args.session, args.process_id, args.expected_windows_session_id, stops,
+                                 continuous=args.continuous_ground is not None)
             try:
                 report = run_controller(pilot, read(args.route), args.progress, args.expected_uid,
                     allow_dialogue=args.allow_dialogue, allow_field_combat=args.allow_field_combat,

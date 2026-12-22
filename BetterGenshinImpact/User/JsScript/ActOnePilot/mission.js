@@ -82,7 +82,15 @@ var ActOneMission = (function () {
     var fountainDescent=[[-867.68,2281.37],[-882.15,2262.4]];
     // At the city teleport the player already faces the fountain. Roof tiles can
     // obscure that view at sunset, so check a lower view of the same street.
+    // Pitch toward the fountain before the descent puts red awnings behind the warning ring.
+    function atFountainDeparture(o,target) {
+        var p=o.map;
+        return p&&p.map==='Teyvat'&&target.map==='Teyvat'&&
+            Math.hypot(p.x+867.68,p.y-2281.37)<2&&
+            Math.hypot(target.x+882.15,target.y-2262.4)<1&&Math.abs(waypointHeadingError(p,target))<=8;
+    }
     function cityRoofLook(o,target){
+        if(o.hud.enemyBarObservation.state==='clear'&&atFountainDeparture(o,target))return true;
         var p=o.map,items=o.hud.enemyBarDiagnostic&&o.hud.enemyBarDiagnostic.fieldCandidates;
         // A low sun can tint the distant skyline red along the entire bridge approach.
         // When already at a waypoint, yaw toward that point is undefined.
@@ -110,9 +118,7 @@ var ActOneMission = (function () {
             Number.isInteger(scan.candidateCount)&&scan.candidateCount>=1&&scan.candidateCount<=64&&gridRelookFragments(h)&&
             h.health.current>=h.health.max*.85;
     }
-    // A flame can enter the last image after both native arrivals. Keep the waypoint,
-    // release all controls and hand off through inventory as for a failed second scan.
-    function pauseAtArrival(request, result, image, now) {
+    function atProvenWaypoint(request, result, image) {
         var target=request.waypoints[request.waypoints.length-1], proof=result.worldArrival;
         if(request.objective!=='Explore for Adventure Rank'||request.talkTo||request.groundHandoff!=='world'||
             !request.requireMeasuredGround||result.status!=='arrived'||result.nextWaypointIndex!==request.waypoints.length||
@@ -120,8 +126,27 @@ var ActOneMission = (function () {
             proof.session!==request.session||proof.waypoint.map!==target.map||proof.waypoint.x!==target.x||
             proof.waypoint.y!==target.y||!Number.isInteger(proof.arrivalFrameId)||!Number.isInteger(proof.confirmedFrameId)||
             proof.arrivalFrameId<=request.expectedFrameId||proof.confirmedFrameId<=proof.arrivalFrameId||
-            !fieldNeedsRelook(request,image,now)||image.frameId<=proof.confirmedFrameId) return false;
+            !image||image.session!==request.session||!image.map||image.map.map!==target.map||
+            !Number.isFinite(image.map.x)||!Number.isFinite(image.map.y)||image.frameId<=proof.confirmedFrameId) return false;
         return Math.hypot(image.map.x-target.x,image.map.y-target.y)<=2;
+    }
+    // A text conflict on the pale bridge can obscure HP for one terminal image.
+    // It permits another observation only, never movement or an arrival claim.
+    function needsArrivalImage(request,result,image,now) {
+        if(!atProvenWaypoint(request,result,image)||!freshGroundScanIdentity(image,now)||
+            !namedDialogueAccount(image,request.expectedUid))return false;
+        var h=image.hud;
+        return image.fastSample!==true&&!image.mapPositionInherited&&h.world===false&&h.groundControls===true&&
+            !h.auto&&!h.climbing&&!h.swimming&&!h.bigMap&&!h.journal&&!h.choice&&!h.dialogueReady&&
+            !h.loading&&!h.unknownHud&&!h.tutorialStep&&!h.aerialBossVisible&&!h.hostileDirectionArrow&&
+            h.health===null&&!!h.healthDiagnostic&&h.healthDiagnostic.decision==='conflict-halves-disagree-or-missing'&&
+            Array.isArray(h.enemyBars)&&!h.enemyBars.length&&h.enemyBarObservation.state==='unavailable'&&
+            h.enemyBarObservation.reason==='not_recognized_overworld_ground';
+    }
+    // A flame can enter the last image after both native arrivals. Keep the waypoint,
+    // release all controls and hand off through inventory as for a failed second scan.
+    function pauseAtArrival(request,result,image,now) {
+        return atProvenWaypoint(request,result,image)&&fieldNeedsRelook(request,image,now);
     }
     async function waypointRelook(r,o,api,observe){
         var grid=r.step==='explorationWaypointRelook',target=r.waypoints[0],lastError,dx;
@@ -138,11 +163,13 @@ var ActOneMission = (function () {
             if(!relookField(o,r,api.now(),false)||(o.hud.interact&&!canLookWithPrompt())||(Math.hypot(o.map.x-target.x,o.map.y-target.y)<.75&&!(grid&&cityRoofLook(o,target))))
                 throw new Error('Waypoint relook requires the current healthy field and no selected interaction');
             var scan=o.hud.enemyBarObservation;
-            if(scan.state!=='ambiguous'||scan.reason!=='unanchored_bar_shaped_components'||scan.acceptedCount!==0||
-                !Number.isInteger(scan.candidateCount)||scan.candidateCount<1||scan.candidateCount>64||
-                grid&&(!gridRelookFragments(o.hud)||o.hud.health.current<o.hud.health.max*.85||
-                    !Array.isArray(o.hud.objectives)||o.hud.objectives.some(v=>typeof v!=='string'||v.trim())))
-                throw new Error('Waypoint relook requires an unanchored zero-accepted scan');
+            var fragments=scan.state==='ambiguous'&&scan.reason==='unanchored_bar_shaped_components'&&
+                scan.acceptedCount===0&&Number.isInteger(scan.candidateCount)&&scan.candidateCount>=1&&
+                scan.candidateCount<=64&&(!grid||gridRelookFragments(o.hud));
+            var descending=grid&&atFountainDeparture(o,target)&&!groundScanStopReason(o,api.now());
+            if(!(fragments||descending) || grid&&(o.hud.health.current<o.hud.health.max*.85||
+                !Array.isArray(o.hud.objectives)||o.hud.objectives.some(v=>typeof v!=='string'||v.trim())))
+                throw new Error('Waypoint relook requires an unanchored zero-accepted scan or a clear fountain departure');
         }
         if(o.frameId!==r.expectedFrameId+1)throw new Error('Waypoint relook frame changed');
         checkSource();
@@ -170,16 +197,20 @@ var ActOneMission = (function () {
             Math.hypot(after.map.x-o.map.x,after.map.y-o.map.y)<=1.5;
         // There is no pitch sensor. Only an unambiguous fresh scan while the
         // original heading and HP hold establishes that the look helped.
-        var improved=fresh&&(lowerView?
-            Math.abs((after.map.cameraAngle-o.map.cameraAngle+540)%360-180)<=4&&
+        var stationary=lowerView&&fresh&&Math.abs((after.map.cameraAngle-o.map.cameraAngle+540)%360-180)<=4&&
             (Math.hypot(o.map.x-target.x,o.map.y-target.y)<=2||
-                Math.abs(waypointHeadingError(after.map,target))<=Math.max(8,Math.abs(lastError)))&&after.hud.health.current===o.hud.health.current&&
-            after.hud.health.max===o.hud.health.max&&['clear','threat'].includes(after.hud.enemyBarObservation.state):
-            Math.abs(waypointHeadingError(after.map,target))<=Math.abs(lastError)-3);
+                Math.abs(waypointHeadingError(after.map,target))<=Math.max(8,Math.abs(lastError)))&&
+            after.hud.health.current===o.hud.health.current&&after.hud.health.max===o.hud.health.max;
+        var improved=lowerView?stationary&&['clear','threat'].includes(after.hud.enemyBarObservation.state):
+            fresh&&Math.abs(waypointHeadingError(after.map,target))<=Math.abs(lastError)-3;
         var result={status:'completed',step:r.step,talkTo:r.talkTo,waypoint:target,turnSent:true,dx:dx,
             sourceFrameId:o.frameId,frameId:after.frameId,measuredClear:!!(improved&&!groundScanStopReason(after,api.now()))};
         if(grid){
             if(lowerView)result.loweredCityView=true;
+            // A stationary player with only unanchored fragments can wait for
+            // the controller's independent observation of the settled view.
+            if(stationary&&fieldNeedsRelook(r,after,api.now())&&api.now()<=r.createdAt+r.deadlineMs)
+                result.awaitSettledView=true;
             result.viewChanged=!!improved&&api.now()<=r.createdAt+r.deadlineMs;
             result.capturedAt=fresh?after.hud.captureStamp.capturedAt:null;
             result.postScan=fresh?after.hud.enemyBarObservation.state:null;
@@ -756,7 +787,12 @@ var ActOneMission = (function () {
                 if (namedFinal && namedDistance <= 5)
                     held = Math.min(held, Math.max(60, Math.floor((distance-arrivalRadius)/6*1000)));
                 measuring=probe || walkedHeading!==null;
-                if(measuring)held=Math.min(held,400);
+                if(measuring){
+                    // A 100 ms probe on this street advanced 0.36 units, too
+                    // little to distinguish the heading from minimap noise.
+                    // Allow the same 250 ms step used for a short stalled tap.
+                    held=Math.min(400,Math.max(250,held),Math.floor(request.deadlineMs-(api.now()-began)));
+                }
                 if (held <= 0) return stop('Navigation deadline reached');
                 if(exploring&&typeof api.releaseClimb==='function'&&current.hud.groundControls&&!current.hud.climbing&&request.deadlineMs-(api.now()-began)<held+6500) return stop('Navigation stopped before movement to reserve incidental-climb recovery time');
                 if(lisaUnsafe(current)) return stop(lisaUnsafeReason(current));
@@ -2543,6 +2579,6 @@ var ActOneMission = (function () {
             if(current&&current.hud&&current.hud.climbing) grounded=0;
         }
     }
-    return { pauseAtArrival:pauseAtArrival, keyboardFarewell:keyboardFarewell, guildNavigationFromInventory:guildNavigationFromInventory, travelHoldMs:travelHoldMs, reviewedClimbRelease:reviewedClimbRelease, settledClimbLanding:settledClimbLanding, statueHealingApproach:statueHealingApproach, navigationTurnPixels: navigationTurnPixels, runNavigation: runNavigation, runDialogue: runDialogue, runQuestStep:runQuestStep, bearing: bearing, objectiveMatches: objectiveMatches, selectDialogueChoice: selectDialogueChoice };
+    return { needsArrivalImage:needsArrivalImage, pauseAtArrival:pauseAtArrival, keyboardFarewell:keyboardFarewell, guildNavigationFromInventory:guildNavigationFromInventory, travelHoldMs:travelHoldMs, reviewedClimbRelease:reviewedClimbRelease, settledClimbLanding:settledClimbLanding, statueHealingApproach:statueHealingApproach, navigationTurnPixels: navigationTurnPixels, runNavigation: runNavigation, runDialogue: runDialogue, runQuestStep:runQuestStep, bearing: bearing, objectiveMatches: objectiveMatches, selectDialogueChoice: selectDialogueChoice };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = ActOneMission;

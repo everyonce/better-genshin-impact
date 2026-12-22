@@ -233,14 +233,14 @@ class PatrolTests(unittest.TestCase):
 
     def test_restart_pins_the_game_and_only_credits_new_complete_laps(self):
         """After a stop on lap two, earn lap two again without losing credit for lap one."""
-        with patch.object(patrol, 'can_restart', return_value=True):
+        with patch.object(patrol, 'restart_path', return_value='repeat'):
             count, code, result = self.play('--laps', '2', '--walk-from-gate', interrupt_pairs=[1])
         self.assertEqual((count, code, result['verifiedLaps'], result['currentStreak']), (2, 0, 2, 1))
         self.assertEqual(result['recoveries'], 1)
 
     def test_repeat_failure_requires_inspection(self):
         """At most one fresh attempt is authorized per failure."""
-        with patch.object(patrol, 'can_restart', return_value=True):
+        with patch.object(patrol, 'restart_path', return_value='repeat'):
             count, code, result = self.play('--laps', '2', interrupt_pairs=[1,2])
         self.assertEqual((count, code, result['verifiedLaps'], result['recoveries']), (2, 2, 1, 1))
 
@@ -276,7 +276,7 @@ class PatrolTests(unittest.TestCase):
             launcher.save(progress, leg)
             for name, row in record.items():
                 launcher.save(pilot/(name+'.json'), row)
-            return patrol.can_restart(cli, self.output, pilot, uid, worker)
+            return patrol.restart_path(cli, self.output, pilot, uid, worker)
 
         self.assertTrue(fixture())
         ack = dict(owner,serviceOwnsPilot=True,taskRunning=True)
@@ -297,7 +297,76 @@ class PatrolTests(unittest.TestCase):
                 self.assertFalse(fixture())
         self.assertTrue(fixture())
         launcher.save(pilot/'receipt.json', dict(receipt, id='later'))
-        self.assertFalse(patrol.can_restart(cli, self.output, pilot, uid, worker))
+        self.assertFalse(patrol.restart_path(cli, self.output, pilot, uid, worker))
+
+    def test_obstructed_city_leg_can_start_a_new_bridge_lap_from_inventory(self):
+        """After the route stops, the last native command must also confirm the inventory pause."""
+        pilot = self.root/'app/User/JsScript/ActOnePilot'
+        self.output.mkdir()
+        progress = self.output/'leg.json'
+        session, cli = 'city', launcher.helpers()[2]
+        owner = dict(scriptState='idle', pilotState='idle', scriptSession=session,
+                     serviceOwnsPilot=False, taskRunning=False)
+        worker = dict(session=session, ownerAfter=owner, legs=[dict(progress=str(progress))],
+                      status='failed', gpuAdviser=dict(status='verified'), pilotRetired=True,
+                      leaseRemoved=True, cleanupErrors=[], groupRemoved=True)
+        target = dict(map='Teyvat', x=-882.15, y=2262.4)
+
+        def row(mission, start, end, status, result=None, **kwargs):
+            join = dict(mission=mission, session=session, id=f'r-{start}')
+            return dict(request=dict(join, expectedFrameId=start, **kwargs),
+                        receipt=dict(join, status=status, frameId=end, details=dict(result=result)),
+                        observation=dict(session=session, frameId=end, map=None, hud=dict(world=False),
+                                         ocr=[dict(text=self.uid, x=1730, y=1050)]))
+
+        paused = dict(status='stopped', pauseVerified=True, reason='Travel view obscured before first step',
+                      pauseProof=dict(session=session, verified=True, kind='inventory', sourceFrameId=99, pauseFrameId=105))
+        nav = row('navigation', 98, 105, 'failed', paused, requireMeasuredGround=True,
+                  expectedUid=self.uid, objective='Explore for Adventure Rank', waypoints=[target])
+        close = row('questStep', 105, 109, 'completed', step='worldInventoryClose')
+        observed = row('observe', 109, 111, 'completed')
+        stamp = dict(session=session, frameId=111, capturedAt=300)
+        scan = dict(stamp, kind='normal-ground-enemy-observation-v1', version=1, state='ambiguous',
+                    reason='unanchored_bar_shaped_components', candidateCount=1, acceptedCount=0)
+        field = observed['observation']
+        field.update(timestamp=620, map=dict(map='Teyvat', x=-872.7, y=2275.2, cameraAngle=54))
+        flicker = dict(x=1382, y=99, width=3, height=4, rectangularity=.08)
+        field['hud'] = dict(world=True, groundControls=True, health=dict(current=3959,max=4015),
+                            captureStamp=dict(stamp, source='game-capture-start'), enemyBarObservation=scan,
+                            objectives=[], enemyBars=[], enemyBarDiagnostic=dict(fieldCandidates=[flicker]))
+        result = dict(step='worldInventory', pausedInventory=True, frameId=114)
+        parked = row('questStep', 111, 115, 'completed', result, step='worldInventory')
+        reason = 'Maximum route segments reached; retained progress requires inspection.'
+        proof = dict(kind='route-failure-inventory-protection-v1', originalRecordCount=2,
+                     status='protected', protectionVerified=True, originalStatus='stopped',
+                     originalReason=reason, sourceFrameId=111, terminalFrameId=115, requestIds=['r-109','r-111'])
+        leg = dict(session=session, expectedUid=self.uid, pending=None, status='stopped', reason=reason,
+                   exitProtection=proof, route=dict(teleportTo='mondstadt-city', waypoints=[target]),
+                   records=[nav, close, observed, parked], navigationRequests=1)
+
+        def reload():
+            launcher.save(progress, leg)
+            for name, document in parked.items():
+                launcher.save(pilot/(name+'.json'), document)
+            return patrol.restart_path(cli, self.output, pilot, self.uid, worker)
+
+        self.assertEqual(reload(), 'bridge')
+        for obj, change in [
+                (flicker, dict(width=54,rectangularity=.91)), (field['map'], dict(y=2293)),
+                (scan, dict(capturedAt=200)), (field['hud'], dict(hostileDirectionArrow=dict(side='left'))),
+                (proof, dict(requestIds=['old'])), (field['hud']['health'], dict(current=129)),
+                (leg, dict(pending=nav['request'])), (owner, dict(serviceOwnsPilot=True)),
+                (paused, dict(reason='Enemy observed during exploration')),
+                (result, dict(pausedInventory=False)), (close['request'], dict(step='talk'))]:
+            with self.subTest(change=change), patch.dict(obj,change):
+                self.assertIsNone(reload())
+
+    def test_after_a_closed_street_the_next_batch_walks_both_ways(self):
+        with patch.object(patrol, 'restart_path', return_value='bridge'):
+            count, code, status = self.play('--travel', 'alternate', '--laps', '2',
+                                            '--laps-per-load', '3', interrupt_pairs=[1])
+        self.assertEqual((count, code, status['travel'], status['currentStreak']), (2,0,'bridge',1))
+        self.assertEqual(status['lastInterruptedLap']['recoveryPath'], 'bridge')
 
     def test_image_age_is_independent_of_the_supervisor_heartbeat(self):
         """Exclude an observation if either it or its capture stamp names a different session."""

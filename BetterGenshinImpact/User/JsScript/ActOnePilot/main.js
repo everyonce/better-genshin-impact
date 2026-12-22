@@ -654,6 +654,7 @@ eval(file.readTextSync('bgi.js'));
                             return {
                                 runNavigation: ActOneMission.runNavigation,
                                 pauseAtArrival: ActOneMission.pauseAtArrival,
+                                needsArrivalImage: ActOneMission.needsArrivalImage,
                                 runDialogue: ActOneMission.runDialogue,
                                 runQuestStep: ActOneMission.runQuestStep,
                                 run: ActOneCombat.run,

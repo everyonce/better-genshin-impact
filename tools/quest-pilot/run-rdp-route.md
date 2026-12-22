@@ -103,13 +103,18 @@ Open `status.json` in the output directory. To verify movement, check that `live
 
 - Create a file named `PARK` in the output directory to finish the batch and stay at the gate in inventory.
 - Create `STOP` there to withhold further commands. An input already in flight may finish. Check the final receipt.
+- On waypoint laps, Kaeya looks down the path before leaving the city teleport. Red awnings can resemble enemy indicators on the descent. A second scan must resolve the view before he walks.
 - Both patrols take the dirt track between the tower rocks. At the known rock face, BetterGI can open the map and teleport to the gate even if it cannot establish a safe drop.
 - If a movement image expires before the key goes down, BetterGI looks again and decides whether to walk from the new image. A persistent minimap loss allows one fresh inspection from verified inventory. These rechecks resume at the first uncompleted waypoint.
 - A late, ambiguous light at a confirmed waypoint can trigger a pause in inventory. The next leg needs a fresh view before it can move.
-- If camera steering fails to converge, the supervisor may start a fresh lap once after verifying that the native pilot is idle and the same account is paused in inventory. That resets `currentStreak` and increments `recoveries`.
+- If the camera cannot turn toward the path, BetterGI can start a fresh lap once.
+- If the fountain approach stays obstructed through every walking attempt, BetterGI can return to the gate and take the bridge for the rest of that run. It needs a fresh capture from the city railing with healthy HP and no enemy warning.
+- Both recoveries require the same account paused in inventory, no pending command, and a stopped native controller. The interrupted lap does not count. In `status.json`, look at `recoveries` and `lastInterruptedLap` to see why the streak reset. A failure during the recovery stops the run.
 - On an unknown screen, ownership change, low disk space, or unresolved command, inspect the recorded leg and reason before restarting. Each run uses its own output directory.
 
 Local screenshots include the game UID. Keep them out of Git. The supervisor preserves combat and failed batches, the first batch and the two latest batches. Older routine PNGs expire after verification. Their positions, inputs, OCR, and image hashes remain available.
+
+A longer pause can occur if the command store reaches 3,000 files. Continuous patrols now aim to make room for 50 more commands per visit to inventory, rounding up to whole retired sessions. BetterGI verifies independent copies before moving the original records. The byte limit can require a larger archive. The route’s `receiptMaintenance` entry gives the actual number archived.
 
 ### Replay recognition on local images
 

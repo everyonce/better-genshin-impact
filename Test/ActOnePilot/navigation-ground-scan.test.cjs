@@ -33,7 +33,7 @@ async function run(first, next, extensions = {}, plan = request) {
 
 // Run through the real listener and its handler table. Only game images and the
 // native inventory pause are simulated. Never substitute a test mission factory.
-async function lanternAtHandoff() {
+async function lanternAtHandoff(scene='flame') {
     const fs=require('node:fs'),vm=require('node:vm'),sources=new Map(),files=new Map();
     for (const name of ['main.js','engine.js','bgi.js','mission.js','combat.js','recovery.js'])
         sources.set(name,fs.readFileSync('BetterGenshinImpact/User/JsScript/ActOnePilot/'+name,'utf8'));
@@ -48,7 +48,13 @@ async function lanternAtHandoff() {
             const image=frame(id,++now,target.y,id===flame?'ambiguous':'clear');
             image.ocr=[{text:uid,x:1690,y:1049}];
             image.session=image.hud.captureStamp.session=image.hud.enemyBarObservation.session=session;
-            if(id===flame){
+            const missing=scene!=='flame'&&flame&&(id===flame||scene==='persistent'&&id>flame);
+            if(missing){
+                Object.assign(image.hud,{health:null,world:false,groundControls:true,
+                    healthDiagnostic:{decision:'conflict-halves-disagree-or-missing'}});
+                Object.assign(image.hud.enemyBarObservation,{state:'unavailable',reason:'not_recognized_overworld_ground'});
+                if(scene==='warning')image.hud.hostileDirectionArrow={};
+            } else if(id===flame){
                 image.hud.enemyBarDiagnostic={fieldCandidates:[{x:662,y:306.5,width:2,height:3,rectangularity:0}]};
                 image.hud.enemyBarObservation.reason='unanchored_bar_shaped_components';
             }
@@ -85,11 +91,21 @@ async function lanternAtHandoff() {
     });
     const receipt=read('receipts/'+read('observation.json').session+'/'+request.id+'.json');
     assert.equal(receipt?.status,'completed',receipt?.details?.reason);
-    assert.equal(receipt.details.result.worldArrival,undefined);
-    assert.equal(receipt.details.result.pauseVerified,true);
-    assert(parked);
+    return {...receipt.details.result, parked, flame, lastFrameId:receipt.frameId};
 }
-test('real listener parks on a flame in the last image at the fountain',lanternAtHandoff);
+test('real listener parks on a flame in the last image at the fountain',async()=>{
+    const r=await lanternAtHandoff();
+    assert(r.parked&&r.pauseVerified&&!r.worldArrival);
+});
+test('re-read terminal health without moving or repeating the arrival',async()=>{
+    for(const [scene,count] of [['missing',1],['persistent',2],['warning',0]]) {
+        const r=await lanternAtHandoff(scene);
+        assert(!r.parked);
+        assert.equal(r.worldArrival.confirmedFrameId,r.flame-1);
+        assert.deepEqual(r.arrivalHealthRechecks||[],[r.flame,r.flame+1].slice(0,count));
+        assert.equal(r.lastFrameId,r.flame+count);
+    }
+});
 
 test('the controller keeps arrival through inventory when a flame appears in the terminal image', async () => {
     for (const scene of ['flame','bar','warning','stale','moved','foreign','clear','bad proof']) {
@@ -207,6 +223,7 @@ test('street steering measures its walk when the minimap cone jumps between shop
     const streets = [
         [-895.8,2249.4,-911.3,2240.56,[43.5,4.5]],
         [-881.6,2264.2,-893,2257.1,[49,4,47.5,47.5,1.5,46.5]],
+        [-935.59,2229.61,-937.3,2227.9,[23.5,57.5,34.5,56.5,35.5,57]],
         [-924.55,2234.40,-937.3,2227.9,[40,10,40,40,2,39]],
         [-923.63,2234.28,-925.9,2233.1,[38.5,12,38,36.5,38.5,358.5,39,36.5,3.5]]
     ];
@@ -229,7 +246,7 @@ test('street steering measures its walk when the minimap cone jumps between shop
                 moves++;
                 now+=ms;
                 if(scene==='street'){
-                    const fraction=Math.min(1,(finalStep ? .65 : 2)/Math.hypot(endX-x,endY-y));
+                    const fraction=Math.min(1,(finalStep ? ms*.00356 : 2)/Math.hypot(endX-x,endY-y));
                     x+=(endX-x)*fraction;
                     y+=(endY-y)*fraction;
                 }

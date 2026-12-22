@@ -1,6 +1,7 @@
 """Repeat the surveyed gate patrol until asked to park or an unhandled scene is encountered."""
 import argparse
 import contextlib
+from copy import copy
 import datetime
 import json
 import os
@@ -11,6 +12,7 @@ import time
 
 import patrol_paths
 import patrol_console
+import patrol_recovery
 from patrol_retention import trim_empty_batch
 
 launcher = __import__('run-rdp-route')
@@ -246,8 +248,8 @@ def stopped_cleanly(worker):
                     for k in ('processId','windowsSessionId')))
 
 
-def can_restart(route_cli, output, pilot, uid, worker):
-    """Restart a whole lap after a known navigation stop, only after native keys are released and inventory verified.
+def restart_path(route_cli, output, pilot, uid, worker):
+    """Choose a new lap only after a known navigation stop with native keys released and inventory verified.
 
     A late acknowledgement, uncertain input, or half-finished fight or conversation cannot
     qualify. This check never authorizes an input. The next worker must independently observe
@@ -257,37 +259,32 @@ def can_restart(route_cli, output, pilot, uid, worker):
         retired(worker)
         if (worker['status'] != 'failed' or not stopped_cleanly(worker)
                 or worker['gpuAdviser']['status'] != 'verified'):
-            return False
+            return None
         session = worker['session']
         path = Path(worker['legs'][-1]['progress']).resolve(strict=True)
         if not path.is_relative_to(output):
-            return False
+            return None
         leg = launcher.read(path)
         last = leg['records'][-1]
-        req, receipt, image = last['request'], last['receipt'], last['observation']
-        result = receipt['details']['result']
-        pause = result['pauseProof']
-        return (leg['status'] == 'stopped' and leg['pending'] is None
-                and all(row['session'] == session for row in (leg, req, receipt, image, pause))
-                and req['id'] == receipt['id'] and req['mission'] == receipt['mission'] == 'navigation'
-                and req['objective'] == 'Explore for Adventure Rank' and not req.get('talkTo')
-                and leg['expectedUid'] == req['expectedUid'] == uid
-                and receipt['status'] == 'failed' and result['status'] == 'stopped'
-                and result['reason'] == 'Camera did not converge'
-                and result['pauseVerified'] is True and pause['verified'] is True and pause['kind'] == 'inventory'
-                and req['expectedFrameId'] <= pause['sourceFrameId'] < pause['pauseFrameId']
-                == image['frameId'] == receipt['frameId']
-                and image['hud']['world'] is False and image['map'] is None
-                and route_cli.source_account_matches(image, uid)
-                and launcher.read(pilot/'request.json') == req and launcher.read(pilot/'receipt.json') == receipt
-                and launcher.read(pilot/'observation.json') == image)
+        image = last['observation']
+        if (leg['session'] != session or leg['status'] != 'stopped' or leg['pending'] is not None
+                or leg['expectedUid'] != uid or image['hud']['world'] is not False or image['map'] is not None
+                or not route_cli.source_account_matches(image, uid)
+                or any(launcher.read(pilot/(k+'.json')) != last[k] for k in ('request','receipt','observation'))):
+            return None
+        if patrol_recovery.navigation_pause(last, session, uid, 'Camera did not converge'):
+            return 'repeat'
+        if patrol_recovery.obstructed_city_leg(route_cli, leg, session, uid):
+            return 'bridge'
+        return None
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError, LookupError):
-        return False
+        return None
 
 
 def play(args):
     """Hand off serial batches in the same game, leaving diagnostic evidence on any failure."""
     require(args.allow_dialogue and args.allow_field_combat, 'Both gameplay permissions are required.')
+    args = copy(args)  # Keep a route change local to this patrol.
     deps = launcher.helpers()
     rdp = deps[0]
     owner = launcher.select_owner(rdp.discover(), args.process_id)
@@ -333,13 +330,17 @@ def play(args):
                     currentStreak=status['currentStreak'] + len(laps), live=leg_progress(directory, pilot))
             if result['exitCode'] != 0 or worker.get('status') != 'arrived' or len(laps) != count:
                 reason = stop_reason(status['live'], result.get('error') or 'No verified batch arrival.')
-                require(not recovering and result['exitCode'] == 2 and len(laps) < count
-                        and can_restart(deps[2], directory, pilot, args.expected_uid, worker), reason)
+                require(not recovering and result['exitCode'] == 2 and len(laps) < count, reason)
+                path = restart_path(deps[2], directory, pilot, args.expected_uid, worker)
+                require(path in ('repeat','bridge'), reason)
+                if path == 'bridge':
+                    # Avoid putting later batches back on the obstructed street.
+                    args.travel = travel = 'bridge'
                 # Keep the failed attempt in full. Restart at the gate once. A second failure
                 # stops the patrol, even if it happens after a complete lap in the retry.
                 game, recovering = worker['game'], True
                 publish('recovering', currentStreak=0, recoveries=status['recoveries']+1,
-                        lastInterruptedLap=dict(batch=number, utc=utc(), reason=reason))
+                        lastInterruptedLap=dict(batch=number, utc=utc(), reason=reason, recoveryPath=path))
                 continue
             recovering = False
             retired(worker)

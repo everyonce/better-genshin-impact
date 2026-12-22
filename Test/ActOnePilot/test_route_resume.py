@@ -699,7 +699,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         target = dict(map='Teyvat', x=-1390.082, y=1647.763)
         self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE, waypoints=[target, self.points[-1]])
         from itertools import product
-        cases = ('clear','ambiguous','threat','stale','unchanged','arrow')
+        cases = ('clear','ambiguous','threat','stale','settled','unchanged','arrow')
         for mode, named in product(cases, (False, True)):
             if named:
                 self.route['talkTo'] = 'Katheryne'
@@ -714,13 +714,16 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             field['hud']['enemyBarDiagnostic'] = dict(fieldCandidates=[fragment])
             turn = dict(mission='questStep',source=field,frames=3,result=dict(step='explorationWaypointRelook',
                         waypoint=target,turnSent=True,viewChanged=mode!='unchanged',postScan='ambiguous'))
+            if mode=='settled':
+                turn['result'].update(loweredCityView=True,viewChanged=False,awaitSettledView=True,measuredClear=False)
+            can_walk = mode in ('clear','settled')
             script = [turn, turn] if mode=='ambiguous' else [turn]
-            if mode=='clear':
+            if can_walk:
                 script.extend([dict(mission='questStep',source=controller_scene('inventory'),result=dict(pausedInventory=True)),
                                dict(mission='navigation',pending=True)])
             if mode=='threat':
                 script.append(dict(mission='questStep',pending=True))
-            pilot = self.reacquisition_pilot(['ambiguous']*4+[mode if mode in ('clear','threat') else 'ambiguous']*4, script)
+            pilot = self.reacquisition_pilot(['ambiguous']*4+['clear' if can_walk else 'threat' if mode=='threat' else 'ambiguous']*4, script)
             pilot.source.update(map=copy.deepcopy(field['map']))
             pilot.source['hud']['enemyBarDiagnostic'] = copy.deepcopy(field['hud']['enemyBarDiagnostic'])
             replay = pilot.execute
@@ -738,7 +741,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             turns=[q for q in pilot.calls if q.get('step')=='explorationWaypointRelook']
             self.assertEqual(len(turns),{'arrow':0,'ambiguous':2}.get(mode,1), (mode,report.get('reason')))
             self.assertTrue(all(q['waypoints']==[target] and q['objective']==self.route['objective'] for q in turns))
-            self.assertEqual(any(q['mission']=='navigation' for q in pilot.calls),mode=='clear')
+            self.assertEqual(any(q['mission']=='navigation' for q in pilot.calls),can_walk)
             actions=[q.get('step',q['mission']) for q in pilot.calls]
             if mode=='threat':
                 self.assertEqual(actions[-3:],['explorationWaypointRelook','observe','worldInventory'])
@@ -1422,6 +1425,41 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 self.assertEqual(inputs[0]['waypoints'],self.points)
             self.assertEqual(result['status'],'stopped' if case=='foreign' else 'arrived',result.get('reason'))
             self.assertEqual('worldArrival' in result,case=='world')
+
+    def test_walk_expired_before_submission_requires_another_decision(self):
+        self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
+        for case, attempts in [('settled',2), ('new_menu',1), ('in_flight',1), ('overload',3)]:
+            self.progress = Path(self.temp.name) / (case + '.json')
+            pause = controller_scene('inventory')
+            arrival = self.arrival(3,pause)
+            arrival['result'].update(pauseVerified=True,
+                pauseProof=dict(kind='inventory',session='route-session',verified=True))
+            pilot = ReplayPilot(self.clock,[arrival],source=controller_scene(objective=''))
+            pilot.supports_continuous_navigation = lambda _: True
+            execute = pilot.execute
+            images = []
+
+            def delayed(mission, source, fields, deadline, pending):
+                if mission == 'navigation':
+                    images.append(source['frameId'])
+                    if len(images) == 1 or case == 'overload':
+                        self.clock.advance(1.285)
+                        if case == 'new_menu':
+                            pilot.source['hud'].update(world=False,bigMap=True)
+                        if case == 'in_flight':
+                            pilot.pending = {'id':'uncertain'}
+                            pending(pilot.pending)
+                        raise route_tool.ExpiredInputSource('Walk expired')
+                return execute(mission,source,fields,deadline,pending)
+
+            pilot.execute = delayed
+            report = self.run_controller(pilot, continuous_ground='park')
+            self.assertEqual(len(set(images)), attempts, report.get('reason'))
+            self.assertEqual(report['status']=='arrived', case=='settled', report.get('reason'))
+            submitted = sum(r['mission']=='navigation' for r in pilot.calls)
+            self.assertEqual(submitted,int(case=='settled'))
+            if submitted:
+                self.assertEqual(report['navigationRequests'],1)
 
     def test_ocr_delay_replaces_the_whole_image_before_any_input(self):
         """Reproduce the 1,002 ms gate scan, both transiently and with sustained overload."""
@@ -2173,6 +2211,13 @@ class GuardedPilotProtocolTests(unittest.TestCase):
             self.pilot.execute('observe', self.source, {}, self.clock.monotonic() + 5, lambda _: None)
         self.assertEqual(self.writes, [])
 
+    def test_unused_inspector_exits_on_close(self):
+        ready = self.pilot.inspector = self.pilot._start_inspector()
+        self.addCleanup(lambda: ready.kill() if ready.poll() is None else None)
+        self.pilot.close()
+        self.assertIsNotNone(ready.returncode)
+        self.assertIsNone(self.pilot.inspector)
+
     def test_real_installed_exploration_and_inventory_predicates(self):
         native = SCRIPT.parents[2] / 'BetterGenshinImpact/User/JsScript/ActOnePilot'
         for name in ('world-inventory.js', 'navigation-safety.js'):
@@ -2185,7 +2230,11 @@ class GuardedPilotProtocolTests(unittest.TestCase):
         request = dict(id='mission-' + 'c' * 32, session='route-session', expectedFrameId=2,
             createdAt=self.clock.milliseconds(), objective=route_tool.EXPLORATION_OBJECTIVE,
             waypoints=[dict(map='Teyvat', x=-1170, y=2208)])
+        ready = self.pilot.inspector = self.pilot._start_inspector()
+        self.addCleanup(lambda: ready.kill() if ready.poll() is None else None)
         self.pilot._prepare_exploration(request)
+        self.assertEqual(ready.returncode,0)
+        self.assertIsNone(self.pilot.inspector)
         safety = read_json(self.root / 'navigation-safety-request.json')
         self.assertEqual((safety['requestId'], safety['witnessFrameId'], safety['frameId']), (request['id'], 1, 2))
         actual = subprocess.run(['node', '-e',

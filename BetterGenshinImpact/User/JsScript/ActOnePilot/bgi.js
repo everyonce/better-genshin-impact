@@ -923,6 +923,26 @@ function actOneCorroboratedFullHealth(rows,leftRows,rightRows) {
     var parsed=actOneHealth([full]);
     return parsed&&parsed.current===halves.health.current&&parsed.max===halves.health.max?full:null;
 }
+// In front of the pale bridge stones, full-frame OCR can drop the leading
+// HP digit. Require three agreeing reads and the corresponding green fill
+// in the same capture. No earlier health value is used.
+function actOneTruncatedHealth(rows,primary,left,right,green) {
+    var full=actOneFullHealthCandidate(rows);
+    var halves=actOneNumericHealthHalves(left,right);
+    if(!full||!halves||primary.length!==1||left.length!==1||right.length!==1)return null;
+    var label=primary[0].text.replace(/\s/g,'');
+    var clipped=full.text.replace(/\s/g,'');
+    if(label!==halves.row.text||clipped!==label.slice(1))return null;
+
+    var hp=halves.health, ratio=hp.current/hp.max;
+    if(ratio<0.85||actOneHealth([full]).current/hp.max>=0.6)return null;
+    // The bar spans [807,1113) on its center row. Skip the printed
+    // digits and allow two pixels for rounding at the end of the fill.
+    var edge=Math.round(807+306*ratio);
+    if(green(815,880)>=0.98&&green(1028,edge-2)>=0.98&&
+        green(edge+2,1124)<=0.02&&green(794,805)<=0.02)return primary[0];
+    return null;
+}
 function actOneFullHealthRows(rows, scaledRows) {
     var candidate=actOneFullHealthCandidate(rows);
     if(!candidate) return null;
@@ -3654,15 +3674,18 @@ function createActOneAdapter(sessionId,options) {
             return readRows(scaled, 0, 0, w * 3, h * 3);
         } finally { dispose(scaled); dispose(crop); }
     }
+    function colorFraction(img,x,y,w,h,lower,upper) {
+        var crop=null,mask=null;
+        try {
+            crop=img.deriveCrop(x,y,w,h);
+            mask=crop.srcMat.inRange(new OpenCvSharp.OpenCvSharp.Scalar(lower[0],lower[1],lower[2]),
+                new OpenCvSharp.OpenCvSharp.Scalar(upper[0],upper[1],upper[2]));
+            return Number(OpenCvSharp.OpenCvSharp.Cv2.countNonZero(mask))/(w*h);
+        } finally {dispose(mask);dispose(crop);}
+    }
     function readWolfSpikeSurface(img,includePlatform) {
         function fraction(x,y,w,h,lower,upper) {
-            var crop=null,mask=null;
-            try {
-                crop=img.deriveCrop(x,y,w,h);
-                mask=crop.srcMat.inRange(new OpenCvSharp.OpenCvSharp.Scalar(lower[0],lower[1],lower[2]),
-                    new OpenCvSharp.OpenCvSharp.Scalar(upper[0],upper[1],upper[2]));
-                return Number(OpenCvSharp.OpenCvSharp.Cv2.countNonZero(mask))/(w*h);
-            } finally {dispose(mask);dispose(crop);}
+            return colorFraction(img,x,y,w,h,lower,upper);
         }
         function supportFraction(x,y,w,h) {
             // Bright blue paving overlaps the ice range. Measure the exact
@@ -3725,6 +3748,15 @@ function createActOneAdapter(sessionId,options) {
                 var narrowLeft=scaledRows(img,905,998,42,25);
                 diagnostic.narrowLeft=textRows(narrowLeft);
                 corroborated=actOneCorroboratedFullHealth(fullRows,narrowLeft,conflictRight);
+            }
+            if(!corroborated&&request&&(request.mission==='observe'||
+                request.mission==='navigation'&&request.requireMeasuredGround===true&&request.objective==='Explore for Adventure Rank')){
+                try {
+                    var intact=actOneTruncatedHealth(fullRows,result,conflictLeft,conflictRight,function(x,end){
+                        return colorFraction(img,x,1009,end-x,3,[28,209,144],[40,221,156]);
+                    });
+                    if(intact)return output([intact],'scaled-and-fill-agree',true);
+                } catch(pixelError){/* Keep health unknown when the pixel check is unavailable. */}
             }
             return output(corroborated?[corroborated]:[],corroborated?'halves-agree-after-primary-conflict':'conflict-halves-disagree-or-missing',true);
         }
@@ -10597,7 +10629,8 @@ function createActOneAdapter(sessionId,options) {
                     healthPct: hp && hp.max > 0 ? hp.current / hp.max : null,
                     lowHealth: !hp || hp.max <= 0 || hp.current > hp.max || hp.current / hp.max < 0.6,
                     world: !trackQuest && !!pos && !!hp && !auto && !journal && !bigMap,
-                    interact: rows.some(function (r) { return (/^F$/.test(r.text.trim()) && r.x > 850 && r.y > 300 && r.y < 800) || (/^Teleport[- ]Waypoint$/i.test(r.text.trim()) && r.x>1100 && r.y>400 && r.y<700); }),
+                    // The party portrait column is outside the field interaction menu.
+                    interact: rows.some(function (r) { return (/^F$/.test(r.text.trim()) && r.x > 850 && r.x < 1600 && r.y > 300 && r.y < 800) || (/^Teleport[- ]Waypoint$/i.test(r.text.trim()) && r.x>1100 && r.y>400 && r.y<700); }),
                     objectives: objectiveRows.map(function (r) { return r.text; }) };
                 if(groundObjectiveIgnored.length)hud.groundObjectiveIgnored=groundObjectiveIgnored;
                 if(request&&request.step==='actTwoHideoutAerial'&&actTwoHideoutPauseOnly({map:pos,hud:hud,ocr:rows})&&!rows.some(function(r){return r.text==='Lumina'&&r.x>1600&&r.y>380&&r.y<440;})){

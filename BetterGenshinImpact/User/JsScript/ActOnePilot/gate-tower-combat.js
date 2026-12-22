@@ -80,13 +80,22 @@
   // left shift, the benched name's right shift and Amber's actual HP distinguish her.
   return o.hud.health.max!==4015&&(k2===0&&k3===1||amberLayout&&(k2===0&&k3===0||k2===1&&k3===1));
  }
+ function onPlatformPan(o,b){
+  // In three earlier firing sequences the bar traveled about 11 pixels
+  // per degree of yaw. At 292.5 degrees its left edge was at x=1004.
+  // Two later approaches at different yaw matched this within 30 pixels.
+  // Only extend the ground search outside the old window in this lane.
+  if(!firingLane(o.map)||!Number.isFinite(o.map.cameraAngle))return false;
+  const yaw=(o.map.cameraAngle-292.5+540)%360-180;
+  return Math.abs(yaw)<=38&&Math.abs((b.x-b.width/2)-(1004-11*yaw))<=65;
+ }
  function bar(o){
   const bars=o&&o.hud&&o.hud.enemyBars,visible=Array.isArray(bars)&&bars.length===1&&bars[0];
   if(!visible||visible.damageTrail)return null;
   // A nearly defeated archer can expose only a red tip. Use the native detector's independently
   // located level/rail, or the same ground capture's level, and always measure the actual red fill.
   const rail=visible.depletedRail,b=rail?rail.remainingRed:visible;
-  if(!b||![b.x,b.y,b.width,b.height,b.rectangularity].every(Number.isFinite)||b.x<780||b.x>1280||
+  if(!b||![b.x,b.y,b.width,b.height,b.rectangularity].every(Number.isFinite)||(b.x<780||b.x>1280)&&!onPlatformPan(o,b)||
      b.y<120||b.y>270||b.width<2||b.width>110||b.height<3||b.height>9||b.rectangularity<.8||b.rectangularity>1.05)return null;
   if(!rail&&b.width>=16&&b.width/b.height>=3.5)return b;
   const labels=rail?[rail.level]:(o.ocr||[]);
@@ -159,8 +168,11 @@
   return pose(a,9)&&pose(b,9)&&Math.hypot(a.map.x-b.map.x,a.map.y-b.map.y)<=1.25&&
    Math.abs((a.map.cameraAngle-b.map.cameraAngle+540)%360-180)<=4;
  }
+ function sameEdge(a,b,limit){
+  return !!(a&&b&&Math.abs((a.x-a.width/2)-(b.x-b.width/2))<=limit&&Math.abs(a.y-b.y)<=limit);
+ }
  function associated(a,b,limit){
-  return !!(a&&b&&Math.abs((a.x-a.width/2)-(b.x-b.width/2))<=limit&&Math.abs(a.y-b.y)<=limit&&Math.abs(a.height-b.height)<=2);
+  return sameEdge(a,b,limit)&&Math.abs(a.height-b.height)<=2;
  }
  // A normal shot visibly rotated the camera 11–14.5 degrees without moving Amber.
  // Credit moving-screen damage only when its red edge follows that turn AND the gold fill
@@ -324,7 +336,10 @@
     if(!base(current,api)||initial.hud.health.max!==current.hud.health.max||!samePose(initial,current))break;
     if(!selected(current,startAvatar))continue;
     repeated=candidate(current,api)&&scan(current,'threat',1)&&associated(bar(initial),bar(current),40);
-    if(repeated||bar(current)&&!associated(bar(initial),bar(current),40))break;
+    // At the same position the rail can be three pixels high, then six, then three again.
+    // Stop on a different position. If only its thickness changed, let the
+    // existing probe loop seek a strict match before sending any input.
+    if(repeated||bar(current)&&!sameEdge(bar(initial),bar(current),40))break;
    }
    if(!repeated)throw Error('Tower hostile did not repeat on the independent ground scan');
    const anchor=current;
@@ -340,7 +355,11 @@
    }else{restoreActiveAmber=true;}
    budget(5200);
    if(api.aimed){
-    for(let probe=0;probe<3&&!bar(current)&&base(current,api)&&selected(current,'Amber')&&samePose(anchor,current);probe++)await fresh(140);
+    for(let probe=0;probe<3&&base(current,api)&&selected(current,'Amber')&&samePose(anchor,current);probe++){
+     const seen=bar(current),target=bar(anchor);
+     if(seen&&(associated(target,seen,60)||!sameEdge(target,seen,60)))break;
+     await fresh(140);
+    }
    }
    if(!base(current,api)||!selected(current,'Amber')||!samePose(anchor,current)||!scan(current,'threat',1)||!associated(bar(anchor),bar(current),60))
     throw Error('Healthy active Amber and the same elevated hostile required');

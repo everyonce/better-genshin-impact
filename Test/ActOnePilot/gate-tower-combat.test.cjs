@@ -378,6 +378,44 @@ test('invalid or out-of-crop sight rails never authorize a shot at another targe
 
 // Reproduce the second recorded defeat. Intermediate centers and widths are
 // the native receipt measurements. The controller receives only rail geometry.
+test('tower bar thickness can flicker for a capture before repeating',async()=>{
+ for(const variation of ['repeated','thick','other position']){
+  let id=85;
+  const observed=[],switches=[];
+  function capture(){
+   const f=next(id++,'Kaeya');
+   Object.assign(f.map,{x:-1182.924,y:2203.567,cameraAngle:313.5});
+   const start=f.frameId===85,thick=f.frameId===86||!start&&variation==='thick';
+   f.hud.enemyBars=[{x:start?808.5:variation==='other position'?930:800,
+    y:thick?210:202.5,width:start?65:66,height:thick?6:3,rectangularity:.96}];
+   observed.push(f);return f;
+  }
+  const a=capture(),api={...harness(()=>{}).api,aimed:true,now:()=>observed.at(-1).timestamp,
+   observe:async()=>capture(),
+   key:async(k,f)=>{switches.push([k,f.frameId]);throw Error('End of recorded Kaeya frames');}};
+  assert.ok(tower.candidate(a,api));
+  await tower.run(a,0,api);
+  assert.deepEqual(switches,variation==='repeated'?[['VK_2',87]]:[]);
+ }
+});
+
+test('approach from the road locates the elevated bar across different headings',()=>{
+ const o=next(63,'Kaeya');
+ Object.assign(o.map,{x:-1182.18,y:2202.86,cameraAngle:320.5});
+ o.hud.enemyBars=[{x:709.5,y:199,width:65,height:4,rectangularity:.96}];
+ const api={...ctx(o),aimed:true};
+ assert.ok(tower.candidate(o,api));
+ Object.assign(o.hud.enemyBars[0],{x:698.5,y:198.5,height:5});
+ assert.ok(tower.candidate(o,api));
+ for(const edit of [
+  f=>f.map.cameraAngle=277, f=>f.hud.enemyBars[0].x=610, f=>f.map.x+=15,
+  f=>f.hud.enemyBars[0].y=400, f=>f.hud.enemyBars.push(f.hud.enemyBars[0])
+ ]){
+  const other=structuredClone(o); edit(other);
+  assert.equal(tower.candidate(other,api),false);
+ }
+});
+
 function watchtowerReplay(edit=()=>{}){
  const source=structuredClone(missBefore),events=[];
  const rails=[[838,148,66,6],[920,249,64,4],[929,341,64,4],[937,427.5,63,5],

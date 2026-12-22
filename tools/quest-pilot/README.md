@@ -1,5 +1,13 @@
 # BetterGI quest pilot helpers
 
+## Start a repeating patrol
+
+[Run the Mondstadt patrol](run-rdp-route.md#repeat-the-patrol-unattended) to walk the tower route, fight the archer if present, visit Katheryne, and return to the gate. Choose bridge travel for an all-walking lap or alternate it with the faster waypoint route.
+
+The patrol runs inside BetterGI RDP and can keep the main desktop locked. Its live status shows the last measured position, when the game image was captured, and the current streak of completed laps. Use `PARK` to finish a batch and leave the game paused.
+
+## Earlier runs and tasks
+
 See [bounded enemy catalogue controls](handbook-catalogue-validation-20261031.md) for the R61 Handbook shortcuts, exact-name tracking commands and their live validation.
 
 See [r15 recovery validation](r15-recovery-validation.md) for the native focus/restart fixes, portable runtime preflight and the latest bounded second-pit evidence. Act I completion remains unverified there.

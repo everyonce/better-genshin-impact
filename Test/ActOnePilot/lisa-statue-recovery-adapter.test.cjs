@@ -452,6 +452,23 @@ function gateCityMapRows(){return [
  row('Whispering Woods',786,232,273,41),row('Mondstadt',490,288,161,35),row('Windrise',978,741,133,34),
  row('Fastarfevalley',1555,965,241,64),row('Exploration Progress: 16%',1501,1017,291,32),
  row('UID: 693306810',1680,1048,183,29)];}
+test('overlapping cape footer still permits the gate waypoint using the three landmarks',async()=>{
+ const rows=gateCityMapRows().map(r=>r.text==='Fastarfevalley'?row('Cape Starfell Valley',1519,980,275,48):r);
+ const f=prepare({step:'actTwoGateTeleport',initialScreen:'map',mapRows:rows});
+ f.context.genshin.getPositionFromMap=()=>{
+  if(f.getScreen()!=='field')throw Error('map has no minimap coordinates');
+  return {x:-1120.64,y:2190.83};
+ };
+ const initial=await f.adapter.observe('lion-adapter-test',2);
+ const result=await f.adapter.runLisaWindriseTeleport(initial,async()=>{
+  const o=await f.observe();
+  if(f.getScreen()==='field')o.ocr.push(rows.find(r=>r.text.includes('UID')));
+  return o;
+ });
+ assert.equal(result.destinationReached,true,JSON.stringify(result));
+ assert.deepEqual(JSON.parse(JSON.stringify(f.nativeCalls.filter(x=>x.kind==='tp'))),
+                  [{kind:'tp',x:-1122.173,y:2197.455,flag:false}]);
+});
 test('city landmarks invoke the native fixed waypoint once and require independently measured arrival',async()=>{
  for(const reached of [true,false]){
   const f=prepare({step:'actTwoCityTeleport',initialScreen:'map',mapRows:gateCityMapRows()});
@@ -473,11 +490,12 @@ test('city landmarks invoke the native fixed waypoint once and require independe
  }
 });
 test('city travel refuses ambiguous, selected, stale and foreign regional map evidence before native input',async()=>{
+ for(const step of ['actTwoCityTeleport','actTwoGateTeleport'])
  for(const change of [o=>o.ocr.splice(0,1), o=>o.ocr.push(row('Mondstadt',490,288)),
      o=>o.ocr.find(r=>r.text==='Windrise').y=30, o=>o.ocr.push(row('Teleport',1600,990)),
      o=>o.timestamp-=1001,o=>o.session='other',o=>o.hud.bigMap=false,
      o=>o.ocr.find(r=>r.text.includes('UID')).text='UID: 123456789']){
-  const f=prepare({step:'actTwoCityTeleport',initialScreen:'map',mapRows:gateCityMapRows()});
+  const f=prepare({step,initialScreen:'map',mapRows:gateCityMapRows()});
   const initial=await f.adapter.observe('lion-adapter-test',2);
   change(initial);
   const result=await f.adapter.runLisaWindriseTeleport(initial,f.observe);

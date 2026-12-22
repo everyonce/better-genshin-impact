@@ -1,0 +1,39 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "waypointsPerLeg": 3,
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1120.63,
+    "y": 2190.83,
+    "radius": 10
+  },
+  "provenance": "Follow the dirt track between the rocks below the tower. Surveyed both ways from the gate waypoint to Amber's firing position.",
+  "waypoints": [
+    {
+      "x": -1148,
+      "map": "Teyvat",
+      "y": 2193
+    },
+    {
+      "map": "Teyvat",
+      "x": -1162,
+      "y": 2195
+    },
+    {
+      "map": "Teyvat",
+      "x": -1174,
+      "y": 2196.8
+    },
+    {
+      "x": -1187,
+      "map": "Teyvat",
+      "y": 2207
+    },
+    {
+      "map": "Teyvat",
+      "x": -1178.748046875,
+      "y": 2208.9365234375
+    }
+  ],
+  "teleportTo": "mondstadt-gate"
+}

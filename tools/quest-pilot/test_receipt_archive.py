@@ -402,6 +402,24 @@ class ReceiptArchiveTests(unittest.TestCase):
         subject._verify(Path(result["manifest"]).parent / "sessions" / "closed",
                         manifest["sessions"]["closed"])
 
+    def test_optional_rotation_waits_until_parked(self):
+        """Cross the trigger on an input, then archive at the following pause."""
+        self.write_pause_boundary()
+        receipts = self.fingerprints(self.root/"receipts")
+        self.assertEqual(self.run_maintenance(defer_for_input=True)["status"], "deferred_for_input")
+        self.assertEqual(receipts, self.fingerprints(self.root/"receipts"))
+        self.assertFalse((self.archive/"pending.json").exists())
+        self.assertEqual(self.run_maintenance()["archivedReceipts"], 3)
+
+    def test_input_cannot_defer_a_pending_rotation_or_exhausted_headroom(self):
+        """The native limit and recovery journal take precedence over the fast path."""
+        self.write_pause_boundary()
+        with patch.object(subject, '_native_headroom', side_effect=lambda count, _: count<=2):
+            self.assertEqual(self.run_maintenance(defer_for_input=True)["archivedReceipts"], 3)
+        self.put_json(self.archive/"pending.json", {"bad": "journal"})
+        with self.assertRaises((subject.ArchiveBlocked, ValueError)):
+            self.run_maintenance(defer_for_input=True)
+
     def test_copy_failure_leaves_all_originals_and_retry_is_idempotent(self):
         before = self.fingerprints(self.root / "receipts")
         real = subject._copy_receipt

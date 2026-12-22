@@ -96,6 +96,11 @@ var ActOnePilot = (function () {
                 typeof r.expectedUid !== 'string' || !/^[0-9]{9,10}$/.test(r.expectedUid) ||
                 (r.mission === 'dialogue' && !integer(r.deadlineMs, 1000, 60000))) return 'Invalid named NPC request';
         }
+        if (r.resumeGuildLine !== undefined) {
+            if (r.mission !== 'dialogue' || r.talkTo !== 'Katheryne' || !['greeting','farewell'].includes(r.resumeGuildLine) || r.resumeMenuOnly !== undefined)
+                return 'Guild line resume requires a conversation with Katheryne';
+            allowed.push('resumeGuildLine');
+        }
         if (r.resumeMenuOnly !== undefined) {
             if (r.mission !== 'dialogue' || typeof r.talkTo !== 'string' || r.resumeMenuOnly !== true)
                 return 'Menu-only resume requires a named dialogue';
@@ -110,7 +115,8 @@ var ActOnePilot = (function () {
             allowed.push('waypoints', 'deadlineMs', 'objective');
             if (r.groundHandoff !== undefined) {
                 if (!['world','park'].includes(r.groundHandoff) || r.requireMeasuredGround!==true ||
-                    r.objective!=='Explore for Adventure Rank' || r.talkTo!==undefined || typeof r.expectedUid!=='string' ||
+                    r.objective!=='Explore for Adventure Rank' || r.talkTo!==undefined && (r.talkTo!=='Katheryne' || r.groundHandoff!=='world') ||
+                    typeof r.expectedUid!=='string' ||
                     !/^[0-9]{9,10}$/.test(r.expectedUid) || !Array.isArray(r.waypoints) || r.waypoints.length>4 ||
                     !integer(r.deadlineMs,1000,45000)) return 'Invalid continuous ground navigation';
                 allowed.push('groundHandoff','expectedUid');
@@ -329,6 +335,13 @@ var ActOnePilot = (function () {
                     var observedAfterInput=observedFrame&&lastObservedFrame===frame&&Number.isFinite(lastObservedAt)&&lastObservedAt>latestInputAt;
                     if(!(req.mission==='questStep'&&req.step&&req.step.indexOf('wolf')===0&&observedAfterInput)) {
                         var terminalObservation=await observe();
+                        // A field handoff never grants permission to walk on the next leg.
+                        // Retain a confirmed arrival through a change in the terminal scene.
+                        if(req.mission==='navigation' && routeResult && routeResult.worldArrival && typeof api.parkArrival==='function'){
+                            var navigation=missionFactory();
+                            if(typeof navigation.pauseAtArrival==='function' && navigation.pauseAtArrival(req,routeResult,terminalObservation,api.now()))
+                                routeResult=await api.parkArrival(terminalObservation,observe,routeResult);
+                        }
                         if(req.mission==='questStep'&&req.step==='wolfContinue'&&routeResult)routeResult.frameId=terminalObservation.frameId;
                     }
                 }

@@ -27,7 +27,7 @@ eval(file.readTextSync('bgi.js'));
         var now=Date.now();if(!force&&now-lastHeartbeat<1000)return;
         if (!override || override==='idle') openGpuAdviser(now);
         var state=runner?runner.getState():{state:'starting',frameId:0,activeRequestId:null};
-        var value={version:1,continuousGroundNavigation:true,fieldCombatWorldEntry:true,processId:Number(genshin.betterGiProcessId),windowsSessionId:Number(genshin.windowsSessionId),remoteDesktop:genshin.isRemoteDesktopSession===true,session:session,
+        var value={version:1,continuousGroundNavigation:true,continuousGuildVisit:true,fieldCombatWorldEntry:true,processId:Number(genshin.betterGiProcessId),windowsSessionId:Number(genshin.windowsSessionId),remoteDesktop:genshin.isRemoteDesktopSession===true,session:session,
             state:override||(safetyFault?'faulted':state.state),heartbeatAt:now,frameId:state.frameId,activeRequestId:state.activeRequestId,error:failure||safetyFault};
         value.gpuAdviserFrameStream=!!gpuAdviserIdentity;
         if(gpuAdviserError)value.gpuAdviserError=gpuAdviserError;
@@ -650,7 +650,17 @@ eval(file.readTextSync('bgi.js'));
                     }
                     var resume=await resumeWolfBeforeAuthorizedStep(request);
                     if (!resume.applicable||resume.ready) {
-                        await runner.process(request, function () { return { runNavigation: ActOneMission.runNavigation, runDialogue: ActOneMission.runDialogue, runQuestStep:ActOneMission.runQuestStep, run: ActOneCombat.run, recover: ActOneRecovery.run, recoverStatuePanel:ActOneRecovery.runStatuePanel }; },resume.ready?resume.observation:undefined);
+                        await runner.process(request, function () {
+                            return {
+                                runNavigation: ActOneMission.runNavigation,
+                                pauseAtArrival: ActOneMission.pauseAtArrival,
+                                runDialogue: ActOneMission.runDialogue,
+                                runQuestStep: ActOneMission.runQuestStep,
+                                run: ActOneCombat.run,
+                                recover: ActOneRecovery.run,
+                                recoverStatuePanel: ActOneRecovery.runStatuePanel
+                            };
+                        },resume.ready?resume.observation:undefined);
                         if(safetyFault&&request.mission==='questStep'&&request.step==='actTwoRecover'){
                             var recovered=readObservation(),recoveryReceipt=JSON.parse(file.readTextSync('receipts/'+session+'/'+request.id+'.json'));
                             if(recoveryReceipt.session===session&&recoveryReceipt.id===request.id&&recoveryReceipt.details&&recoveryReceipt.details.result&&

@@ -9,8 +9,19 @@
   "waypoints": [
     {
       "map": "Teyvat",
+      "x": -893,
+      "y": 2257.1
+    },
+    {
+      "map": "Teyvat",
+      "x": -902,
+      "y": 2244
+    },
+    {
+      "map": "Teyvat",
       "x": -911.3125,
       "y": 2240.5625
     }
-  ]
+  ],
+  "provenance": "Pass the fountain on the market side, then cross at the surveyed street checkpoint before descending toward the guild."
 }

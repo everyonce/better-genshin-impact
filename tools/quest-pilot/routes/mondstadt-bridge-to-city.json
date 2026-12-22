@@ -1,0 +1,22 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1052.1,
+    "y": 2171.9,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1025.9499999999998,
+      "y": 2185.3500000000004
+    },
+    {
+      "map": "Teyvat",
+      "x": -999.8,
+      "y": 2198.8
+    }
+  ],
+  "provenance": "Follow the centerline from the surveyed tower, guild-gate-road, iron-return and guild-stairs paths. Bridge waypoints trace babalae/bettergi-scripts-list's Mondstadt gate dandelion route."
+}

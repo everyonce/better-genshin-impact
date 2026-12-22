@@ -107,6 +107,22 @@ class AdviserTests(unittest.TestCase):
         self.assertFalse(adviser.steering(dict(parseValid=False,steps=[step]))['forward'])
         self.assertFalse(adviser.steering(dict(parseValid=True,steps=[step,step]))['forward'])
 
+    def test_rdp_duration_only_converts_valid_forward_steps(self):
+        """The RDP calibration leaves freshness, model abstention and ordinary runs intact."""
+        def sample(step, age=35, minimum=200):
+            prediction = dict(self.prediction, steps=[dict(self.prediction['steps'][0], **step)])
+            return adviser.suggestion(self.header, prediction, self.context, self.context,
+                                      self.header['capturedAtUnixMs'] + age, 250, 22, minimum)
+        self.assertEqual(sample({}, minimum=0)['steering'], dict(forward=True, holdMs=50))
+        self.assertEqual(sample({})['steering'], dict(forward=True, holdMs=200, policyStepMs=50))
+        self.assertEqual(sample(dict(durationMs=240))['steering']['holdMs'], 240)
+        self.assertEqual(sample(dict(keys=['S']))['steering'], dict(forward=False, holdMs=0))
+        self.assertEqual(sample(dict(durationMs=10))['steering']['holdMs'], 10)
+        self.assertIsNone(sample({}, age=251))
+        for minimum in (-1, 251, True):
+            with self.assertRaises(ValueError):
+                sample({}, minimum=minimum)
+
     def test_atomic_context_is_bound_to_public_frame_before_native_capture(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'context.json'

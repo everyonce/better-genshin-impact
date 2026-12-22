@@ -20,6 +20,22 @@ function titleObservation(timestamp = 1000, rows = []) {
       { text: 'd***@example.com', x: 850, y: 1020, width: 130, height: 20 },
     ] };
 }
+test('lower title stays tied to the server selector and relative button height', () => {
+  const rows = [
+    { text: 'START GAME', x: 766, y: 522, width: 393, height: 57 },
+    { text: 'CLICK TO BEGIN', x: 852, y: 613, width: 211, height: 29 },
+    { text: 'America', x: 887, y: 889, width: 143, height: 42 },
+  ];
+  const target = list => bgi.enterGameTarget(titleObservation(1000, list), 1000);
+  assert.deepEqual(target(rows), { x: 957, y: 627, label: 'CLICK TO BEGIN' });
+  const [title, button, server] = rows;
+  assert.ok(bgi.enterGameTitleFrame(titleObservation(1000, [title, server]), 1000));
+  for (const list of [[title, button], [title, server], [...rows, server],
+    [title, { ...button, y: 555 }, server], [...rows, { ...button, text: 'Password' }]]) {
+    assert.equal(target(list), null);
+  }
+});
+
 function pulsingTitle(timestamp = 1000) {
   const observation = titleObservation(timestamp);
   observation.ocr = observation.ocr.filter(r => r.text !== 'CLICK TO BEGIN');

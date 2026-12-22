@@ -32,6 +32,7 @@ def load(name, path):
     return module
 
 
+PATHS = load('_patrol_paths', Path(__file__).with_name('patrol_paths.py'))
 FILE_PROTOCOL = load('_rdp_route_files', Path(__file__).with_name('act-one-command.py'))
 
 
@@ -146,17 +147,21 @@ def route_argv(config, session, route, progress, previous_progress=None, *, cont
 
 
 def continuous_mode(config, index, current):
-    """Keep the world open only across two consecutive ordinary exploration legs of this owned pilot."""
-    def ordinary(route):
-        return route.get('objective')=='Explore for Adventure Rank' and not route.get('talkTo') and not route.get('resumeNamedDialogue')
-    if not config.get('continuous') or not ordinary(current):
+    """Authorize a world handoff only when the next verified route can start on foot."""
+    def walking(route):
+        """The repeat patrol also allows the surveyed Katheryne visit and farewell."""
+        npc = route.get('talkTo')
+        guild = npc == 'Katheryne' and config.get('patrolLaps') and config.get('allowDialogue') is True
+        return (route.get('objective') == 'Explore for Adventure Rank'
+                and (not npc or guild) and not (route.get('resumeNamedDialogue') or route.get('resumeGuildLine')))
+    if not config.get('continuous') or not walking(current):
         return None
     if index+1<len(config['routes']):
         following=config['routes'][index+1]
         data=Path(following['path']).read_bytes()
         require(hashlib.sha256(data).hexdigest()==following['sha256'],'Successor route snapshot changed before world handoff.')
         next_route=json.loads(data.decode('utf-8-sig'))
-        if ordinary(next_route) and not next_route.get('teleportTo'):
+        if walking(next_route) and not next_route.get('teleportTo'):
             return 'world'
     return 'park'
 
@@ -212,7 +217,7 @@ def foreground_game(app, windows_session_id):
 class GpuRouteAdviser:
     """Own one optional image-only adviser and its exact session-scoped native config."""
 
-    def __init__(self, output, pilot, identity, goal_embedding=None):
+    def __init__(self, output, pilot, identity, goal_embedding=None, *, minimum_tap_ms=0):
         self.goal_embedding = goal_embedding
         self.output = output / 'gpu-adviser'
         self.pilot = pilot
@@ -223,6 +228,9 @@ class GpuRouteAdviser:
         self.job = None
         self.created_output = False
         self.summary = dict(status='starting', output=str(self.output))
+        self.minimum_tap_ms = minimum_tap_ms
+        if minimum_tap_ms:
+            self.summary['minimumTapMs'] = minimum_tap_ms
         if goal_embedding is not None:
             self.summary['goalEmbedding'] = goal_embedding
 
@@ -251,6 +259,8 @@ class GpuRouteAdviser:
                 '--process-id', str(ident['processId']), '--windows-session-id', str(ident['windowsSessionId']),
                 '--game-process-id', str(ident['gameProcessId']), '--output', str(self.output),
                 '--launcher-pid', str(os.getpid()), '--max-runtime-seconds', str(runtime)]
+        if self.minimum_tap_ms:
+            argv.extend(['--minimum-tap-ms', str(self.minimum_tap_ms)])
         if self.goal_embedding is not None:
             snapshot = self.output.parent / 'gpu-goal-embedding.json'
             with snapshot.open('rb') as stream:
@@ -509,10 +519,11 @@ def run_worker(config, *, control, rdp, execute=execute_route, game_probe=foregr
         root = rdp.exchange('status', root_expected['processId'], root_expected['windowsSessionId'])
         select_owner(dict(instances=[root, status()], unavailable=[]), expected_owner=config['owner'])
         game = state['game'] = game_probe(app, expected['windowsSessionId'])
-        if config.get('resumedDefeat'):
-            prior_game = config['resumedDefeat']['game']
+        prior_game = config.get('patrolGame') or (config.get('resumedDefeat') or {}).get('game')
+        if prior_game:
             require(all(game.get(k) == prior_game[k] for k in ('processId','windowsSessionId','startedFileTime','executable','hwnd')),
-                    'The game lifetime changed since the confirmed defeat.')
+                    'The game lifetime changed since the last verified run.')
+        if config.get('resumedDefeat'):
             state['resumedDefeat'] = config['resumedDefeat']['evidence']
         not_stopped()
         with lease.open('xb') as stream:
@@ -564,10 +575,13 @@ def run_worker(config, *, control, rdp, execute=execute_route, game_probe=foregr
             identity = dict(session=session, processId=expected['processId'], windowsSessionId=expected['windowsSessionId'],
                             gameProcessId=game['processId'], expectedUid=config['expectedUid'])
             goal = config.get('gpuGoalEmbedding')
-            adviser = adviser_factory(output, pilot, identity) if goal is None else adviser_factory(output, pilot, identity, goal)
+            calibration = dict(minimum_tap_ms=200) if config.get('patrolLaps') else {}
+            goal_args = () if goal is None else (goal,)
+            adviser = adviser_factory(output, pilot, identity, *goal_args, **calibration)
             state['gpuAdviser'] = adviser.summary
             record()
-            adviser.start(GPU_SETUP_SECONDS + 20 + len(config['routes']) * ((config['deadlineMs'] + 999)//1000 + 20))
+            adviser.start(PATHS.BROKER_SECONDS if 'patrolPaths' in config else
+                          GPU_SETUP_SECONDS + 20 + len(config['routes']) * ((config['deadlineMs'] + 999)//1000 + 20))
             deadline = monotonic() + GPU_SETUP_SECONDS
             while True:
                 not_stopped()
@@ -576,7 +590,12 @@ def run_worker(config, *, control, rdp, execute=execute_route, game_probe=foregr
                 require(monotonic() < deadline, 'GPU model and native frame stream did not both become ready.')
                 sleep(.2)
             record()
-        if config.get('saveEncounterFrames'):
+        patrol_laps = config.get('patrolLaps', 0)
+        if patrol_laps:
+            state['completedLaps'] = []
+            route_cli = load('_patrol_route', Path(__file__).with_name('act-one-route.py'))
+            evidence = load('_patrol_evidence', Path(__file__).with_name('encounter_evidence.py'))
+        elif config.get('saveEncounterFrames'):
             try:
                 evidence = load('_rdp_encounter_evidence', Path(__file__).with_name('encounter_evidence.py'))
                 archive = evidence.EncounterArchive(pilot, output, FILE_PROTOCOL, save,
@@ -586,8 +605,31 @@ def run_worker(config, *, control, rdp, execute=execute_route, game_probe=foregr
                 state['encounterEvidence'] = dict(error=str(exc))
         state['status'] = 'running'
         previous_progress = None
-        for index, route in enumerate(config['routes']):
+        def handoff_needed(size):
+            """Use the launcher's monotonic deadline on this same host, including queue and startup time."""
             not_stopped()
+            left = config['brokerDeadline'] - monotonic()
+            require(0 <= left <= PATHS.BROKER_SECONDS, 'Invalid remaining broker time.')
+            if not PATHS.fits_lap(left, config['deadlineMs'], size):
+                return 'time'
+            if state['completedLaps'] and (output.parent.parent/'PARK').exists():
+                return 'park'
+            if any(shutil.disk_usage(p).free <= PATHS.FREE_SPACE for p in (output,pilot)):
+                return 'storage'
+            return None
+
+        legs = PATHS.legs(config, handoff_needed, handoff=lambda reason: state.update(gateHandoff=reason))
+        for index, route, lap_config, local_index, lap_number in legs:
+            not_stopped()
+            if patrol_laps and local_index == 0:
+                state['currentTravel'] = lap_config['patrolPath']
+                lap_size = len(lap_config['routes'])
+                # Give each lap its own evidence budget. Verify it before its final capture expires.
+                lap_dir = output / ('lap-%03d' % lap_number)
+                lap_dir.mkdir()
+                crossings = (PATHS.OUTBOUND, PATHS.INBOUND) if PATHS.walks_bridge(lap_config) else ()
+                archive = evidence.EncounterArchive(pilot, lap_dir, FILE_PROTOCOL, save, gate_circuit=True,
+                    crossing_legs=tuple(index+i+1 for i in crossings))
             current = status()
             root = rdp.exchange('status', root_expected['processId'], root_expected['windowsSessionId'])
             select_owner(dict(instances=[root, current], unavailable=[]), expected_owner=config['owner'])
@@ -602,7 +644,11 @@ def run_worker(config, *, control, rdp, execute=execute_route, game_probe=foregr
             leg = dict(route=route, progress=str(leg_progress), status='running')
             state['legs'].append(leg)
             record()
-            mode = continuous_mode(config,index,read(route_path)) if config.get('continuous') else None
+            # In a warm job the gate is also a parking point if the next lap cannot fit.
+            mode = None
+            if config.get('continuous'):
+                plan, i = (lap_config, local_index) if 'patrolPaths' in config else (config, index)
+                mode = continuous_mode(plan, i, read(route_path))
             argv = route_argv(config, session, str(route_path), str(leg_progress), previous_progress, continuous_ground=mode)
             leg['command'] = argv
             if adviser:
@@ -633,6 +679,12 @@ def run_worker(config, *, control, rdp, execute=execute_route, game_probe=foregr
             previous_progress = leg_progress
             if adviser:
                 adviser.check_alive()
+            if patrol_laps and local_index+1 == lap_size:
+                lap = verify_gate_circuit(lap_config, dict(state, legs=state['legs'][-lap_size:]), lap_dir, pilot,
+                                          route_cli, require_archer=False, return_in_world=mode == 'world')
+                save(lap_dir / 'result.json', lap)
+                state['completedLaps'].append(lap)
+                record()
         if config.get('gateCircuit'):
             # Travel and the full encounter test are separate outcomes. Always retire
             # the same owned pilot, including when the camp has yet to respawn.
@@ -775,14 +827,16 @@ def leg_bytes(leg):
     return json.dumps(leg, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
 
 
-def snapshot_routes(sources, output, route_cli, *, broker_leg_limit=20):
+def snapshot_routes(sources, output, route_cli, *, broker_leg_limit=20, expansion_limit=20):
     """Validate every input and the total leg count before creating evidence or starting the broker."""
     routes, originals, files = [], [], []
     for source_number, source in enumerate(sources, 1):
         data = source.read_bytes()
         require(len(data) <= 65536, 'Route JSON exceeds 64 KiB.')
         legs = exploration_legs(json.loads(data.decode('utf-8-sig')))
-        require(len(routes) + len(legs) <= 20, 'The expanded plan exceeds twenty canonical route legs.')
+        require(len(routes) + len(legs) <= expansion_limit,
+                'Patrol plan exceeds its itinerary.' if expansion_limit != 20 else
+                'The expanded plan exceeds twenty canonical route legs.')
         original = str(source.resolve())
         split = len(legs) > 1
         if split:
@@ -811,7 +865,14 @@ def snapshot_routes(sources, output, route_cli, *, broker_leg_limit=20):
 def verify_split_routes(config):
     """Reconstruct every derived leg from the archived original before the worker takes ownership."""
     routes = config['routes']
-    require(1 <= len(routes) <= 20, 'The expanded plan must have one to twenty canonical route legs.')
+    if 'patrolPaths' in config:
+        require(math.isfinite(config['brokerDeadline']), 'Warm patrol needs a finite broker deadline.')
+    else:
+        require(1 <= len(routes) <= 20, 'The expanded plan must have one to twenty canonical route legs.')
+    if 'patrolLaps' in config or 'patrolPaths' in config:
+        require(len(routes) == sum(PATHS.lap_sizes(config)) and config['continuous']
+                and config['gpuAdviser'] and config['saveEncounterFrames'] and not config.get('gateCircuit')
+                and config['allowFieldCombat'] and config['allowDialogue'], 'Invalid live patrol.')
     verified = set()
     for original in config.get('splitRoutes', []):
         data = Path(original['path']).read_bytes()
@@ -873,11 +934,53 @@ def archived_tower_defeat(directory, row, expected_uid, route_cli, receipt_bytes
     return None
 
 
-def verify_gate_circuit(config, state, output, pilot, route_cli):
-    """Join one fresh tower defeat, the named conversation and the final measured gate return."""
+def final_arrival_record(leg, native, ground_ready, uid):
+    """Find the arrival behind a recorded series of stationary rechecks."""
+    rows = leg['records']
+    if rows[-1]['request']['mission'] != 'observe':
+        return rows[-1]
+    refresh = leg.get('arrivalRefresh') or {}
+    frames = refresh.get('frames', [refresh.get('frameId')])
+    require(isinstance(frames, list) and 1 <= len(frames) <= 3 and len(rows) > len(frames),
+            'Missing observations after arrival.')
+    movement = rows[-len(frames)-1]
+    previous = movement['receipt']
+    proof = (previous['details'].get('result') or {}).get('worldArrival')
+    session = leg['session']
+    tail = leg.get('worldArrival')
+    require(movement['request']['mission'] == 'navigation' and previous['status'] == 'completed'
+            and previous['frameId'] == refresh.get('previousFrameId')
+            and proof and proof['session'] == session and tail == dict(proof, terminalFrameId=frames[-1])
+            and refresh['frameId'] == frames[-1], 'Missing movement before the arrival recheck.')
+    target = proof['waypoint']
+    for frame, row in zip(frames, rows[-len(frames):]):
+        native(row)
+        request, receipt, image = row['request'], row['receipt'], row['observation']
+        require(request['mission'] == receipt['mission'] == 'observe' and receipt['status'] == 'completed'
+                and request['session'] == receipt['session'] == session and request['id'] == receipt['id']
+                and all(e['type'] == 'controllerRevision' for e in receipt['details']['inputEvents'])
+                and request['expectedFrameId'] == previous['frameId'] < receipt['frameId'] == frame == image['frameId'],
+                'Arrival rechecks contain input or have inconsistent frames.')
+        require(image['hud']['captureStamp']['capturedAt'] >= previous['timestamp']
+                and ground_ready(image,session,uid,receipt['timestamp'],max_age_ms=1000 if frame==frames[-1] else 3000)
+                and (image['map']['x']-target['x'])**2 + (image['map']['y']-target['y'])**2 <= 4,
+                'Arrival recheck does not show clear ground at the last waypoint.')
+        previous = receipt
+    return movement
+
+
+def verify_gate_circuit(config, state, output, pilot, route_cli, *, require_archer=True, return_in_world=False):
+    """Verify one ordered lap. The combat regression requires an archer on every run."""
     session, uid = state['session'], config['expectedUid']
     legs = [read(leg['progress']) for leg in state['legs']]
-    require([p['nextWaypointIndex'] for p in legs] == [3,2,1,1,1,1,1]
+    # Each new launch pins its route lengths. Retain the ability to check older ten-checkpoint evidence.
+    walking = PATHS.walks_bridge(config)
+    visit = PATHS.GUILD_VISIT if walking else 4
+    counts = [p['nextWaypointIndex'] for p in legs]
+    if 'routes' in config:
+        require(counts == [len(read(r['path'])['waypoints']) for r in config['routes'][:len(PATHS.lengths(config))]],
+                'Patrol checkpoint count differs from its launch.')
+    require((counts == PATHS.lengths(config) or not walking and counts == [3,2,1,1,1,1,1])
             and all(p['session'] == session and p['expectedUid'] == uid and p['status'] == 'arrived'
                     and p.get('pending') is None for p in legs), 'Incomplete or mixed gate circuit.')
     previous = 0
@@ -899,37 +1002,41 @@ def verify_gate_circuit(config, state, output, pilot, route_cli):
         """Passive observations do not have a gameplay result."""
         return row['receipt']['details'].get('result') or {}
 
-    # Visiting an empty camp is useful travel evidence, but cannot pass the fight test.
-    fights = [r for p in legs[:2] for r in p['records']
-              if r['request'].get('step') == 'actTwoFieldCombat'
-              and (result(r).get('gateTower') or {}).get('assessment') == 'defeat']
-    require(len(fights) == 1, 'Travel completed without a unique fresh tower archer defeat.')
-    fight = fights[0]
-    raw = native(fight)
-    witness = archived_tower_defeat(output, fight, uid, route_cli, raw)
-    require(witness is not None, 'Tower EXP and a measured clear field were not retained.')
-    defeat, _ = witness
-    volley = result(fight)['chunks'][0]['aim']
-    releases = [s['frameId'] for s in volley['shots']]
-    keys = [e['frameId'] for e in fight['receipt']['details']['inputEvents'] if e.get('key') == 'VK_LBUTTON']
-    require(1 <= len(releases) <= 3 and releases == sorted(set(releases)) and keys == releases,
-            'Missing or inconsistent bow release.')
-    for frame in releases:
-        targets = [s['target'] for s in volley['samples'] if s['frameId'] == frame and s['sight'] and s['target']]
-        require(len(targets) == 1 and abs(targets[0]['x'] - 960) <= 12 and abs(targets[0]['y'] - 540) <= 14,
-                'Bow release has no centered sight measurement.')
+    # Patrols record a visit without a defeat when the population has yet to respawn.
+    # An attempted tower fight still needs a fresh reward and clear-ground evidence.
+    attempts = [r for p in legs[:2] for r in p['records']
+                if r['request'].get('step') == 'actTwoFieldCombat' and result(r).get('gateTower')]
+    fights = [r for r in attempts if result(r)['gateTower'].get('assessment') == 'defeat']
+    defeat, releases, restored, captures = None, [], None, []
+    if require_archer or attempts:
+        require(len(fights) == 1, 'Travel completed without a unique fresh tower archer defeat.')
+        fight = fights[0]
+        raw = native(fight)
+        witness = archived_tower_defeat(output, fight, uid, route_cli, raw)
+        require(witness is not None, 'Tower EXP and a measured clear field were not retained.')
+        defeat, _ = witness
+        volley = result(fight)['chunks'][0]['aim']
+        releases = [s['frameId'] for s in volley['shots']]
+        keys = [e['frameId'] for e in fight['receipt']['details']['inputEvents'] if e.get('key') == 'VK_LBUTTON']
+        require(1 <= len(releases) <= 3 and releases == sorted(set(releases)) and keys == releases,
+                'Missing or inconsistent bow release.')
+        for frame in releases:
+            targets = [s['target'] for s in volley['samples'] if s['frameId'] == frame and s['sight'] and s['target']]
+            require(len(targets) == 1 and abs(targets[0]['x'] - 960) <= 12 and abs(targets[0]['y'] - 540) <= 14,
+                    'Bow release has no centered sight measurement.')
+        captures.append((fight, raw, releases))
+        restored = result(fight)['gateTower'].get('restored') is True
 
     # Bind every transition to the native capture archive by the immutable receipt hash.
-    talks = [r for r in legs[4]['records'] if r['request']['mission'] == 'dialogue']
+    talks = [r for r in legs[visit]['records'] if r['request']['mission'] == 'dialogue']
     require(len(talks) == 1, 'Expected one guild conversation.')
     talk = result(talks[0])
     require(talk.get('talkTo') == 'Katheryne' and talk.get('status') == 'completed'
             and talk.get('reason') == 'world_returned', 'Katheryne did not return to the world.')
     frames = read(output/'encounter-evidence.json')['frames']
-    for row, data, expected in (
-            (fight, raw, releases),
-            (talks[0], native(talks[0]), [talk['interactionFrameId'],talk['greetingFrameId'],
-                                          talk['farewell']['frameId'],talk['worldFrameId']])):
+    captures.append((talks[0], native(talks[0]), [talk['interactionFrameId'], talk['greetingFrameId'],
+                                                  talk['farewell']['frameId'], talk['worldFrameId']]))
+    for row, data, expected in captures:
         digest = hashlib.sha256(data).hexdigest()
         retained = {e['frameId']: e for e in frames if e['session'] == session and any(
             u['requestId'] == row['request']['id'] and u['receiptSha256'] == digest for u in e['uses'])}
@@ -938,27 +1045,88 @@ def verify_gate_circuit(config, state, output, pilot, route_cli):
             frame = archived_frame(output, session, retained[number])
             require(frame['session'] == session and frame['frameId'] == number, 'Mixed encounter frame.')
 
-    start, city, back = (legs[i]['teleportArrival'] for i in (0,2,6))
-    end = legs[6]['records'][-1]
+    def bridge_capture(index):
+        """Require the native receipt and its archived image to agree on crossing the midpoint."""
+        record = final_arrival_record(legs[index], native, route_cli.continuous_ground_ready, uid)
+        req, measured = record['request'], result(record)
+        require(req.get('mission') == 'navigation' and record['receipt']['status'] == 'completed'
+                and measured.get('status') == 'arrived' and req['waypoints'][-1] == PATHS.BRIDGE_MIDPOINT,
+                'The bridge leg did not reach its checkpoint.')
+        arrival, pause = measured.get('worldArrival'), measured.get('pauseProof')
+        if arrival:
+            require(arrival['session'] == session and arrival['waypoint'] == PATHS.BRIDGE_MIDPOINT
+                    and arrival['arrivalFrameId'] < arrival['confirmedFrameId'],
+                    'No settled bridge arrival.')
+            number = arrival['confirmedFrameId']
+        else:
+            require(pause and pause['session'] == session and pause['kind'] == 'inventory'
+                    and pause['verified'] is True and pause['sourceFrameId'] < pause['pauseFrameId'],
+                    'No measured position before inventory.')
+            number = pause['sourceFrameId']
+        digest = hashlib.sha256(native(record)).hexdigest()
+        matches = [e for e in frames if e['session'] == session and e['frameId'] == number and any(
+            u['role'] == 'bridge-midpoint' and u['requestId'] == req['id'] and u['receiptSha256'] == digest
+            for u in e['uses'])]
+        require(len(matches) == 1 and req['expectedFrameId'] < number <= record['receipt']['frameId'],
+                'Missing bridge capture for this leg.')
+        frame = archived_frame(output, session, matches[0])
+        x, y = (PATHS.BRIDGE_MIDPOINT[k] for k in ('x','y'))
+        require(frame['frameId'] == number and route_cli.continuous_ground_ready(frame, session, uid, frame['timestamp'])
+                and math.hypot(frame['map']['x']-x, frame['map']['y']-y) <= 2, 'Unverified bridge location.')
+        return number
+
+    if walking:
+        require(not any(leg.get('teleportArrival') or leg['route'].get('teleportTo') for leg in legs[1:]),
+                'Travel on the bridge lap included a teleport.')
+        outward, homeward = bridge_capture(PATHS.OUTBOUND), bridge_capture(PATHS.INBOUND)
+    else:
+        city, back = (legs[i]['teleportArrival'] for i in (2,6))
+        require(city['destination'] == 'mondstadt-city' and back['destination'] == 'mondstadt-gate',
+                'Missing city or gate teleport.')
+        outward, homeward = city['fieldFrameId'], back['fieldFrameId']
+    if require_archer or 'teleportArrival' in legs[0]:
+        start = legs[0]['teleportArrival']
+        require(start['destination'] == 'mondstadt-gate', 'Missing gate teleport.')
+        first = start['fieldFrameId']
+    else:
+        start = legs[0]['startNearVerified']
+        require(start['session'] == session, 'Walk from gate belongs to a different pilot.')
+        first = start['frameId']
+    if defeat:
+        require(first < defeat['attackFrameId'] < releases[0] <= releases[-1]
+                < defeat['rewardFrameId'] < defeat['clearFrameId'] < outward,
+                'Archer encounter out of sequence.')
+    end = final_arrival_record(legs[-1], native, route_cli.continuous_ground_ready, uid)
     native(end)
-    proof = result(end)['pauseProof']
-    require(start['destination'] == back['destination'] == 'mondstadt-gate'
-            and city['destination'] == 'mondstadt-city' and proof['verified'] and proof['kind'] == 'inventory'
-            and start['fieldFrameId'] < defeat['attackFrameId'] < releases[0] <= releases[-1]
-            < defeat['rewardFrameId'] < defeat['clearFrameId'] < city['fieldFrameId']
+    if return_in_world:
+        # The next lap walks straight from this measured return, without reopening the map.
+        arrival = legs[-1]['worldArrival']
+        require(not require_archer and arrival['session'] == session
+                and all(arrival[k] == v for k, v in result(end)['worldArrival'].items())
+                and arrival['arrivalFrameId'] < arrival['confirmedFrameId'] <= arrival['terminalFrameId'],
+                'Missing measured handoff to the next lap.')
+        final_frame = arrival['confirmedFrameId']
+    else:
+        proof = result(end)['pauseProof']
+        require(proof['verified'] and proof['kind'] == 'inventory' and proof['sourceFrameId'] < proof['pauseFrameId'],
+                'Missing final inventory pause.')
+        final_frame = proof['sourceFrameId']
+    require(first < legs[1]['records'][-1]['receipt']['frameId'] < outward
             < talk['interactionFrameId'] < talk['greetingFrameId'] <= talk['farewell']['frameId']
-            < talk['worldFrameId'] < legs[5]['records'][-1]['receipt']['frameId'] < back['fieldFrameId']
-            <= proof['sourceFrameId'] < proof['pauseFrameId'], 'Unverified gate circuit sequence.')
-    final = read(FILE_PROTOCOL.observation_path(pilot, session, proof['sourceFrameId']))
-    require(final['session'] == session and final['frameId'] == proof['sourceFrameId']
+            < talk['worldFrameId'] < legs[visit+1]['records'][-1]['receipt']['frameId'] < homeward
+            <= final_frame, 'Unverified gate circuit sequence.')
+    final = read(FILE_PROTOCOL.observation_path(pilot, session, final_frame))
+    require(final['session'] == session and final['frameId'] == final_frame
             and route_cli.source_account_matches(final,uid)
             and route_cli.ground_scan_is_clear(final, final['timestamp']), 'Return to clear ground unverified.')
     for pos in (start['position'], final['map']):
         require(pos['map'] == 'Teyvat' and math.hypot(pos['x']+1120.63,pos['y']-2190.83) <= 5,
                 'Gate circuit endpoints are outside the surveyed gate.')
-    return dict(session=session, waypoints=10, defeat=defeat, releaseFrameIds=releases,
-                kaeyaRestored=result(fight)['gateTower'].get('restored') is True,
-                conversation=talk, finalFrameId=final['frameId'], finalPosition=final['map'],
+    return dict(session=session, waypoints=sum(counts), defeat=defeat, releaseFrameIds=releases,
+                kaeyaRestored=restored,
+                conversation=talk, path='bridge' if walking else 'waypoints',
+                crossingFrameIds=[outward,homeward] if walking else [],
+                finalFrameId=final['frameId'], finalPosition=final['map'],
                 finalHealth=final['hud']['health'], elapsedMs=legs[-1]['finishedAt']-legs[0]['startedAt'])
 
 
@@ -1021,9 +1189,14 @@ def run(args, *, expected_owner=None, dependencies=None):
         args.route = [remaining, *following]
         expected_owner = pin['owner']
         recovered = dict(evidence=proof, game=pin['game'])
-    require(1 <= len(args.route) <= 20 and 1000 <= args.deadline_ms <= route_cli.MAX_CONTROLLER_DEADLINE_MS
+    warm = hasattr(args, 'patrol_paths')
+    if warm:
+        itinerary = dict(patrolLaps=args.patrol_laps, patrolPaths=args.patrol_paths)
+        sizes = PATHS.lap_sizes(itinerary)
+    limit = sum(sizes) if warm else 20
+    require(1 <= len(args.route) <= limit and 1000 <= args.deadline_ms <= route_cli.MAX_CONTROLLER_DEADLINE_MS
             and 1 <= args.max_segments <= route_cli.MAX_SEGMENTS and re.fullmatch(r'[0-9]{9,10}', args.expected_uid),
-            'Use one to twenty routes, the canonical finite limits, and an explicit numeric account.')
+            f'Use 1 to {limit} routes, the canonical finite limits, and an explicit numeric account.')
     progress = args.progress.resolve()
     require(not progress.exists(), 'Existing progress is never replayed.')
     use_gpu = getattr(args, 'gpu_adviser', False)
@@ -1052,7 +1225,12 @@ def run(args, *, expected_owner=None, dependencies=None):
     leg_seconds = (args.deadline_ms + 999) // 1000 + 20
     setup_and_cleanup_seconds = 80 + (GPU_SETUP_SECONDS + 17 if use_gpu else 0)
     broker_leg_limit = (3600 - setup_and_cleanup_seconds) // leg_seconds
-    routes, originals = snapshot_routes(args.route, output, route_cli, broker_leg_limit=broker_leg_limit)
+    if warm:
+        require(PATHS.fits_lap(PATHS.BROKER_SECONDS - setup_and_cleanup_seconds, args.deadline_ms, max(sizes)),
+                'A single lap exceeds the broker budget.')
+        broker_leg_limit = limit  # The worker admits each lap separately.
+    routes, originals = snapshot_routes(args.route, output, route_cli,
+                                         broker_leg_limit=broker_leg_limit, expansion_limit=limit)
     config = dict(version=1, launchId=uuid.uuid4().hex, owner=owner, output=str(output), progress=str(progress),
                   routes=routes, splitRoutes=originals, expectedUid=args.expected_uid, node=str(Path(node).resolve()),
                   allowFieldCombat=args.allow_field_combat, allowDialogue=args.allow_dialogue,
@@ -1064,12 +1242,17 @@ def run(args, *, expected_owner=None, dependencies=None):
         require(use_gpu and args.allow_field_combat and args.allow_dialogue and args.save_encounter_frames
                 and args.continuous and recovered is None, 'Invalid circuit permissions or partial route.')
         config['gateCircuit'] = True
+    if getattr(args, 'patrol_laps', 0):
+        config.update(patrolLaps=args.patrol_laps, patrolGame=args.patrol_game,
+                      patrolPath=getattr(args, 'patrol_path', 'waypoints'))
     if recovered is not None:
         config['resumedDefeat'] = recovered
     if goal is not None:
         # Capture the selected bytes once so moving or editing the original cannot change this run.
         (output/'gpu-goal-embedding.json').write_bytes(goal_bytes)
         config['gpuGoalEmbedding'] = goal
+    if warm:
+        config.update(patrolPaths=args.patrol_paths, brokerDeadline=time.monotonic() + PATHS.BROKER_SECONDS)
     config_path = output / 'launch.json'
     save(config_path, config)
     digest = hashlib.sha256(config_path.read_bytes()).hexdigest()
@@ -1077,7 +1260,7 @@ def run(args, *, expected_owner=None, dependencies=None):
     report = dict(status='failed', exitCode=2, progress=str(progress), workerResult=str(output / 'worker-result.json'),
                   launcherResult=str(output / 'launcher-result.json'), pilotRetired=False, owner=owner)
     try:
-        budget = setup_and_cleanup_seconds + len(routes) * leg_seconds
+        budget = PATHS.BROKER_SECONDS if warm else setup_and_cleanup_seconds + len(routes) * leg_seconds
         broker = rdp.run_command(owner['root'], argv, str(REPO), sys.executable, budget, str(output / 'jobs'), 1024 * 1024)
         save(output / 'broker-result.json', broker)
         worker = read(output / 'worker-result.json')

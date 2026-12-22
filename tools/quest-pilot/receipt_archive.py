@@ -420,7 +420,7 @@ def _apply(root: Path, archive: Path, journal: dict) -> dict:
 def maintain(root: Path, archive: Path, expected_session: str, process_id: int,
              windows_session_id: int, *, trigger_files=TRIGGER_FILES,
              target_files=TARGET_FILES, trigger_bytes=TRIGGER_BYTES,
-             target_bytes=TARGET_BYTES) -> dict:
+             target_bytes=TARGET_BYTES, defer_for_input=False) -> dict:
     """Run once between requests, before IDs/timestamps/leases are created.
 
     The existing caller must verify sole-controller ownership first. A session
@@ -441,6 +441,12 @@ def maintain(root: Path, archive: Path, expected_session: str, process_id: int,
             and _native_headroom(count, size)):
         _same_fence(root, binding)
         return {"status": "not_needed", "remainingReceipts": count, "remainingBytes": size}
+    # Avoid starting routine archival between a visual decision and its input.
+    # Never defer an incomplete transaction or consume native reserve to do this.
+    if defer_for_input is True and not pending.exists() and _native_headroom(count, size):
+        _same_fence(root, binding)
+        return {"status": "deferred_for_input", "archiveStarted": False,
+                "remainingReceipts": count, "remainingBytes": size}
     eligible = [row for row in candidates if row[1].name not in binding["protectedSessions"]]
     if not pending.exists() and not eligible:
         if _native_headroom(count, size):

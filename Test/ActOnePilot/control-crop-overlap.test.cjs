@@ -14,6 +14,16 @@ test('saved frame 448 full and crop Space boxes identify one physical airborne c
   assert.equal(bgi.wolfAirPauseOnlyHud(frame,1000),true);
 });
 
+test('compare two reads of the same UID at screen pixel precision',()=>{
+  const bare={text:'123456789',x:1728,y:1046,width:138,height:34};
+  const footer={text:'UID:123456789',x:4,y:37,width:538,height:38};
+  const merge=(full,crop)=>bgi.mergeControlCropRows(full,[crop],1680,1040);
+  assert.deepEqual(merge([bare],footer).map(r=>r.text),[footer.text]);
+  assert.equal(merge([bare],{...footer,width:537}).length,2);
+  assert.equal(merge([bare],{...footer,text:'UID:123456788'}).length,2);
+  assert.equal(merge([bare,bare],footer).length,3);
+});
+
 test('control merging preserves distinct, disagreeing, distant, or malformed OCR boxes',()=>{
   const full=[{text:'Space',x:1680,y:1024,width:69,height:31}];
   for(const crop of [

@@ -1,12 +1,31 @@
-// A level-one tower can pass behind the left quest crop during a camp turn.
+// A damage flash can hide every red bar while the same-image warning remains visible.
+function actOneMeasuredWarning(scan,arrow,candidates){
+    if(!scan||scan.version!==1||scan.kind!=='normal-ground-enemy-observation-v1'||
+       scan.state!=='ambiguous'||scan.reason!=='unanchored_bar_shaped_components'||scan.candidateCount!==1||
+       scan.acceptedCount!==0||!arrow||arrow.kind!=='single-hostile-direction-arrow'||
+       !Array.isArray(candidates)||candidates.length!==1||!candidates[0])return false;
+    return Number.isFinite(arrow.x)&&Number.isFinite(arrow.y)&&arrow.x===candidates[0].x&&
+        arrow.y===candidates[0].y&&arrow.side===(arrow.x>960?'right':'left');
+}
+// A level-one enemy can pass behind the left quest crop during a camp turn.
 // Keep the raw rectangles and require an independent threat in the same image.
-function actTwoCampLevelLabel(rows,pos,scan){
+function actTwoCampLevelLabel(rows,pos,scan,arrow,candidates){
     return !!(pos&&pos.map==='Teyvat'&&Math.hypot(pos.x+1183,pos.y-2200)<=16&&
-        scan&&scan.state==='threat'&&scan.acceptedCount>=1&&rows&&rows.length===1&&
+        scan&&(scan.state==='threat'&&scan.acceptedCount>=1||actOneMeasuredWarning(scan,arrow,candidates))&&rows&&rows.length===1&&
         rows.every(r=>/^Lv[.]?\s*1$/.test(String(r.text).trim())&&r.x>=100&&
             r.width>=15&&r.width<=100&&r.x+r.width<=695&&r.height>=8&&r.height<=38&&r.y>=230&&r.y<315));
 }
 function actTwoGroundObjectiveRows(rows){return rows.length&&rows.every(r=>Number.isFinite(r.x)&&Number.isFinite(r.y)&&Number.isFinite(r.width)&&r.x>=350&&r.x+r.width<=695&&r.y>=230&&r.y<315)?[]:rows;}
+// Marjorie's overhead title can fall inside the wide OCR crop to the right of
+// the quest tracker. Observing, looking and walking must use the same bounds.
+function actOneTrackerRows(rows,request,regionalAction) {
+    var patrol=request&&request.objective==='Explore for Adventure Rank'&&
+        (request.mission==='navigation'&&request.requireMeasuredGround===true||
+         request.mission==='questStep'&&request.step==='explorationWaypointRelook');
+    if(regionalAction||patrol||request&&(request.mission==='observe'||request.step==='actTwoWorldMap'))
+        return actTwoGroundObjectiveRows(rows);
+    return rows;
+}
 function actTwoWindSealAmberGround(rows,h){const p=h&&h.health;return !!(h&&h.groundControls&&!h.climbing&&!h.auto&&!h.journal&&!h.bigMap&&!h.dialogueReady&&!h.choice&&p&&p.max===1733&&p.current>=1733*.85&&p.current<=1733&&rows.some(r=>String(r.text).replace(/\s/g,'')==='EyeoftheStorm'&&r.x>=800&&r.x<=900&&r.y<=45)&&rows.some(r=>r.text.trim()==='Restless Pure Elemental'&&r.x>=800&&r.x<=900&&r.y>=40&&r.y<=75)&&rows.some(r=>/^Lv\.?\s*9$/.test(r.text.trim())&&r.x>=680&&r.x<=730&&r.y>=65&&r.y<=100)&&actTwoOriginalAccount(rows));}
 function actTwoWindSealLevelCropNeeded(rows){return rows.some(r=>String(r.text).replace(/\s/g,'')==='EyeoftheStorm'&&r.x>=800&&r.x<=900&&r.y<=45)&&rows.some(r=>r.text.trim()==='Restless Pure Elemental'&&r.x>=800&&r.x<=900&&r.y>=40&&r.y<=75)&&!rows.some(r=>/^Lv\.?\s*\d+$/.test(r.text.trim())&&r.x>=680&&r.x<=730&&r.y>=65&&r.y<=100);}
 function actTwoMergeWindSealLevel(rows,crop){if(!actTwoWindSealLevelCropNeeded(rows))return rows;return actOneMergeControlCropRows(rows,crop,680,65).filter(r=>r.x<680||r.x>765||r.y<65||r.y>110||/^Lv\.?\s*\d+$/.test(r.text.trim()));}
@@ -40,6 +59,38 @@ function actTwoLeyLinePartyCropNeeded(rows,hud){
  return !!(hud&&hud.groundControls&&!hud.climbing&&!hud.auto&&!hud.journal&&!hud.bigMap&&!hud.dialogueReady&&!hud.choice&&hud.health&&hud.health.current>0&&hud.health.current<=hud.health.max&&actTwoOriginalAccount(rows)&&(hud.objectives||[]).some(t=>/^Defeatallopponents(?:[0-6]\/7|[0-8]\/9)$/.test(String(t).replace(/\s/g,'')))&&!actTwoRegionalWorldEvidence(rows,hud));
 }
 function actTwoUntrackedRegionalGround(h){return !!(h&&h.groundControls&&!h.climbing&&h.health&&Number.isFinite(h.health.current)&&h.health.current>=4015*.7&&h.health.current<=4015&&h.health.max===4015&&Array.isArray(h.enemyBars)&&h.enemyBars.every(b=>b&&[b.x,b.y,b.width,b.height,b.rectangularity].every(Number.isFinite)&&b.x>=350&&b.x<=1600&&b.y>=100&&b.y<=900&&b.width>=2&&b.width<=300&&b.height>=3&&b.height<=20&&b.rectangularity>=.8&&b.rectangularity<=1.05)&&Array.isArray(h.objectives)&&h.objectives.every(t=>String(t).replace(/[^A-Za-z]/g,'').length<=5));}
+// At the broad rock beside the tower road, walking into the wall can move us several
+// units before the climb appears. Opening the map allows departure at any height.
+function towerRoadClimbMap(o,now,session) {
+    var m=o&&o.map,h=o&&o.hud,p=h&&h.health,t=h&&h.captureStamp;
+    function footer(label,left,right) {
+        return o.ocr.some(r=>r.text===label&&r.x>=left&&r.x<=right&&r.y>=975&&r.y<=1050);
+    }
+    return !!(typeof session==='string'&&session&&o&&o.session===session&&Number.isInteger(o.frameId)&&
+        !o.fastSample&&!o.mapPositionInherited&&m&&m.map==='Teyvat'&&Number.isFinite(m.x)&&Number.isFinite(m.y)&&
+        Math.hypot(m.x+1174,m.y-2189)<=6&&
+        t&&t.source==='game-capture-start'&&t.session===session&&t.frameId===o.frameId&&
+        Number.isFinite(now)&&Number.isFinite(t.capturedAt)&&now>=t.capturedAt&&now-t.capturedAt<=1000&&
+        h.world===true&&h.climbing===true&&h.groundControls===false&&!h.auto&&!h.dialogueReady&&!h.choice&&
+        !h.bigMap&&!h.journal&&!h.lowHealth&&!h.tutorialStep&&!h.loading&&!h.unknownHud&&
+        Array.isArray(h.enemyBars)&&!h.enemyBars.length&&Array.isArray(h.objectives)&&!h.objectives.length&&
+        p&&p.max===4015&&Number.isInteger(p.current)&&p.current>=p.max*.9&&p.current<=p.max&&
+        Array.isArray(o.ocr)&&o.ocr.every(Boolean)&&actTwoOriginalAccount(o.ocr)&&
+        footer('X',1530,1650)&&footer('Space',1630,1740));
+}
+// Accept only the map command here. The older free-exploration scene requires full HP.
+function explorationClimbMapReady(o,request,now) {
+    var h=o&&o.hud,m=o&&o.map;
+    if(!request||request.step!=='actTwoWorldMap')return false;
+    if(towerRoadClimbMap(o,now,request.session))return true;
+    return !!(o&&o.session===request.session&&Number.isFinite(o.timestamp)&&now>=o.timestamp&&now-o.timestamp<=1000&&
+        h&&h.world&&h.climbing&&!h.groundControls&&!h.auto&&!h.dialogueReady&&!h.choice&&!h.bigMap&&!h.journal&&
+        m&&m.map==='Teyvat'&&m.x>=-1600&&m.x<=-700&&m.y>=1700&&m.y<=2700&&
+        h.health&&h.health.max===4015&&h.health.current===4015&&Array.isArray(h.enemyBars)&&!h.enemyBars.length&&
+        Array.isArray(h.objectives)&&!h.objectives.length&&Array.isArray(o.ocr)&&o.ocr.every(Boolean)&&
+        o.ocr.some(r=>r.text==='X'&&r.x>1550&&r.y>980)&&o.ocr.some(r=>r.text==='Space'&&r.x>1650&&r.y>980)&&
+        actTwoOriginalAccount(o.ocr));
+}
 function actTwoHideoutClimbMap(o,now,session){
  var h=o&&o.hud,r=o&&o.ocr||[];
  return !!(o&&o.session===session&&now>=o.timestamp&&now-o.timestamp<=1000&&h&&h.climbing&&!h.auto&&!h.dialogueReady&&!h.choice&&!h.journal&&!h.bigMap&&h.health&&h.health.current===4015&&h.health.max===4015&&Array.isArray(h.enemyBars)&&!h.enemyBars.length&&(h.objectives||[]).some(t=>t.replace(/\s/g,'')==="EnterRaptor'sHideout")&&actTwoOriginalAccount(r)&&r.some(t=>t.text==='X'&&t.x>1550&&t.y>980)&&r.some(t=>t.text==='Space'&&t.x>1650&&t.y>980));
@@ -103,7 +154,8 @@ function actOneCanonicalUidRows(rows) {
     }
     if(!ids.every(inCrop))return rows;
     var a=ids[0],b=ids[1],overlap=Math.min(a.y+a.height,b.y+b.height)-Math.max(a.y,b.y);
-    if(Math.abs(a.x+a.width-b.x-b.width)>5||overlap<0.75*Math.min(a.height,b.height)||
+    // Map 3× OCR coordinates back to actual screen pixels before comparing edges.
+    if(Math.abs(Math.round(a.x+a.width)-Math.round(b.x+b.width))>5||overlap<0.75*Math.min(a.height,b.height)||
         Math.abs(a.y+a.height/2-b.y-b.height/2)>8)return rows;
     if(bare&&named&&named.text.trim().replace(/^UID[: ]+/,'')===bare.text.trim()&&
         bare.x-named.x>=15&&bare.x-named.x<=72)return rows.filter(r=>r!==bare);
@@ -114,6 +166,34 @@ function actOneCanonicalUidRows(rows) {
         Math.abs(a.x-b.x)>5||Math.min(a.height,b.height)>18||Math.max(a.height,b.height)<1.5*Math.min(a.height,b.height))return rows;
     var shorter=a.height<b.height?a:b;
     return rows.filter(r=>r!==shorter);
+}
+// Glare by the guild desk can obscure the "UID" prefix. Require the same complete number
+// twice in this image: beside the damaged label and in a separate enlargement of the digits.
+function actOneCheckDamagedUidLabel(rows,readDigits) {
+    var digits=null, label=null;
+    for(var i=0;i<rows.length;i++) {
+        var r=rows[i];
+        if(!(r.x>1600 && r.y>1020) || !/[0-9]{8}/.test(r.text)) continue;
+        var match=/^(?:ID|JID|UD): *([0-9]{9,10})$/.exec(r.text.trim());
+        // Leave valid, conflicting or unexpected readings with the normal account check.
+        if(!match || digits && match[1]!==digits ||
+            !(r.x>=1670 && r.x<=1710 && r.y>=1040 && r.y<=1060 &&
+              r.width>=140 && r.x+r.width<=1888 && r.height>=8 && r.y+r.height<=1080)) return rows;
+        digits=match[1];
+        label=r;
+    }
+    if(!label) return rows;
+    // Exclude the right edge of the Space label on a climb HUD.
+    var crop=readDigits(1734,1040,150,40);
+    if(!crop || crop.length!==1 || crop[0].text.trim()!==digits) return rows;
+    var mapped=actOneMergeControlCropRows([],crop,1734,1040);
+    if(mapped.length!==1) return rows;
+    var box=mapped[0];
+    if(!(box.x>=1732 && box.x<=1745 && box.width>=95 && box.x+box.width<=1882 &&
+        box.y>=1040 && box.y<=1060 && box.height>=8 && box.y+box.height<=1080 &&
+        Math.abs(box.x+box.width-label.x-label.width)<=7 &&
+        Math.abs(box.y+box.height/2-label.y-label.height/2)<=5)) return rows;
+    return rows.concat(box);
 }
 function actTwoOriginalAccount(rows) {
     var identities=(actOneCanonicalUidRows(rows)||[]).filter(function(r){return r.x>1600&&r.y>1020&&/^(?:UID)?[: ]*\d{9,10}(?:C?ape)?$/.test(String(r.text||'').trim());});
@@ -155,10 +235,14 @@ function actOneEnterGameTitleFrame(observation, now) {
     start = start.concat(clippedStart);
     if (start.length !== 1) return null;
     var startX=start[0].x+start[0].width/2, startY=start[0].y+start[0].height/2;
-    return Math.abs(startX-960)<=40 && startY>=475 && startY<=535 ? start[0] : null;
+    if (Math.abs(startX-960)>40 || startY<475 || startY>570) return null;
+    // The lower title is also visible while the begin label pulses. Confirm the server selector.
+    if (startY>535 && exact('America', {x0:850,x1:920,y0:850,y1:930,w0:110,w1:185,h0:25,h1:60}).length!==1) return null;
+    return start[0];
 }
 function actOneEnterGameTarget(observation, now) {
-    if (!actOneEnterGameTitleFrame(observation, now)) return null;
+    var title = actOneEnterGameTitleFrame(observation, now);
+    if (!title) return null;
     var rows = observation.ocr || [];
     function exact(text, bounds) {
         return rows.filter(function (r) {
@@ -166,10 +250,12 @@ function actOneEnterGameTarget(observation, now) {
                 r.width >= bounds.w0 && r.width <= bounds.w1 && r.height >= bounds.h0 && r.height <= bounds.h1;
         });
     }
-    var begin = exact('CLICK TO BEGIN', {x0:800,x1:1150,y0:540,y1:620,w0:150,w1:300,h0:20,h1:50});
+    var begin = exact('CLICK TO BEGIN', {x0:800,x1:1150,y0:540,y1:655,w0:150,w1:300,h0:20,h1:50});
     if (begin.length !== 1) return null;
     var beginX=begin[0].x+begin[0].width/2, beginY=begin[0].y+begin[0].height/2;
-    if (Math.abs(beginX-960)>40 || beginY<570 || beginY>605) return null;
+    var titleY=title.y+title.height/2, gap=beginY-titleY;
+    var expectedY=titleY>535 ? gap>=60 && gap<=100 : beginY>=570 && beginY<=605;
+    if (Math.abs(beginX-960)>40 || !expectedY) return null;
     return {x:Math.floor(begin[0].x+begin[0].width/2), y:Math.floor(begin[0].y+begin[0].height/2), label:'CLICK TO BEGIN'};
 }
 function actOneEnterWorldTarget(observation, now) {
@@ -371,15 +457,12 @@ function actOneFieldArrowSide(o,request,now){
        h.health.current<h.health.max*.85||h.health.current>h.health.max||h.loading||h.unknownHud||h.lowHealth||
        h.climbing||h.tutorialStep||h.journal||h.bigMap||h.choice||h.dialogueReady||h.auto||
        !Array.isArray(h.objectives)||h.objectives.some(function(v){return typeof v!=='string'||v.trim();})||
-       !Array.isArray(h.enemyBars)||h.enemyBars.length||!s||!stamp||!a||a.kind!=='single-hostile-direction-arrow'||
-       a.side!=='right'&&a.side!=='left'||s.state!=='ambiguous'||s.reason!=='unanchored_bar_shaped_components'||
-       s.version!==1||s.kind!=='normal-ground-enemy-observation-v1'||s.candidateCount!==1||s.acceptedCount!==0||s.frameId!==o.frameId||s.session!==request.session||
+       !Array.isArray(h.enemyBars)||h.enemyBars.length||!stamp||
+       !actOneMeasuredWarning(s,a,h.enemyBarDiagnostic&&h.enemyBarDiagnostic.fieldCandidates)||
+       s.frameId!==o.frameId||s.session!==request.session||
        stamp.source!=='game-capture-start'||stamp.frameId!==o.frameId||stamp.session!==o.session||
        stamp.capturedAt!==s.capturedAt||!Number.isFinite(stamp.capturedAt)||!Number.isFinite(o.timestamp)||stamp.capturedAt>o.timestamp||
        o.timestamp>now||now-stamp.capturedAt>1000)return null;
-    var raw=h.enemyBarDiagnostic&&h.enemyBarDiagnostic.fieldCandidates;
-    if(!Array.isArray(raw)||raw.length!==1||!raw[0]||!Number.isFinite(a.x)||!Number.isFinite(a.y)||
-       a.x!==raw[0].x||a.y!==raw[0].y||a.side!==(a.x>960?'right':'left'))return null;
     return a.side;
 }
 // Only the surveyed firing lane may expand a one-use arrow turn. Other
@@ -419,7 +502,10 @@ function actOneCombatSearchSide(o,request,receipt,before,reward,now){
 // An enemy arriving during the inventory transition is a route interruption at waypoint zero.
 function actOneExplorationEntryThreat(request,current) {
     if(request.mission!=='navigation'||request.objective!=='Explore for Adventure Rank'||
-       request.requireMeasuredGround!==true||!(current.hud.enemyBars||[]).length)return null;
+       request.requireMeasuredGround!==true)return null;
+    // An offscreen warning can appear between legs. Yield to the same independent
+    // camera search used mid-leg, without turning or attacking from this frame.
+    if(!(current.hud.enemyBars||[]).length && !actOneFieldArrowSide(current,request,Date.now()))return null;
     var scan=current.hud.enemyBarObservation;
     var measured=scan&&scan.session===current.session&&scan.frameId===current.frameId&&scan.state==='threat';
     return {status:'stopped',reason:measured?'Enemy observed during exploration':'Ground enemy scan did not establish clear ground',
@@ -859,10 +945,28 @@ function actOneObserveRegionalMapRows(request,rows,bigMap,position,readCrop) {
     return actOneMergeControlCropRows(rows,readCrop(1680,1040,190,40),1680,1040);
 }
 // The keyboard tutorial's F can disappear from full-frame OCR against the daylight UI.
+// Katheryne's greeting puts the Auto label in front of a brightly lit column.
+function actOneGuildAuto(rows,read) {
+    function below(text,y) {
+        return rows.filter(r=>String(r.text).replace(/, */g,', ')===text&&r.x>=650&&r.x<=1100&&Math.abs(r.y-y)<=16).length===1;
+    }
+    if(!below('Katheryne',850)||!below("Receptionist, Adventurers' Guild",893)||
+        rows.some(r=>/^Auto$/i.test(r.text)&&r.x<350&&r.y<150))return rows;
+    // Exclude both round buttons before OCR. In daylight the detector combines
+    // the list button and the text into one wide box even when it reads "Auto".
+    // Allow one source pixel of rounding at each edge of the enlarged crop.
+    var label=read(95,28,85,40);
+    if(label&&label.length===1){
+        var c=label[0];
+        if(c&&c.text==='Auto'&&c.x>=-3&&c.x<=60&&c.y>=-3&&c.width>=130&&
+            c.x+c.width<=258&&c.height>=48&&c.y+c.height<=123)return actOneMergeControlCropRows(rows,label,95,28);
+    }
+    return rows;
+}
 function actOneNamedMenuMarker(rows,request,readCrop) {
     if(!request||request.mission!=='dialogue'||!request.talkTo||
        !rows.some(r=>r.text.trim()===request.talkTo&&r.x>=600&&r.x<=1200&&r.y>=820&&r.y<900)||
-       !rows.some(r=>r.text.trim()==='switch options'&&r.x>=750&&r.x<=1150&&r.y>=180&&r.y<=280)||
+       !rows.some(r=>r.text.replace(/\s+/g,'')==='switchoptions'&&r.x>=750&&r.x<=1150&&r.y>=180&&r.y<=280)||
        !rows.some(r=>/^(Goodbye|Farewell|See you|Bye)[.!]?$/i.test(r.text.trim())&&r.x>=1260&&r.x<=1780&&r.y>=430&&r.y<820)||
        rows.some(r=>r.text.trim()==='F'&&r.x>=1150&&r.x<=1260&&r.y>=430&&r.y<820))return rows;
     var markers=readCrop().filter(r=>r.text.trim()==='F');
@@ -1114,6 +1218,23 @@ function actOneShouldReadStatueInteractionCrop(rows,screen) {
     return !!(target&&screen.groundControls===true&&screen.auto===false&&screen.journal===false&&
         screen.bigMap===false&&screen.dialogueReady===false&&screen.choice===false&&screen.climbing===false&&
         screen.objectiveChanged===false&&!screen.tutorialStep&&!existingF);
+}
+// Read the field key beside one explicitly requested NPC. A label above the
+// character's head or a key from a neighboring row cannot select the interaction.
+function namedInteractionKey(rows,request,scene,read) {
+    if(!(scene&&scene.world===true&&!scene.climbing&&!scene.tutorialStep&&request&&
+        (request.mission==='dialogue'||request.mission==='navigation')&&
+        typeof request.talkTo==='string'&&request.talkTo&&Array.isArray(rows)))return null;
+    var band=rows.filter(r=>r&&r.x>=1080&&r.x<=1500&&r.y>=450&&r.y<=620);
+    if(band.some(r=>String(r.text).trim()==='F'&&r.x<=1170))return null;
+    var labels=band.filter(r=>r.x>=1150&&String(r.text).trim()===request.talkTo);
+    if(labels.length!==1||!(Number.isFinite(labels[0].y)&&Number.isFinite(labels[0].height)&&labels[0].height>=16&&labels[0].height<=55))return null;
+    var center=labels[0].y+labels[0].height/2, y=Math.floor(center)-22;
+    var crop=read(1010,y,150,40), key=actOneInteractionCropF(crop||[],1010,y);
+    if(crop&&crop.length===1&&key&&key.x>=1090&&key.x+key.width<=1145&&key.width>=7&&key.width<=40&&
+        key.height>=12&&key.height<=40&&key.y>=y&&key.y+key.height<=y+40&&
+        Math.abs(key.y+key.height/2-center)<=12)return key;
+    return null;
 }
 function actOneInteractionCropF(cropRows,x,y) {
     var mapped=actOneMergeControlCropRows([],cropRows,x,y);
@@ -1708,7 +1829,8 @@ function actOneInventoryUiPauseFallback(o,now,session,before,admittedAt) {
     var row=actOneFullHealthCandidate(o.ocr),hp=row&&actOneHealth([row]);
     return !!(hp&&hp.current>0&&hp.max>0&&hp.current<=hp.max);
 }
-function actOneWorldInventoryPauseReady(o,now) {
+function actOneWorldInventoryPauseReady(o,now,session) {
+    if(session&&towerRoadClimbMap(o,now,session)) return true;
     var h=o&&o.hud,p=o&&o.map,hp=h&&h.health;
     if(!o||!Number.isFinite(o.timestamp)||!Number.isFinite(now)||now<o.timestamp||now-o.timestamp>1000||
         !p||p.map!=='Teyvat'||!Number.isFinite(p.x)||!Number.isFinite(p.y)||!h||h.groundControls!==true||
@@ -2288,7 +2410,7 @@ async function actOneAltClick(target, ops) {
         while(true){var remaining=deadline-ops.now();if(remaining<=0)break;await ops.sleep(Math.min(20,remaining));ops.checkStop();}
     } finally { ops.release(); }
 }
-if (typeof module !== 'undefined' && module.exports) module.exports = { autoCropNeeded:actTwoAutoCropNeeded, indoorSafe:actTwoIndoorSafe, originalAccount:actTwoOriginalAccount, enterGameTitleFrame:actOneEnterGameTitleFrame, enterGameTarget:actOneEnterGameTarget, enterWorldTarget:actOneEnterWorldTarget, enterGameAuthPrompt:actOneEnterGameAuthPrompt, enterGameUnknownUi:actOneEnterGameUnknownUi, enterGameLoading:actOneEnterGameLoading, windowedGameReady:actOneWindowedGameReady, windowModeDecision:actOneWindowModeDecision, windowedGameChord:actOneWindowedGameChord, objectiveRows: actOneObjectiveRows, enemyBarSize:actOneEnemyBarSize, enemyBarAnchored:actOneEnemyBarAnchored, health:actOneHealth, fullHealthRows:actOneFullHealthRows, corroboratedFullHealth:actOneCorroboratedFullHealth, numericHealthHalves:actOneNumericHealthHalves, dialogueReady:actOneDialogueReady, navigateQuestState:actOneNavigateQuestState, navigateQuestButton:actOneNavigateQuestButton, trackQuestState:actOneTrackQuestState, trackQuestTarget:actOneTrackQuestTarget, altClick:actOneAltClick, mergeControlCropRows:actOneMergeControlCropRows, groundControlEvidence:actOneGroundControlEvidence, needsControlCrop:actOneNeedsControlCrop, glideForwardState:actOneGlideForwardState, glideForward:actOneGlideForward, glideOpenState:actOneGlideOpenState, glideOpen:actOneGlideOpen, aerialBossLabels:actOneAerialBossLabels, aerialBossState:actOneAerialBossState, falconWaypointTarget:actOneFalconWaypointTarget, falconWaypointReady:actOneFalconWaypointReady, fullMapState:actOneFullMapState, navigationMapAnchor:actOneNavigationMapAnchor, acceptNavigationPosition:actOneAcceptNavigationPosition, namedInteractionVisible:actOneNamedInteractionVisible, resolveInteractionObjective:actOneResolveInteractionObjective, shouldReadInteractionCrop:actOneShouldReadInteractionCrop, shouldReadStatueInteractionCrop:actOneShouldReadStatueInteractionCrop, interactionCropF:actOneInteractionCropF, shouldReadWolfOpenDoorCrop:actOneShouldReadWolfOpenDoorCrop, wolfOpenDoorF:actOneWolfOpenDoorF, falconStartTarget:actOneFalconStartTarget, falconPartyTarget:actOneFalconPartyTarget, wolfPartyTarget:actOneWolfPartyTarget, wolfEntryHud:actOneWolfEntryHud, wolfDomainHud:actOneWolfDomainHud, wolfPauseOnlyHud:actOneWolfPauseOnlyHud, wolfDeadTrialPauseOnlyHud:actOneWolfDeadTrialPauseOnlyHud, wolfReviveItemModalVisible:actOneWolfReviveItemModalVisible, wolfReviveEggTarget:actOneWolfReviveEggTarget, wolfExitFlameProof:actOneWolfExitFlameProof, wolfKaeyaSkillReady:actOneWolfKaeyaSkillReady, wolfDefensiveCryoReady:actOneWolfDefensiveCryoReady, wolfAdvanceState:actOneWolfAdvanceState, wolfReturnToEntranceReady:actOneWolfReturnToEntranceReady, falconDomainHud:actOneFalconDomainHud, falconAimHud:actOneFalconAimHud, falconPyroInfo:actOneFalconPyroInfo, falconContinueTarget:actOneFalconContinueTarget, wolfInventoryContinueTarget:actOneWolfInventoryContinueTarget, wolfFoodInventoryReady:actOneWolfFoodInventoryReady, wolfFoodGridReady:actOneWolfFoodGridReady, knownSafeFoodBoundary:actOneKnownSafeFoodBoundary, wolfKaeyaFoodTarget:actOneWolfKaeyaFoodTarget, wolfKaeyaFoodSelected:actOneWolfKaeyaFoodSelected, wolfFeedKaeyaTarget:actOneWolfFeedKaeyaTarget, validateFalconResume:actOneValidateFalconResume, validateWolfResume:actOneValidateWolfResume, wolfEntryProven:actOneWolfEntryProven, wolfEntryProof:actOneWolfEntryProof, wolfLookDelta:actOneWolfLookDelta };
+if (typeof module !== 'undefined' && module.exports) module.exports = { autoCropNeeded:actTwoAutoCropNeeded, indoorSafe:actTwoIndoorSafe, checkDamagedUidLabel:actOneCheckDamagedUidLabel,originalAccount:actTwoOriginalAccount, enterGameTitleFrame:actOneEnterGameTitleFrame, enterGameTarget:actOneEnterGameTarget, enterWorldTarget:actOneEnterWorldTarget, enterGameAuthPrompt:actOneEnterGameAuthPrompt, enterGameUnknownUi:actOneEnterGameUnknownUi, enterGameLoading:actOneEnterGameLoading, windowedGameReady:actOneWindowedGameReady, windowModeDecision:actOneWindowModeDecision, windowedGameChord:actOneWindowedGameChord, objectiveRows: actOneObjectiveRows, enemyBarSize:actOneEnemyBarSize, enemyBarAnchored:actOneEnemyBarAnchored, health:actOneHealth, fullHealthRows:actOneFullHealthRows, corroboratedFullHealth:actOneCorroboratedFullHealth, numericHealthHalves:actOneNumericHealthHalves, dialogueReady:actOneDialogueReady, navigateQuestState:actOneNavigateQuestState, navigateQuestButton:actOneNavigateQuestButton, trackQuestState:actOneTrackQuestState, trackQuestTarget:actOneTrackQuestTarget, altClick:actOneAltClick, mergeControlCropRows:actOneMergeControlCropRows, groundControlEvidence:actOneGroundControlEvidence, needsControlCrop:actOneNeedsControlCrop, glideForwardState:actOneGlideForwardState, glideForward:actOneGlideForward, glideOpenState:actOneGlideOpenState, glideOpen:actOneGlideOpen, aerialBossLabels:actOneAerialBossLabels, aerialBossState:actOneAerialBossState, falconWaypointTarget:actOneFalconWaypointTarget, falconWaypointReady:actOneFalconWaypointReady, fullMapState:actOneFullMapState, navigationMapAnchor:actOneNavigationMapAnchor, acceptNavigationPosition:actOneAcceptNavigationPosition, namedInteractionVisible:actOneNamedInteractionVisible, resolveInteractionObjective:actOneResolveInteractionObjective, shouldReadInteractionCrop:actOneShouldReadInteractionCrop, shouldReadStatueInteractionCrop:actOneShouldReadStatueInteractionCrop, interactionCropF:actOneInteractionCropF, shouldReadWolfOpenDoorCrop:actOneShouldReadWolfOpenDoorCrop, wolfOpenDoorF:actOneWolfOpenDoorF, falconStartTarget:actOneFalconStartTarget, falconPartyTarget:actOneFalconPartyTarget, wolfPartyTarget:actOneWolfPartyTarget, wolfEntryHud:actOneWolfEntryHud, wolfDomainHud:actOneWolfDomainHud, wolfPauseOnlyHud:actOneWolfPauseOnlyHud, wolfDeadTrialPauseOnlyHud:actOneWolfDeadTrialPauseOnlyHud, wolfReviveItemModalVisible:actOneWolfReviveItemModalVisible, wolfReviveEggTarget:actOneWolfReviveEggTarget, wolfExitFlameProof:actOneWolfExitFlameProof, wolfKaeyaSkillReady:actOneWolfKaeyaSkillReady, wolfDefensiveCryoReady:actOneWolfDefensiveCryoReady, wolfAdvanceState:actOneWolfAdvanceState, wolfReturnToEntranceReady:actOneWolfReturnToEntranceReady, falconDomainHud:actOneFalconDomainHud, falconAimHud:actOneFalconAimHud, falconPyroInfo:actOneFalconPyroInfo, falconContinueTarget:actOneFalconContinueTarget, wolfInventoryContinueTarget:actOneWolfInventoryContinueTarget, wolfFoodInventoryReady:actOneWolfFoodInventoryReady, wolfFoodGridReady:actOneWolfFoodGridReady, knownSafeFoodBoundary:actOneKnownSafeFoodBoundary, wolfKaeyaFoodTarget:actOneWolfKaeyaFoodTarget, wolfKaeyaFoodSelected:actOneWolfKaeyaFoodSelected, wolfFeedKaeyaTarget:actOneWolfFeedKaeyaTarget, validateFalconResume:actOneValidateFalconResume, validateWolfResume:actOneValidateWolfResume, wolfEntryProven:actOneWolfEntryProven, wolfEntryProof:actOneWolfEntryProof, wolfLookDelta:actOneWolfLookDelta };
 if (typeof module !== 'undefined' && module.exports) Object.assign(module.exports,{wolfAirPauseOnlyHud:actOneWolfAirPauseOnlyHud,wolfWindRideGroundState:actOneWolfWindRideGroundState,wolfWindRideProof:actOneWolfWindRideProof,wolfGlideState:actOneWolfGlideState});
 if (typeof module !== 'undefined' && module.exports) Object.assign(module.exports,{wolfRecoveryTravelHud:actOneWolfRecoveryTravelHud,wolfBankApproachReady:actOneWolfBankApproachReady,wolfCharacterMenuVisible:actOneWolfCharacterMenuVisible,wolfAmberLevelPanelVisible:actOneWolfAmberLevelPanelVisible});
 
@@ -3670,6 +3792,43 @@ function createActOneAdapter(sessionId,options) {
         }finally{dispose(mask);dispose(crop);}
     }
     function readEnemyBars(img, rows, level, nativeAcquisition, groundObservation, position) {
+        // Red pixels from Amber's burst button survive the health-bar threshold when
+        // its orange ring overlays a sunlit wall. Match her three-arrow glyph beside her name.
+        var amberButton;
+        function findAmberButton() {
+            var names=rows.filter(r=>r&&r.text==='Amber'&&r.x>=1665&&r.x<=1710&&r.y>=220&&r.y<=560&&
+                r.width>=50&&r.width<=100&&r.height>=15&&r.height<=40);
+            if(names.length!==1)return null;
+            var source=null,small=null,template=null,hits=null;
+            try {
+                source=file.readImageMatSync('assets/amber-burst-ready-field.png');
+                small=source.resize(new OpenCvSharp.OpenCvSharp.Size(34,30));
+                template=RecognitionObject.TemplateMatch(small,1588,names[0].y-10,68,72);
+                template.threshold=.83;
+                template.use3Channels=true;
+                hits=img.findMulti(template);
+                if(Number(hits.count)!==1)return null;
+                var box=hits[0],score=Number(box.matchScore),x=Number(box.x)+17,y=Number(box.y)+15;
+                if(Number(box.width)!==34||Number(box.height)!==30||!(score>=.83&&score<=1&&
+                    Math.abs(x-1617)<=4&&Math.abs(y-names[0].y-names[0].height/2)<=14))return null;
+                return {x:x,y:y,score:score};
+            } catch(unconfirmed) {
+                return null;
+            } finally {
+                if(hits){for(var i=0;i<hits.count;i++)dispose(hits[i]);dispose(hits);}
+                dispose(template);dispose(small);dispose(source);
+            }
+        }
+        function onAmberButton(bar) {
+            if(!(Array.isArray(rows)&&bar.x>=1580&&bar.x<=1654&&bar.y>=190&&bar.y<=635&&bar.width>0&&
+                bar.width<=4&&bar.height>=bar.width&&bar.height<=10&&bar.rectangularity<=.55))return false;
+            if(amberButton===undefined)amberButton=findAmberButton();
+            if(!amberButton)return false;
+            // Only exclude short vertical slivers entirely inside the outer ring.
+            var x=Math.abs(bar.x-amberButton.x),y=Math.abs(bar.y-amberButton.y);
+            return Math.hypot(x,y)>=21&&Math.hypot(x+bar.width/2,y+bar.height/2)<=30;
+        }
+
         // Measure a solid horizontal interior without assigning quality to its anti-aliased outer edge.
         // The caller limits this work to eight wide field components from the same image.
         function solidCore(bar) {
@@ -3822,10 +3981,20 @@ function createActOneAdapter(sessionId,options) {
                 // Sunset on the surveyed roofs leaves a longer, sparse orange fringe.
                 // The whole fringe must be orange and most of its rim must still be warm material.
                 var total=(w+4)*(h+4),rim=total-w*h;
-                var material=roof?count(outer,[40,80,155],[125,160,245]):count(outer,[40,80,180],[105,145,245]);
-                // Subtract the entire inner box, giving a lower bound on warm pixels outside the red fragment.
-                if(!Number.isInteger(material)||material>total||material-w*h<rim*(roof ? .65:.8))return null;
-                return {x:bar.x,y:bar.y,redPixels:red,warmRedPixels:warm,warmRimMinimum:material-w*h,rimPixels:rim,cityRoof:!!roof};
+                var lo=roof?[40,80,155]:[40,80,180], hi=roof?[125,160,245]:[105,145,245];
+                var material=count(outer,lo,hi),minimum=material-w*h,threshold=rim*(roof ? .65:.8);
+                if(!Number.isInteger(material)||material<0||material>total)return null;
+                // Most patches pass even with every inner pixel subtracted. Only ambiguous
+                // city fragments need an extra measurement to get the exact two-pixel rim.
+                var exact=roof && minimum<threshold;
+                if(exact) {
+                    var inside=count(inner,lo,hi);
+                    if(!Number.isInteger(inside)||inside<0||inside>w*h||material-inside>rim)return null;
+                    minimum=material-inside;
+                }
+                if(minimum<threshold)return null;
+                return {x:bar.x,y:bar.y,redPixels:red,warmRedPixels:warm,warmRimMinimum:minimum,
+                    rimPixels:rim,measuredInnerMaterial:exact,cityRoof:!!roof};
             }finally{dispose(outer);dispose(inner);}
         }
         // From the fountain the Good Hunter oven lies just left of Mikhail. Its flicker
@@ -3957,6 +4126,11 @@ function createActOneAdapter(sessionId,options) {
                     position.x>=-919&&position.x<=-863&&Math.abs(position.y-position.x-3149)<=9;
                 enemyBarDiagnostic.fieldCandidates=candidates.filter(function(bar){
                     if(actOneOutdoorEnemyBarCandidate(bar,rows))return true;
+                    if(onAmberButton(bar)){
+                        if(!enemyBarDiagnostic.partyButton)enemyBarDiagnostic.partyButton={anchor:amberButton,fragments:[]};
+                        enemyBarDiagnostic.partyButton.fragments.push(bar);
+                        return false;
+                    }
                     // In a camp flame, a short red tip sits above a bright orange plume.
                     // An uncertain fragment stays in the field scan until the same image proves both colors.
                     var shortTip=bar.height>=6&&bar.height<=20&&bar.width>=5&&bar.width<=25&&
@@ -5732,7 +5906,7 @@ function createActOneAdapter(sessionId,options) {
                     (o.hud.objectives||[]).slice(0,2).join('').replace(/[^A-Za-z]/g,'')==='SolvethemysteryGotoKaeyaattheKnightsofFavoniusHQforahint';}
                 function examMapEscape(o){var h=o&&o.hud,m=o&&o.map;return request.step==='actTwoWorldMap'&&h&&h.world&&h.climbing&&m&&m.map==='Teyvat'&&m.x>=-1500&&m.x<=-1100&&m.y>=1600&&m.y<=1950&&h.health&&h.health.current===2313&&h.health.max===2313&&(h.objectives||[]).some(t=>String(t).replace(/\s/g,'')==='Gototheexampoint');}
                 function windriseMapEscape(o){var h=o&&o.hud,m=o&&o.map;return request.step==='actTwoWorldMap'&&h&&h.world&&!h.auto&&!h.dialogueReady&&!h.choice&&!h.bigMap&&!h.journal&&m&&m.map==='Teyvat'&&Math.hypot(m.x+1243.71,m.y-1867.27)<4&&h.health&&h.health.max===1829&&h.health.current>=1281&&!(h.objectives||[]).some(function(t){return String(t).replace(/[^A-Za-z]/g,'').length>5;});}
-                function explorationClimbMapEscape(o){var h=o&&o.hud,m=o&&o.map;return request.step==='actTwoWorldMap'&&o&&o.session===request.session&&Number.isFinite(o.timestamp)&&Date.now()>=o.timestamp&&Date.now()-o.timestamp<=1000&&h&&h.world&&h.climbing&&!h.groundControls&&!h.auto&&!h.dialogueReady&&!h.choice&&!h.bigMap&&!h.journal&&m&&m.map==='Teyvat'&&m.x>=-1600&&m.x<=-700&&m.y>=1700&&m.y<=2700&&h.health&&h.health.max===4015&&h.health.current===4015&&Array.isArray(h.enemyBars)&&!h.enemyBars.length&&Array.isArray(h.objectives)&&!h.objectives.length&&(o.ocr||[]).some(r=>r.text==='X'&&r.x>1550&&r.y>980)&&(o.ocr||[]).some(r=>r.text==='Space'&&r.x>1650&&r.y>980)&&(o.ocr||[]).some(r=>/^(?:UID)?[: ]*693306810$/.test(String(r.text||'').trim())&&r.x>1600&&r.y>1020);}
+                function explorationClimbMapEscape(o) { return explorationClimbMapReady(o,request,Date.now()); }
                 function starfellWaterMapEscape(o){var h=o&&o.hud,m=o&&o.map;return request.step==='actTwoWorldMap'&&o.session===request.session&&Number.isFinite(o.timestamp)&&Date.now()>=o.timestamp&&Date.now()-o.timestamp<=1000&&h&&h.world&&!h.groundControls&&!h.climbing&&!h.auto&&!h.dialogueReady&&!h.choice&&!h.bigMap&&!h.journal&&m&&m.map==='Teyvat'&&(Math.hypot(m.x+1322.9414,m.y-2559.1172)<4||m.x>=-1334&&m.x<=-1300&&m.y>=2538&&m.y<=2570&&h.starfellSwim&&h.starfellSwim.confirmed===true)&&h.health&&h.health.max===4015&&h.health.current===4015&&Array.isArray(h.enemyBars)&&h.enemyBars.length===0&&Array.isArray(h.objectives)&&h.objectives.length===0;}
                 function northShoreMapEscape(o){var h=o&&o.hud,m=o&&o.map;return request.step==='actTwoWorldMap'&&h&&h.world&&!h.auto&&!h.dialogueReady&&!h.choice&&!h.bigMap&&!h.journal&&m&&m.map==='Teyvat'&&Math.hypot(m.x+724.97,m.y-2398.16)<5&&h.health&&h.health.max===2313&&h.health.current===2313&&!(h.objectives||[]).some(function(t){return String(t).replace(/[^A-Za-z]/g,'').length>5;});}
                 function springvaleSwimMapEscape(o){var h=o&&o.hud,m=o&&o.map;return request.step==='actTwoWorldMap'&&o.session===request.session&&Number.isFinite(o.timestamp)&&Date.now()>=o.timestamp&&Date.now()-o.timestamp<=1000&&h&&h.world&&!h.groundControls&&!h.climbing&&!h.auto&&!h.dialogueReady&&!h.choice&&!h.bigMap&&!h.journal&&m&&m.map==='Teyvat'&&Math.hypot(m.x-7991,m.y-7985.15)<=2&&Math.abs(m.cameraAngle-39.5)<=3&&h.starfellSwim&&h.starfellSwim.confirmed===true&&h.health&&h.health.max===4015&&h.health.current>=3900&&Array.isArray(h.enemyBars)&&h.enemyBars.length===0&&(h.objectives||[]).some(function(t){return t==="Enter Raptor's Hideout";});}
@@ -6017,13 +6191,22 @@ function createActOneAdapter(sessionId,options) {
             if(request.step!=='actTwoCookOpen'||!actTwoOriginalAccount(rows)||!o.hud.world||!o.hud.health||o.hud.health.current!==1700&&!goodHunter||!selection)throw new Error('Fresh exact Cook interaction required');
             if(selection==='next'){events.push({type:'actTwoCookSelect',scroll:-1,frameId:o.frameId,startedAt:Date.now()});verticalScroll(-1);}
         },
-        runActTwoNavigationWithPause: async function(initial,observe,navigate,continuousGround){
+        parkArrival: async function(image,observe,result){
+            // Record which pair established arrival even when we cannot stay in the field.
+            var arrival=result.worldArrival;
+            delete result.worldArrival;
+            result.arrivalBeforePause={frames:[arrival.arrivalFrameId,arrival.confirmedFrameId],interruptedAt:image.frameId};
+            release();
+            return await finishWithLocalPause(loadLocalPause(),this,image,observe,image.frameId,result,null);
+        },
+        runActTwoNavigationWithPause: async function(initial,observe,navigate,continuousGround,needsLook){
             var protector=loadLocalPause(),attempted=false,current=initial,result=null,error=null;
             try{
                 var gate=eval(file.readTextSync('world-inventory.js')+'\nactOneWorldInventoryClosePermission;');
                 var direct=request.mission==='navigation' && request.objective==='Explore for Adventure Rank' &&
                     request.requireMeasuredGround===true && (request.groundHandoff==='world'||request.groundHandoff==='park') &&
-                    typeof continuousGround==='function' && !request.talkTo;
+                    typeof continuousGround==='function' && (!request.talkTo ||
+                        request.talkTo==='Katheryne' && request.groundHandoff==='world');
                 if (direct) {
                     checkStop();
                     attempted=true;  // The owned world is already live. Use the usual protector on any unsuccessful exit.
@@ -6037,6 +6220,12 @@ function createActOneAdapter(sessionId,options) {
                         // A single unclassified red fragment can sit between two clear captures.
                         // Only observe while stationary; navigation still requires a fresh measured clear frame.
                         var h=current.hud,p=current.map,scan=h&&h.enemyBarObservation;
+                        if(sample===3 && typeof needsLook==='function' && needsLook(request,current,Date.now()) &&
+                            current.frameId>initial.frameId && Date.now()+750<request.createdAt+request.deadlineMs) {
+                            result={status:'stopped',navigationStatus:'stopped',nextWaypointIndex:0,
+                                reason:'Travel view obscured before first step', fieldFrameId:current.frameId};
+                            return finishWithLocalPause(protector,this,current,observe,current.frameId,result,null);
+                        }
                         if(sample>=3||Date.now()+750>=request.createdAt+request.deadlineMs||!h||!p||!initial.map||
                            current.session!==request.session||!actTwoOriginalAccount(current.ocr)||!h.world||!h.groundControls||
                            !h.health||h.climbing||h.loading||h.journal||h.bigMap||h.dialogueReady||h.choice||h.lowHealth||
@@ -7039,7 +7228,10 @@ function createActOneAdapter(sessionId,options) {
             var inventoryRefusal={status:'stopped',step:'actTwoStarfellInventoryTeleport',
                 reason:'Fresh original-account inventory required',teleportAttempted:false,questComplete:false};
             if(inventoryTeleport&&!inventoryReady())return inventoryRefusal;
-            var cityLandmarks=city&&actTwoCityTravelMap(initial,Date.now(),request.session);
+            // The regional footer can overlap a cape label at this zoom. Both waypoints
+            // are on the same map, with the same three independently positioned landmarks.
+            var gate=request&&request.step==='actTwoGateTeleport';
+            var cityLandmarks=(city||gate)&&actTwoCityTravelMap(initial,Date.now(),request.session);
             var regionalMap=proof&&proof.kind==='map'&&(actTwoTeleport&&actOneStarfellMapFooter(rows)||
                 rows.some(function(r){return /^(Starfell Valley|Starfell Valleyale|Galesong\s*Hill)$/.test(r.text.trim())||actTwoTeleport&&r.text.trim()==='Windwail Highland';}));
             if(!inventoryTeleport&&(!request||request.mission!=='questStep'||(!actTwoTeleport&&request.step!=='lisaWindriseTeleport')||actTwoTeleport&&!actTwoOriginalAccount(rows)||
@@ -7830,7 +8022,7 @@ function createActOneAdapter(sessionId,options) {
                 inventoryUiPauseAttempted=true;
                 await boundedKey('VK_B',60,o.frameId);return true;
             }
-            if(!actOneWorldInventoryPauseReady(o,Date.now())) return false;
+            if(!actOneWorldInventoryPauseReady(o,Date.now(),request&&request.session)) return false;
             await boundedKey('VK_B',60);return true;
         },
         mapBindingProbe: function () {
@@ -9871,7 +10063,7 @@ function createActOneAdapter(sessionId,options) {
         combatAdvance: function () { requireCombat(); return boundedKey('VK_W',250); },
         selectAmber: function () { requireCombat(); return boundedKey('VK_2',60); },
         // Confirm that the reviewed steps are still immediately below the climber before releasing.
-        releaseCityStair: async function(o,sourceGuard) {
+        releaseCityStair: async function(o,sourceGuard,landmark) {
             checkStop();ready();
             if(cityStairReleaseAttempted||!request||request.mission!=='questStep'||request.step!=='cityStairRelease'||
                !lastObservation||o.session!==request.session||o.frameId!==lastObservation.frameId||o.timestamp!==lastObservation.timestamp)
@@ -9880,10 +10072,16 @@ function createActOneAdapter(sessionId,options) {
             var img=captureGameRegion(),mat=null,ro=null,found=null;
             try {
                 if(Number(img.width)!==1920||Number(img.height)!==1080)throw new Error('City stair capture size changed');
-                mat=file.readImageMatSync('assets/mondstadt-cyrus-low-stair.png');
-                ro=RecognitionObject.TemplateMatch(mat,1350,660,371,251);ro.threshold=.90;ro.use3Channels=false;
-                found=img.findMulti(ro);
-                if(found.count<1)throw new Error('Reviewed stair treads below the current wall are not visible');
+                if(landmark==='Marjorie'){
+                    // Confirm the short street railing again on the live image before detaching.
+                    var names=readRows(img,780,550,540,230).filter(r=>r.text.trim()==='Marjorie');
+                    if(names.length!==1)throw new Error('Guild storefront is no longer visible');
+                }else{
+                    mat=file.readImageMatSync('assets/mondstadt-cyrus-low-stair.png');
+                    ro=RecognitionObject.TemplateMatch(mat,1350,660,371,251);ro.threshold=.90;ro.use3Channels=false;
+                    found=img.findMulti(ro);
+                    if(found.count<1)throw new Error('Reviewed stair treads below the current wall are not visible');
+                }
             } finally {
                 if(found){for(var i=0;i<found.count;i++)dispose(found[i]);dispose(found);}
                 if(ro)dispose(ro.templateImageGreyMat);dispose(mat);dispose(img);
@@ -10054,6 +10252,7 @@ function createActOneAdapter(sessionId,options) {
                     pngScheduleMs=Date.now()-schedule0;pngWriteMode='overlapped';
                 }
                 var o0 = Date.now(), rows = actOneCanonicalUidRows(actOneJoinStatueGuide(readRows(img, 0, 0, 1920, 1080)));
+                rows=actOneGuildAuto(rows,(x,y,w,h)=>scaledRows(img,x,y,w,h));
                 rows=actOneNamedMenuMarker(rows,request,()=>scaledRows(img,1175,600,85,240));
                 if(request&&request.step==='actTwoCooking'){
                     rows=actOneMergeControlCropRows(rows,scaledRows(img,1310,120,490,110),1310,120);
@@ -10079,6 +10278,7 @@ function createActOneAdapter(sessionId,options) {
                 var statueCropAnchors=actOneStatueDialogueScope(request)&&actOneStatueDialogueAnchors(rows,true);
                 if(statueCropAnchors&&!statueCropAnchors.auto)
                     rows=actOneMergeControlCropRows(rows,scaledRows(img,90,20,100,65),90,20);
+                rows=actOneCheckDamagedUidLabel(rows,(x,y,w,h)=>scaledRows(img,x,y,w,h));
                 var fullOcrMs = Date.now() - o0,reviveStockOcrMs=0;
                 if(request&&request.mission==='recover'&&actOneWolfReviveItemModalVisible({ocr:rows})&&
                    rows.some(function(r){return String(r.text||'').trim()==='Teyvat Fried Egg';})&&
@@ -10314,6 +10514,8 @@ function createActOneAdapter(sessionId,options) {
                 var interactionScreen={objective:interactionObjective,world:!!(!trackQuest&&pos&&hp&&!auto&&!journal&&!bigMap&&!dialogueReady&&!(auto&&choice)),
                     position:!!pos,health:hp,auto:auto,journal:journal,bigMap:bigMap,dialogueReady:dialogueReady,choice:auto&&choice,
                     climbing:climbing,objectiveChanged:objectiveChanged,tutorialStep:tutorialStep};
+                var fieldKey=namedInteractionKey(rows,request,interactionScreen,(x,y,w,h)=>scaledRows(img,x,y,w,h));
+                if(fieldKey)rows.push(fieldKey);
                 if(request&&request.step==='actTwoField'&&hp&&!auto&&!journal&&!bigMap&&rows.some(function(r){return r.x>=1150&&r.x<=1500&&r.y>=450&&r.y<=620;})&&!rows.some(function(r){return r.text==='F'&&r.x>=1080&&r.x<=1170&&r.y>=450&&r.y<=620;})){
                     rows=actOneMergeControlCropRows(rows,scaledRows(img,1080,450,90,180),1080,450);
                 }
@@ -10386,7 +10588,10 @@ function createActOneAdapter(sessionId,options) {
                     var skewerDigits=scaledRows(img,1105,590,80,80).filter(function(r){return /^\d+$/.test(String(r.text).trim());});
                     if(skewerDigits.length===1&&String(skewerDigits[0].text).trim()==='1'&&skewerDigits[0].x/3+1105>1125&&skewerDigits[0].x/3+1105<1165&&skewerDigits[0].y/3+590>605&&skewerDigits[0].y/3+590<655)foodQuantity={value:1,source:'scaled-same-frame',frameId:frame};
                 }
-                var groundObjectiveIgnored=[];if(regionalObservation&&JSON.parse(file.readTextSync('act-two-field-request.json')).mode==='actions'||request&&(request.mission==='observe'||request.step==='actTwoWorldMap')){var filteredGroundObjectives=actTwoGroundObjectiveRows(objectiveRows);if(filteredGroundObjectives.length!==objectiveRows.length)groundObjectiveIgnored=objectiveRows;objectiveRows=filteredGroundObjectives;}
+                var regionalAction=regionalObservation&&JSON.parse(file.readTextSync('act-two-field-request.json')).mode==='actions';
+                var trackerRows=actOneTrackerRows(objectiveRows,request,regionalAction);
+                var groundObjectiveIgnored=trackerRows.length!==objectiveRows.length?objectiveRows:[];
+                objectiveRows=trackerRows;
                 var hud = { foodQuantity:foodQuantity, auto:auto, climbing:climbing, groundControls:actOneGroundControlEvidence(rows), enemyBars: groundEnemyRequested ? [] : (combatRetreatObservation||combatHealObservation) ? readEnemyBars(img,rows,'any',true) : combatObjective ? readEnemyBars(img, rows) : request&&/^falcon(Combat|AmberCombat|Ranged|Engage)$/.test(request.step) ? readEnemyBars(img,rows,4) : request&&request.mission==='questStep'&&/^wolf(Combat|RecoveryCombat|CryoWait|CharactersOpen|WitnessAction|SpikeCrossFirst|SpikeCrossSecond|PlatformObserve|DefensiveCryo|Forward|ForwardFine|Advance|Right|Left|LookRight|LookLeft|LookDown|LookUp|Pause|Continue|Info|OpeningDialogue|KaeyaSkill|TurretPass|ChestInteract|LootInteract|ConsoleInteract|ApproachEnemy)$/.test(request.step)&&hp&&!auto&&!journal&&!bigMap ? readEnemyBars(img,rows,5) : [], aerialBossVisible:aerialBossVisible, aerialBoss:aerialBoss, slimeTarget: tutorialStep === 'aimSlime' ? readSlime(img) : null, tutorialStep: tutorialStep, characterAcquired: acquired.length === 1 ? acquired[0].text.trim() : null, dialogueReady: dialogueReady, choice: auto && choice, journal: journal, bigMap: bigMap,
                     objectiveChanged: /objective updated|quest completed/i.test(text), health: hp, healthOcr: healthRows.map(function (r) { return r.text; }), healthDiagnostic:healthRead.diagnostic,
                     healthPct: hp && hp.max > 0 ? hp.current / hp.max : null,
@@ -10603,7 +10808,8 @@ function createActOneAdapter(sessionId,options) {
                 // This is neither compositor acquisition time nor evidence of physical input delivery.
                 if(towerGroundRequested)hud.bowAimBars=bowAimBars(img);
                 hud.captureStamp = { session: session, frameId: frame, capturedAt: t0, source: 'game-capture-start' };
-                if(groundEnemyRequested&&actTwoCampLevelLabel(objectiveRows,pos,hud.enemyBarObservation)){
+                if(groundEnemyRequested&&actTwoCampLevelLabel(objectiveRows,pos,hud.enemyBarObservation,
+                    hud.hostileDirectionArrow,hud.enemyBarDiagnostic&&hud.enemyBarDiagnostic.fieldCandidates)){
                     hud.groundObjectiveIgnored=objectiveRows;
                     hud.objectives=[];
                 }

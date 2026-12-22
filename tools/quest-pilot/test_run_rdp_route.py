@@ -704,7 +704,7 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(launcher.read(old/'unpublished-request.json'),unsent)
             self.assertEqual(launcher.read(f.pilot/'request.json'),req)
 
-    def test_gate_circuit_requires_both_permissions_and_ten_ordered_checkpoints(self):
+    def test_gate_circuit_requires_both_permissions_and_twelve_ordered_checkpoints(self):
         argv = ['--watchtower-roundtrip','--progress','unused','--expected-uid','123456789']
         for partial in ([], ['--allow-dialogue'], ['--allow-field-combat']):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -713,7 +713,7 @@ class LauncherTests(unittest.TestCase):
         self.assertTrue(args.gpu_adviser and args.save_encounter_frames and args.continuous)
         self.assertEqual(args.deadline_ms,270000)
         plan = [leg for route in args.route for leg in launcher.exploration_legs(launcher.read(route))]
-        self.assertEqual([len(leg['waypoints']) for leg in plan],[3,2,1,1,1,1,1])
+        self.assertEqual([len(leg['waypoints']) for leg in plan],[3,2,1,3,1,1,1])
         self.assertEqual([p.get('teleportTo') for p in plan if p.get('teleportTo')],
                          ['mondstadt-gate','mondstadt-city','mondstadt-gate'])
         self.assertEqual(plan[4]['talkTo'],'Katheryne')

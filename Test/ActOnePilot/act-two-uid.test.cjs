@@ -1,5 +1,28 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs');
 const bgi=require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js');
+test('a cropped reread confirms guild glare only when both boxes and all digits agree', () => {
+    const digits = '314159265';
+    const rows = [{text:'JID: '+digits, x:1690, y:1048, width:173, height:27}];
+    const crop = {text:digits, x:6, y:36, width:378, height:39};
+    const result = bgi.checkDamagedUidLabel(rows, (...box) => {
+        assert.deepEqual(box, [1734,1040,150,40]);
+        return [crop];
+    });
+    assert.deepEqual(result, [...rows,{text:digits,x:1736,y:1052,width:126,height:13}]);
+    assert.equal(bgi.originalAccount(result), false);
+    // The detach prompt above the UID reaches the left edge of the old crop.
+    const onRock = [{text:'ID:'+digits,x:1696,y:1049,width:167,height:28}];
+    const clippedBox = {...crop,x:-1,y:37,width:382,height:68};
+    const confirmed = bgi.checkDamagedUidLabel(onRock,()=>[clippedBox]);
+    assert.deepEqual(confirmed.map(r=>r.text),['ID:'+digits,digits]);
+
+    for (const reading of [[],[crop,crop],[{...crop,text:digits+'0'}],[{...crop,x:60}],[{...crop,y:0}]])
+        assert.equal(bgi.checkDamagedUidLabel(rows, () => reading), rows);
+    for (const changed of [{text:'UID: '+digits}, {text:'ID: 987654321'}, {height:null}, {width:90}]) {
+        const multiple = rows.concat({...rows[0],...changed});
+        assert.equal(bgi.checkDamagedUidLabel(multiple, () => assert.fail('Unexpected crop')), multiple);
+    }
+});
 test('matching full and cropped UID reads remain valid; conflicting or absent identities fail',()=>{
  const o=JSON.parse(fs.readFileSync(__dirname+'/act-two-duplicate-uid.fixture.json','utf8'));
  assert.equal(bgi.originalAccount(o.ocr),true);

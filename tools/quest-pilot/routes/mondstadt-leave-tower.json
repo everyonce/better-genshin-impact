@@ -1,0 +1,27 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1178.7,
+    "y": 2208.9,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "x": -1187,
+      "map": "Teyvat",
+      "y": 2207
+    },
+    {
+      "map": "Teyvat",
+      "x": -1174,
+      "y": 2196.8
+    },
+    {
+      "map": "Teyvat",
+      "x": -1162,
+      "y": 2195
+    }
+  ],
+  "provenance": "Retrace mondstadt-tower-road.json to the bend below the rocks."
+}

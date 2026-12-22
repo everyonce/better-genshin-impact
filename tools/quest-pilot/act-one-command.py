@@ -434,7 +434,7 @@ CALLER_SOURCE_SHA256 = (globals().get('_VERIFIED_SOURCE_SHA256') or
 _receipt_archive_module = globals().get('_VERIFIED_ARCHIVE_MODULE')
 
 
-def maintain_receipts_for_controller(root, heartbeat):
+def maintain_receipts_for_controller(root, heartbeat, *, defer_for_input=False):
     """Archive historical receipts only after owner validation and before a new lease."""
     global _receipt_archive_module
     if _receipt_archive_module is None:
@@ -445,7 +445,8 @@ def maintain_receipts_for_controller(root, heartbeat):
         _receipt_archive_module = module
     archive = root.parents[3] / 'receipt-archives'
     result = _receipt_archive_module.maintain(
-        root, archive, heartbeat['session'], heartbeat['processId'], heartbeat['windowsSessionId'])
+        root, archive, heartbeat['session'], heartbeat['processId'], heartbeat['windowsSessionId'],
+        defer_for_input=defer_for_input)
     result['helperSourceSha256'] = _receipt_archive_module.SOURCE_SHA256
     result['callerSourceSha256'] = CALLER_SOURCE_SHA256
     return result

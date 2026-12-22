@@ -21,15 +21,246 @@ function frame(id, now, y, state) {
                 candidateCount: state === 'clear' ? 0 : 1, acceptedCount: state === 'threat' ? 1 : 0}}};
 }
 
-async function run(first, next, extensions = {}) {
+async function run(first, next, extensions = {}, plan = request) {
     let now = 8000;
     const moves = [];
     const api = {now: () => now, checkStop() {}, sleep: async ms => { now += ms; },
         runActTwoNavigationWithPause: (_source, _observe, runField) => runField(first),
         forward: async ms => { moves.push(ms); now += ms; }, rotate: () => assert.fail('unexpected turn'), ...extensions};
-    const result = await mission.runNavigation(request, first, api, async () => next(now));
+    const result = await mission.runNavigation(plan, first, api, async () => next(now));
     return {result, moves};
 }
+
+// Run through the real listener and its handler table. Only game images and the
+// native inventory pause are simulated. Never substitute a test mission factory.
+async function lanternAtHandoff() {
+    const fs=require('node:fs'),vm=require('node:vm'),sources=new Map(),files=new Map();
+    for (const name of ['main.js','engine.js','bgi.js','mission.js','combat.js','recovery.js'])
+        sources.set(name,fs.readFileSync('BetterGenshinImpact/User/JsScript/ActOnePilot/'+name,'utf8'));
+    sources.set('bgi.js',sources.get('bgi.js')+'\nfunction createActOneAdapter(){return game;}');
+
+    let now=8000,flame=0,sent=false,parked=false;
+    const uid='314159265', step=async ms=>{now+=ms;};
+    const game={
+        now:()=>now,sleep:step,events:()=>[],write:(path,text)=>files.set(path,text),
+        release(){},beginMission(){},checkStop(){},focusGame(){},setHeartbeat(){},
+        observe(session,id) {
+            const image=frame(id,++now,target.y,id===flame?'ambiguous':'clear');
+            image.ocr=[{text:uid,x:1690,y:1049}];
+            image.session=image.hud.captureStamp.session=image.hud.enemyBarObservation.session=session;
+            if(id===flame){
+                image.hud.enemyBarDiagnostic={fieldCandidates:[{x:662,y:306.5,width:2,height:3,rectangularity:0}]};
+                image.hud.enemyBarObservation.reason='unanchored_bar_shaped_components';
+            }
+            return image;
+        },
+        async runActTwoNavigationWithPause(initial,observe) {
+            const confirmed=await observe();
+            flame=confirmed.frameId+1;
+            return {status:'arrived',nextWaypointIndex:1,worldArrival:{waypoint:target,
+                session:initial.session,arrivalFrameId:initial.frameId,confirmedFrameId:confirmed.frameId}};
+        },
+        async parkArrival(image,observe,{worldArrival,...result}) {
+            assert.equal(image.frameId,flame);
+            parked=true;
+            await observe();
+            return {...result,pauseVerified:true};
+        }
+    };
+    const read=name=>JSON.parse(files.get(name)||'null');
+    await vm.runInNewContext(sources.get('main.js'),{
+        game,log:{info(){},error(){}},Date:{now:()=>now},settings:{enableInput:true},
+        genshin:{isRemoteDesktopSession:true,windowsSessionId:2,betterGiProcessId:3,width:1920,height:1080},
+        dispatcher:{clearAllTriggers(){}},getGameMetrics:()=>[1920,1080,1],setGameMetrics(){},
+        file:{captureStorageVersion:1,createDirectory:()=>true,writeTextSync:game.write,
+            isExists:p=>files.has(p),readTextSync:p=>sources.get(p)??files.get(p)},
+        async sleep(ms){
+            if((now+=ms)>30000)throw Error('Listener did not finish');
+            if(!['idle','faulted'].includes(read('controller-status.json')?.state))return;
+            const {session,frameId}=read('observation.json');
+            const req=sent?{id:'done',mission:'stop'}:{...request,groundHandoff:'world',expectedUid:uid};
+            files.set('request.json',JSON.stringify({...req,session,createdAt:now,expectedFrameId:frameId}));
+            sent=true;
+        }
+    });
+    const receipt=read('receipts/'+read('observation.json').session+'/'+request.id+'.json');
+    assert.equal(receipt?.status,'completed',receipt?.details?.reason);
+    assert.equal(receipt.details.result.worldArrival,undefined);
+    assert.equal(receipt.details.result.pauseVerified,true);
+    assert(parked);
+}
+test('real listener parks on a flame in the last image at the fountain',lanternAtHandoff);
+
+test('the controller keeps arrival through inventory when a flame appears in the terminal image', async () => {
+    for (const scene of ['flame','bar','warning','stale','moved','foreign','clear','bad proof']) {
+        let receipt, now = 8000;
+        const r = {...request, groundHandoff:'world', expectedUid:'314159265'};
+        const parked = [];
+        const api = {now:()=>now, events:()=>[], beginMission(){}, release(){},
+            write(name,data){ if (name==='receipt.json') receipt=JSON.parse(data); },
+            async observe(session, id) {
+                const light = id===5 && scene!=='clear';
+                const image = frame(id,++now,target.y,light?'ambiguous':'clear');
+                if (light) {
+                    image.hud.enemyBarObservation.reason = 'unanchored_bar_shaped_components';
+                    image.hud.enemyBarDiagnostic = {fieldCandidates:[scene==='bar'?
+                        {x:1234,y:468,width:82,height:6,rectangularity:1}:
+                        {x:1234,y:468,width:2,height:4,rectangularity:.33}]};
+                    if (scene==='moved') image.map.y+=3;
+                    if (scene==='warning') image.hud.hostileDirectionArrow=true;
+                    if (scene==='stale') now+=1500;
+                }
+                image.ocr=[{x:1690,y:1052,text:light&&scene==='foreign'?'':r.expectedUid}];
+                return image;
+            },
+            async parkArrival(image,observe,result) {
+                parked.push(image.frameId);
+                return {...result,worldArrival:undefined,pauseVerified:true,frameId:(await observe()).frameId};
+            }
+        };
+        const runner=engine.create(api,{session:r.session,enableInput:true});
+        const navigation={...mission,async runNavigation(_r,_image,_api,observe){
+            const arrival = await observe(), confirmed = await observe();
+            return {status:'arrived',nextWaypointIndex:1,worldArrival:{
+                session:r.session,waypoint:target,arrivalFrameId:arrival.frameId,
+                confirmedFrameId:scene==='bad proof'?arrival.frameId:confirmed.frameId}};
+        }};
+        await runner.observe();
+        await runner.process(r,()=>navigation);
+        assert.deepEqual(parked,scene==='flame'?[5]:[],scene);
+        assert.equal(receipt.frameId,scene==='flame'?6:5);
+    }
+});
+
+test('the same ground checks apply when a flame appears before the first input',async()=>{
+    const r={...request,expectedUid:'314159265',groundHandoff:'world'};
+    const f=frame(9,8000,target.y,'ambiguous');
+    f.ocr=[{text:r.expectedUid,x:1690,y:1049}];
+    f.hud.enemyBarObservation.reason='unanchored_bar_shaped_components';
+    f.hud.enemyBarDiagnostic={fieldCandidates:[{x:1220,y:470,width:3,height:5,rectangularity:.2}]};
+    await mission.runNavigation(r,f,{now:()=>8000,runActTwoNavigationWithPause(_o,_see,_walk,canWalk,canRecheck){
+        assert(!canWalk(f,8000));
+        assert(canRecheck(r,f,8000));
+        assert(!canRecheck(r,f,9001));
+        f.hud.hostileDirectionArrow=true;
+        assert(!canRecheck(r,f,8000));
+        return {status:'stopped'};
+    }});
+});
+
+test('the last walking step lands inside the handoff radius despite map rounding', async () => {
+    for (const groundHandoff of ['world', 'park', undefined]) {
+        const first = frame(1,8000,target.y-1.995,'clear');
+        const {result,moves} = await run(first, now => frame(2,now,target.y-1.6,'clear'), {},
+                                         {...request, groundHandoff, expectedUid:'314159265'});
+        assert.equal(result.status,'arrived');
+        assert.equal(moves.length,groundHandoff?1:0);
+    }
+});
+
+test('position can also disappear after a camera turn at the gate', async () => {
+    let id=0, turns=0, clock=8000;
+    function next() {
+        clock+=350;
+        const f=frame(++id,clock,target.y-(id<5?6:1),'clear');
+        f.ocr=[{text:'314159265',x:1730,y:1050}];
+        if(id===1) f.map.cameraAngle+=12;
+        if(id===2){f.map=null; f.hud.enemyBarObservation.state='unavailable';}
+        return f;
+    }
+    const {result,moves}=await run(next(),next,{now:()=>clock, rotate:()=>++turns},
+                                  {...request,groundHandoff:'world',expectedUid:'314159265'});
+    assert.equal(result.status,'arrived');
+    assert.deepEqual(result.mapFixes,[{lost:2,located:3,confirmed:4}]);
+    assert.equal(turns,1);
+    assert.equal(moves.length,1);
+});
+
+test('a lost minimap requires two nearby fixes before walking resumes', async () => {
+    for (const fault of ['none','guard prompt','conversation','foreign','threat','far','no map','frozen image']) {
+        let id = 0;
+        const walking = fault==='none' || fault==='guard prompt';
+        const uid = '314159265';
+        const capture = now => {
+            const f = frame(++id,now,target.y-(id===1?6:1),fault==='threat' && id===5?'threat':'clear');
+            f.ocr.push({text:id===5 && fault==='foreign'?'112358132':uid,x:1730,y:1050});
+            if (id>=2 && (id<=3 || fault==='no map')) {
+                f.map = null;
+                f.hud.world = false;
+                f.hud.enemyBarObservation.state = 'unavailable';
+            }
+            if (id===5 && fault==='far') f.map.x += 30;
+            if (id===5 && fault==='frozen image') f.hud.captureStamp.capturedAt -= 500;
+            assert.ok(id<=6);
+            if (id>=2 && fault==='guard prompt') f.hud.interact = true;
+            if (id===3 && fault==='conversation') f.hud.dialogueReady = true;
+            return f;
+        };
+        const {result,moves} = await run(capture(8000),capture,{}, {...request,groundHandoff:'world',expectedUid:uid});
+        assert.equal(moves.length,1);
+        assert.equal(result.status,walking?'arrived':'stopped',fault);
+        if (walking) assert.deepEqual(result.mapFixes,[{lost:2,located:4,confirmed:5}]);
+    }
+});
+
+test('street steering measures its walk when the minimap cone jumps between shop icons', async () => {
+    const streets = [
+        [-895.8,2249.4,-911.3,2240.56,[43.5,4.5]],
+        [-881.6,2264.2,-893,2257.1,[49,4,47.5,47.5,1.5,46.5]],
+        [-924.55,2234.40,-937.3,2227.9,[40,10,40,40,2,39]],
+        [-923.63,2234.28,-925.9,2233.1,[38.5,12,38,36.5,38.5,358.5,39,36.5,3.5]]
+    ];
+    for (const [startX,startY,endX,endY,angles] of streets)
+    for (const scene of ['street','blocked','enemy','elsewhere']) {
+        let now=8000, id=0, x=startX, y=scene==='elsewhere'?startY+200:startY, moves=0;
+        const finalStep=Math.hypot(endX-startX,endY-startY)<=4;
+        const goal={map:'Teyvat',x:endX,y:y+endY-startY};
+        const observe=async()=>{
+            now+=350;
+            const state=scene==='enemy'&&id>=2?'threat':'clear';
+            const o=frame(++id,now,y,state);
+            Object.assign(o.map,{x,cameraAngle:angles[(id-1)%angles.length]});
+            return o;
+        };
+        const api={now:()=>now,checkStop(){},sleep:async ms=>{now+=ms;},rotate:async()=>{},
+            runActTwoNavigationWithPause:(o,_observe,play)=>play(o),
+            forward:async ms=>{
+                assert.ok(ms<=400);
+                moves++;
+                now+=ms;
+                if(scene==='street'){
+                    const fraction=Math.min(1,(finalStep ? .65 : 2)/Math.hypot(endX-x,endY-y));
+                    x+=(endX-x)*fraction;
+                    y+=(endY-y)*fraction;
+                }
+            }};
+        const r=await mission.runNavigation({...request,deadlineMs:30000,waypoints:[goal]},await observe(),api,observe);
+        if(scene==='street'){
+            assert.equal(r.status,'arrived');
+            assert.ok(r.walkedHeadings.length>=(finalStep ? 1 : 2) && r.walkedHeadings.every(s=>s.used));
+        }else{
+            assert.equal(r.status,'stopped');
+            assert.equal(moves,scene==='blocked'?1:0);
+            if(moves)assert.equal(r.walkedHeadings[0].used,false);
+        }
+    }
+});
+
+test('a lost short tap gets a longer bounded retry only on clear ground', async () => {
+    const y = target.y - 2.6;
+    for (const scene of ['open', 'blocked', 'threat']) {
+        const holds = [];
+        const first = frame(1, 8000, y, 'clear');
+        const {result} = await run(first, now => {
+            const here = scene === 'open' && holds.at(-1) >= 180 ? target.y - 1.5 : y;
+            return frame(holds.length + 1, now, here, scene === 'threat' ? 'threat' : 'clear');
+        }, {forward: async ms => { holds.push(ms); }});
+        assert.deepEqual(holds, scene === 'threat' ? [100] : scene === 'blocked' ? [100, 180, 250] : [100, 180]);
+        if (scene === 'open') assert.equal(result.status, 'arrived');
+        if (scene === 'blocked') assert.equal(result.reason, 'Map coordinates stalled');
+        if (scene === 'threat') assert.equal(result.reason, 'Enemy observed during exploration');
+    }
+});
 
 test('request validation limits measured ground to free exploration', () => {
     const validate = value => engine.validate(value, request.session, 1, {}, 8000);
@@ -49,6 +280,10 @@ test('continuous ground entry skips Escape; only an independently confirmed inte
         let now=8000,id=2;
         const r={...request,groundHandoff:situation==='park'?'park':'world',expectedUid:'693306810'};
         assert.equal(engine.validate(r,r.session,1,{},now),null);
+        const guild = {...r, talkTo:'Katheryne', groundHandoff:'world'};
+        assert.equal(engine.validate(guild,r.session,1,{},now),null);
+        for (const change of [{expectedUid:''},{requireMeasuredGround:false},{groundHandoff:'park'}])
+            assert.ok(engine.validate({...guild,...change},r.session,1,{},now));
         for(const invalid of [{...r,requireMeasuredGround:false},{...r,groundHandoff:'always'},{...r,talkTo:'Cyrus'}])
             assert.ok(engine.validate(invalid,r.session,1,{},now));
         function field(i,y,state='clear') {
@@ -103,6 +338,50 @@ test('only a measured same-account native forward uses a smaller model hold; eve
         assert.deepEqual(moves,expected);
         assert.deepEqual(armed,[target,null]);
         assert.equal(veto.length,state==='threat'?1:0);
+    }
+});
+
+test('expiration during key release can refresh the field only before W is pressed',async()=>{
+    for (const scene of ['clear','threat','send failed']) {
+        let time=8000,id=1,y=2536,attempts=0,pressed=0;
+        const expectedUid='314159265',decisions=[];
+        function image() {
+            const f=frame(++id,time,y,scene==='threat' && attempts?'threat':'clear');
+            f.ocr=[{text:expectedUid,x:1690,y:1053}];
+            f.timestamp=time+=790;
+            return f;
+        }
+        const initial=image();
+        const api={now:()=>time, checkStop(){}, sleep(ms){time+=ms;}, gpuAdviserUid:expectedUid,
+            setGpuAdviserWaypoint(){}, gpuAdviserStopped(){},
+            gpuAdvisedForwardMs(_field,_target,ms,stream) {
+                stream.entryDecision={status:'accepted',holdMs:ms};
+                decisions.push(stream.entryDecision);
+                return ms;
+            },
+            async forward(ms,stream) {
+                if (++attempts===1 && scene!=='send failed') time+=218;
+                stream.guard();
+                pressed++;
+                if(scene==='send failed')throw Error('Measured navigation frame expired before forward');
+                y=target.y;
+                time+=ms;
+                return ms;
+            },
+            runActTwoNavigationWithPause:(_o,_see,walk)=>walk(initial)};
+        const run=()=>mission.runNavigation(request,initial,api,image);
+        if(scene==='send failed') {
+            await assert.rejects(run,/expired before forward/);
+            assert.equal(pressed,1);
+            assert.equal(attempts,1);
+        } else {
+            const result=await run();
+            assert.equal(result.status,scene==='clear'?'arrived':'stopped');
+            assert.deepEqual(result.passiveGroundRefreshFrames,[3]);
+            assert.equal(pressed,scene==='clear'?1:0);
+            assert.equal(result.movements,pressed);
+            assert.deepEqual(decisions[0],{status:'rejected',holdMs:0,reason:'ground_guard_withheld'});
+        }
     }
 });
 

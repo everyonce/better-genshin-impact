@@ -39,8 +39,11 @@ async function observeStep(step, missionName='questStep', options={}) {
     host:{toSingle:v=>v},
     Date:class extends Date{static now(){return now;}},
     genshin:{isRemoteDesktopSession:true,windowsSessionId:7,isGameForeground:true,getPositionFromMap:()=>options.map||null,getCameraOrientation:()=>0},
-    file:{isExists:()=>false,readTextSync:p=>fs.readFileSync(path.join(packageDir,p),'utf8'),writeTextSync:()=>true,writeImageSync:()=>true},
-    RecognitionObject:{Ocr:(x=0,y=0,w=1920,h=1080)=>({x,y,w,h})},
+    file:{readImageMatSync:name=>{
+      assert.equal(name,'assets/amber-burst-ready-field.png');
+      return {resize:size=>size};
+    },isExists:()=>false,readTextSync:p=>fs.readFileSync(path.join(packageDir,p),'utf8'),writeTextSync:()=>true,writeImageSync:()=>true},
+    RecognitionObject:{TemplateMatch:(mat,x,y,w,h)=>({mat,x,y,w,h}),Ocr:(x=0,y=0,w=1920,h=1080)=>({x,y,w,h})},
     ImageRegion:class{
       constructor(mat){this.mat=mat;this.width=1920;this.height=1080;}
       findMulti(){const rows=this.mat&&this.mat.levelCrop?(options.railSample?.labels||[]).map(r=>({...r})):this.mat&&this.mat.healthCrop?[row(options.health||'626/1427',30,25,150,30)]:[];rows.count=rows.length;return rows;}
@@ -63,7 +66,11 @@ async function observeStep(step, missionName='questStep', options={}) {
         countNonZero:mask=>mask.pixelCount!==undefined?mask.pixelCount:mask.flameCount===undefined?(options.redPixels??100):mask.flameCount}
     }},
     captureGameRegion:()=>({width:1920,height:1080,srcMat:{},
-      findMulti:roi=>{const rows=fullRows.filter(r=>!roi||r.x>=roi.x&&r.y>=roi.y&&r.x<roi.x+roi.w&&r.y<roi.y+roi.h).map(r=>({...r}));rows.count=rows.length;return rows;},
+      findMulti:roi=>{
+        if(roi?.mat){
+          const matches=options.hits||[];return Object.assign({},matches,{count:matches.length});
+        }
+        const rows=fullRows.filter(r=>!roi||r.x>=roi.x&&r.y>=roi.y&&r.x<roi.x+roi.w&&r.y<roi.y+roi.h).map(r=>({...r}));rows.count=rows.length;return rows;},
       deriveCrop:(x,y,w,h)=>({srcMat:{
         inRange:(low,high)=>{
           const tile=(options.terrainTiles||[]).find(t=>x>=t.x&&y>=t.y&&x+w<=t.x+t.w&&y+h<=t.y+t.h);
@@ -420,6 +427,36 @@ test('sparse warm street texture requires all fringe pixels and a warm surroundi
   const anchored=await sample(null,[...groundRows(),row('Lv. 5',881,359,40,18)]);
   assert.equal(anchored.enemyBarObservation.state,'threat');assert.equal(anchored.enemyBars.length,1);
 });
+test('classify the two filmed Pyro button slivers only with a positive glyph match',async()=>{
+  const box={x:1600,y:354,width:34,height:30,matchScore:.885};
+  const extra={x:1589,y:362,width:2,height:3,area:0};
+  async function scan(change){
+    const options={hits:[box],contours:[
+      {x:1594,y:341,width:4,height:10,area:10},
+      {x:1594,y:326,width:2,height:4,area:1}
+    ],rows:[...groundRows(),row('Amber',1688,345,75,29)]};
+    if(change)change(options);
+    return (await measure(options)).observation.hud;
+  }
+  const h=await scan();
+  assert.equal(h.enemyBarObservation.state,'clear');
+  assert.equal(h.enemyBarDiagnostic.partyButton.fragments.length,2);
+  for(const change of [
+    o=>o.rows.pop(),o=>o.hits.push(box),o=>o.hits=[{...box,matchScore:.8}],
+    o=>o.hits=[{...box,x:1620}], o=>o.contours.push(extra)
+  ]) assert.equal((await scan(change)).enemyBarObservation.state,'ambiguous');
+
+  const rail=await scan(o=>{
+    o.rows.push(row('Lv. 5',1570,383,40,18));
+    o.contours.push({x:1552,y:386,width:78,height:6});
+  });
+  assert.equal(rail.enemyBarObservation.state,'threat');
+  const edge=await scan(o=>o.contours.push({x:1572,y:386,width:78,height:6}));
+  assert.equal(edge.enemyBarObservation.state,'ambiguous');
+  const labelled=await scan(o=>o.rows.push(row('Lv. 5',1576,347,40,18)));
+  assert(labelled.enemyBarDiagnostic.fieldCandidates.length>=1);
+});
+
 test('sunset roof streaks require a city fix, orange pixels and a warm rim outside the warning ring',async()=>{
   // Shape and colors from the city waypoint after the archer fight. The synthetic tile has no HUD.
   async function sample(change){
@@ -433,6 +470,19 @@ test('sunset roof streaks require a city fix, orange pixels and a warm rim outsi
   }
   const h=await sample();
   assert.equal(h.enemyBarObservation.state,'clear');assert.equal(h.enemyBarDiagnostic.warmTerrain[0].cityRoof,true);
+  // Direct sunlight makes half the inner fragment too bright for the material test.
+  // Measure its rim independently. A single real pink core must still survive.
+  function sunlit(o,c,t){
+    for(let y=2;y<t.h-2;y++)for(let x=2;x<t.w-2;x++)
+      if((x+y)%2===0)t.rgb.splice(3*(t.w*y+x),3,251,105,78);
+  }
+  const bright=await sample(sunlit);
+  assert.equal(bright.enemyBarObservation.state,'clear');
+  assert.equal(bright.enemyBarDiagnostic.warmTerrain[0].measuredInnerMaterial,true);
+  assert.equal((await sample((o,c,t)=>{
+    sunlit(o,c,t);
+    t.rgb.splice(3*(t.w*2+2),3,250,90,90);
+  })).enemyBarObservation.state,'ambiguous');
   for(const change of [
     o=>{o.map.x=-1183;o.map.y=2200;},
     (o,c,t)=>{c.x+=226;t.x+=226;},

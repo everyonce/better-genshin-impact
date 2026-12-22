@@ -11,7 +11,8 @@ function climb() {
 function run(entry, scene, template=true) {
     let clock=1000, frame=163;
     const calls=[];
-    const api={now:()=>clock, sleep:async ms=>{clock+=ms;}, releaseCityStair:async(o,check)=>{
+    const api={now:()=>clock, sleep:async ms=>{clock+=ms;}, releaseCityStair:async(o,check,landmark)=>{
+        assert.equal(landmark,entry.ocr.some(r=>r.text==='Marjorie')?'Marjorie':null);
         assert.equal(o,entry);check();
         if(!template)throw Error('Stair tread template missing');
         calls.push('X');
@@ -20,6 +21,23 @@ function run(entry, scene, template=true) {
         return {...scene,frameId:++frame,timestamp:clock};
     })};
 }
+
+test('the guild railing needs the visible shopkeeper, local pose and a confirmed landing',async()=>{
+    const input=climb();
+    Object.assign(input.map,{x:-902.56,y:2250.83});
+    input.ocr.push({text:'Marjorie',x:1034,y:675});
+    const ground={...input,hud:{...input.hud,climbing:false,groundControls:true}};
+    const ok=run(input,ground);
+    assert.equal((await ok.result).status,'completed');
+    assert.deepEqual(ok.calls,['X']);
+    for(const edit of [v=>v.ocr.pop(),v=>v.map.x-=5,v=>v.hud.interact=true]){
+        const v=structuredClone(input);
+        edit(v);
+        const denied=run(v,ground);
+        await assert.rejects(denied.result);
+        assert.deepEqual(denied.calls,[]);
+    }
+});
 
 test('a single release requires two distinct local grounded frames',async()=>{
     const input=climb(),ground={...input,hud:{...input.hud,climbing:false,groundControls:true}};

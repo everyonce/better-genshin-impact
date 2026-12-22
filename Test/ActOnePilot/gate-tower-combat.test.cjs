@@ -15,6 +15,13 @@ test('a level-one label crossing the quest crop requires an isolated camp threat
  const row={text:'Lv.1',x:186,y:248,width:40,height:20};
  const position={map:'Teyvat',x:-1179.07,y:2192.74},scan={state:'threat',acceptedCount:1};
  assert.equal(campLevelLabel([row],position,scan),true);
+ const flash={version:1,kind:'normal-ground-enemy-observation-v1',state:'ambiguous',
+  reason:'unanchored_bar_shaped_components',candidateCount:1,acceptedCount:0};
+ const raw={x:462,y:464.5},arrow={...raw,kind:'single-hostile-direction-arrow',side:'left'};
+ assert.equal(campLevelLabel([row],position,flash,arrow,[raw]),true);
+ for(const candidates of [[],[raw,raw],[{...raw,x:461}]])
+  assert.equal(campLevelLabel([row],position,flash,arrow,candidates),false);
+ assert.equal(campLevelLabel([row],position,flash,null,[raw]),false);
  for(const rows of [[],[row,row],[{...row,text:'Talk to Katheryne'}],[{...row,text:'Lv.10'}],[{...row,height:60}]])
   assert.equal(campLevelLabel(rows,position,scan),false);
  assert.equal(campLevelLabel([row],position,{state:'unavailable'}),false);

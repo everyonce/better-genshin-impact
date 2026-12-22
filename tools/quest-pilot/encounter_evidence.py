@@ -50,6 +50,14 @@ def _is_png(picture):
 def _selected(request, receipt, rewards):
     """Select bounded combat action pairs, verified reward evidence and named dialogue transitions."""
     result = receipt['details']['result']
+    if request['mission'] == 'navigation':
+        if receipt['status'] == 'completed' and result.get('status') == 'arrived':
+            arrival, pause = result.get('worldArrival'), result.get('pauseProof')
+            if arrival:
+                yield 'bridge-midpoint', arrival['confirmedFrameId']
+            elif pause and pause.get('verified'):
+                yield 'bridge-midpoint', pause['sourceFrameId']
+        return
     if request['mission'] == 'dialogue':
         if result.get('talkTo', request['talkTo']) != request['talkTo']:
             raise ValueError('dialogue speaker differs from request')
@@ -91,10 +99,11 @@ def _selected(request, receipt, rewards):
 class EncounterArchive:
     """Maintain one byte and frame budget across every leg of a launcher instance."""
 
-    def __init__(self, pilot, output, command, save_manifest, *, gate_circuit=False):
+    def __init__(self, pilot, output, command, save_manifest, *, gate_circuit=False, crossing_legs=()):
         self.pilot = pilot.resolve(strict=True)
         self.output = output.resolve(strict=True)
         self.command = command
+        self.crossing_legs = crossing_legs
         self.save_manifest = save_manifest
         self.revision = 0
         self.persisted = -1
@@ -148,7 +157,8 @@ class EncounterArchive:
             rid = None
             try:
                 req = record['request']
-                if not (req.get('mission') == 'dialogue' and req.get('talkTo')
+                if not (req.get('mission') == 'navigation' and leg in self.crossing_legs
+                        or req.get('mission') == 'dialogue' and req.get('talkTo')
                         or req.get('mission') == 'questStep' and req.get('step') in ('actTwoFieldCombat', 'actTwoNativeCombat')):
                     continue
                 if req.get('session') != session:

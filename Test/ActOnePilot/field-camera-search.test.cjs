@@ -113,7 +113,7 @@ function harness(left=false,entry=false) {
         });
         return api.faceRemainingEnemy(fresh,async()=>{captures.push(35);return {frameId:35};});
     }
-    return {moves,captures,source,fresh,post,before,award,receipt,request,run};
+    return {ctx,moves,captures,source,fresh,post,before,award,receipt,request,run};
 }
 
 test('two fresh matching observations and an earned reward admit one camera-only turn, including after adapter refresh', async()=>{
@@ -127,6 +127,22 @@ test('two fresh matching observations and an earned reward admit one camera-only
 });
 
 // R78 frames 99/100 and 103/104 after Kaeya's ground rotation at the tower.
+test('an offscreen warning between legs requests reacquisition at waypoint zero', () => {
+    const h=harness(true,true), o=h.fresh;
+    const detect=h.ctx.actOneExplorationEntryThreat;
+    const request={...h.request,mission:'navigation',objective:'Explore for Adventure Rank',requireMeasuredGround:true};
+    const stop=detect(request,o);
+    assert.equal(stop.reason,'Ground enemy scan did not establish clear ground');
+    assert.equal(stop.nextWaypointIndex,0);
+    for(const edit of [v=>v.ocr=[],v=>v.session='other',v=>delete v.hud.hostileDirectionArrow,
+                       v=>v.hud.captureStamp.capturedAt-=1200,v=>v.hud.objectives=['Talk to Katheryne']]){
+        const next=structuredClone(o);
+        edit(next);
+        assert.equal(detect(request,next),null);
+    }
+    assert.deepEqual(h.moves,[]);
+});
+
 function atWatchtower(h,yaw){
     for(const o of [h.source,h.fresh]){
         o.map={map:'Teyvat',x:-1180.4,y:2196.26,cameraAngle:yaw};

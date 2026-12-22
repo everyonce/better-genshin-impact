@@ -47,6 +47,10 @@ To talk to an NPC at the final waypoint, add `"talkTo": "Amber"` (or the NPC's e
 
 To close an already-open named dialogue menu, set `"resumeNamedDialogue": true` on a single-waypoint exploration route with `talkTo`. Use the NPC's final waypoint and optionally center `startNear` on that point. The controller verifies the visible speaker and farewell, exits the menu, then checks the returned world position within your radius (two units by default) and parks in inventory. A missing menu stops the run before interaction.
 
+If a run stopped before Katheryne displayed her choices, use `"resumeGuildLine": "greeting"` on a single-waypoint visit to her desk. Omit `resumeNamedDialogue` for this scene. Two fresh images must show Katheryne's title, “Ad astra abyssosque!” and “Welcome to the Adventurers' Guild.” BetterGI verifies the Goodbye choice and measures the return to the desk before crediting the visit.
+
+If Goodbye was already selected and she is saying “Farewell, Adventurer,” use `"resumeGuildLine": "farewell"`. This mode verifies the full closing line twice and presses Space once. It records the spoken farewell separately from any menu choice.
+
 The included `routes/mondstadt-city-to-katheryne.json` follows BetterGI's packaged city path to the guild counter. Run it with `--deadline-ms 150000 --save-encounter-frames` to allow time for travel and retain the greeting and farewell captures.
 
 To run the four-leg Mondstadt circuit, enter your game UID when prompted. The route teleports to the city waypoint, walks past the fountain, speaks to Katheryne, and returns to the guild street.
@@ -67,6 +71,58 @@ Open `encounter-evidence.json` beside `worker-result.json` to find frame paths, 
 
 If a retired run stopped immediately after a verified defeat, use `--resume-after-defeat PATH_TO_RUN.rdp` in place of the route arguments and choose a new `--progress` path. The launcher checks the native receipt, experience award, clear field, original game lifetime, and remaining waypoints. It starts from the measured post-fight position and preserves the original run's evidence.
 
+## Repeat the patrol unattended
+
+Open the game world or inventory in the 1920 × 1080 English client inside BetterGI RDP. From the repository root, start the patrol with this command. It keeps playing until you stop it. Add `--laps 3` for a finite test.
+
+```powershell
+python -B tools/quest-pilot/run-rdp-patrol.py --allow-field-combat --allow-dialogue `
+  --keep-session-private --expected-uid (Read-Host "Genshin UID") `
+  --output "artifacts/patrol-$(Get-Date -Format yyyyMMdd-HHmmss)"
+```
+
+Every lap visits the tower, talks to Katheryne, selects Goodbye, and returns to the gate. BetterGI fights if the archer is present. Only a witnessed experience award followed by clear ground counts as a defeat.
+
+| Travel option | Tower to guild and back | Checkpoints per lap |
+| --- | --- | --- |
+| `--travel waypoints` (default) | Teleport into the city, walk past the fountain to the guild, then teleport back to the gate. | 12 |
+| `--travel bridge` | Walk both ways. Verify the character's position at midspan in both directions. | 28 |
+| `--travel alternate` | Play two waypoint laps and one bridge lap, then repeat. | 12, 12, 28 |
+
+A new run starts with a teleport to the gate. Add `--walk-from-gate` if already there. The GPU model stays loaded for two waypoint laps or one longer bridge lap. BetterGI then pauses in inventory and starts the next batch in the same game.
+
+For longer runs on SIREN, add `--laps-per-load 6`. In this mode the same model can guide both travel paths. At each gate return, BetterGI pauses in inventory. It starts another lap with the resident model if there is storage for its evidence and time for every leg at its full timeout. It also reserves three minutes for verification and cleanup. Otherwise it ends the RDP job early. The supervisor can then start a fresh batch in the same game. `live.travel` identifies the path currently being played. `PARK` takes effect at the next verified gate return.
+
+### Tell whether it is playing
+
+Open `status.json` in the output directory. To verify movement, check that `live.gameFrameId` advances and `live.position` changes between readings. Position is unavailable on menus. `live.gpu` reports the last frame seen by the model and the time from capture to publication of a suggestion. Individual input receipts record when the key was released.
+
+`--keep-session-private` checks the physical console and the owned RDP window every three seconds. The `desktop` section shows when each state was confirmed. The supervisor requests a lock or minimizes RDP if needed.
+
+### Pause or stop
+
+- Create a file named `PARK` in the output directory to finish the batch and stay at the gate in inventory.
+- Create `STOP` there to withhold further commands. An input already in flight may finish. Check the final receipt.
+- Both patrols take the dirt track between the tower rocks. At the known rock face, BetterGI can open the map and teleport to the gate even if it cannot establish a safe drop.
+- If a movement image expires before the key goes down, BetterGI looks again and decides whether to walk from the new image. A persistent minimap loss allows one fresh inspection from verified inventory. These rechecks resume at the first uncompleted waypoint.
+- A late, ambiguous light at a confirmed waypoint can trigger a pause in inventory. The next leg needs a fresh view before it can move.
+- If camera steering fails to converge, the supervisor may start a fresh lap once after verifying that the native pilot is idle and the same account is paused in inventory. That resets `currentStreak` and increments `recoveries`.
+- On an unknown screen, ownership change, low disk space, or unresolved command, inspect the recorded leg and reason before restarting. Each run uses its own output directory.
+
+Local screenshots include the game UID. Keep them out of Git. The supervisor preserves combat and failed batches, the first batch and the two latest batches. Older routine PNGs expire after verification. Their positions, inputs, OCR, and image hashes remain available.
+
+### Replay recognition on local images
+
+Use the same saved 1920 × 1080 PNGs for each profile. Set `BETTERGI_PATROL_IMAGES` to their directory. Choose `cpu`, `cpu4`, or `directml` with `BETTERGI_REPLAY_ENGINE`. For DirectML, also set `BETTERGI_REPLAY_ADAPTER` to the exact GPU name.
+
+To investigate a missed control, set `BETTERGI_PATROL_CROP` to its `x,y,width,height` in screen pixels. The test enlarges this rectangle threefold, as the live listener does, and saves its coordinates beside the measurements. Leave it unset to check the account footer.
+
+```powershell
+dotnet test Test/BetterGenshinImpact.UnitTest --filter FullyQualifiedName~PatrolImageReplay
+```
+
+Each profile saves its own local JSON with image hashes, warmup time, and per-image text and timing. Compare matching hashes and recognition results before comparing speed. The output contains game account information.
+
 ## Test the full gate round trip
 
 Use the existing minimized BetterGI RDP session with Genshin in the foreground there. The English party calibration expects Amber in slot 2 and Kaeya in slot 3. This preset enables the GPU navigation adviser, continuous travel and the encounter archive. It allows 270 seconds per leg by default. Both gameplay permissions are explicit.
@@ -79,7 +135,7 @@ python -B tools/quest-pilot/run-rdp-route.py --watchtower-roundtrip `
 
 The seven legs start at the gate, follow the tower road, teleport to the city, pass the fountain, visit Katheryne, walk back to the guild street and teleport to the gate. The pilot uses verified inventory pauses for combat and map transitions. A kill with newly observed Character EXP can earn one extra navigation request for that interruption, up to two per leg.
 
-Exit code 0 requires all ten checkpoints, an aimed tower defeat with new EXP and clear ground, a named conversation and a measured gate return in one pilot session. The worker writes the supporting frame numbers to `gateCircuit` in `worker-result.json`. If the camp was empty, the pilot can finish the journey but the test exits with code 2 and records `canonicalStatus` as `arrived`. It never borrows a prior kill. Allow the archer to respawn before repeating the test. The full preset retains up to 32 encounter frames and 64 MiB across all legs. Recordings include your in-game account ID.
+Exit code 0 requires all twelve checkpoints, an aimed tower defeat with new EXP and clear ground, a named conversation and a measured gate return in one pilot session. The worker writes the supporting frame numbers to `gateCircuit` in `worker-result.json`. If the camp was empty, the pilot can finish the journey but the test exits with code 2 and records `canonicalStatus` as `arrived`. It never borrows a prior kill. Allow the archer to respawn before repeating the test. The full preset retains up to 32 encounter frames and 64 MiB across all legs. Recordings include your in-game account ID.
 
 ## Test the Mondstadt watchtower
 

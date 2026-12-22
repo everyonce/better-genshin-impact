@@ -1,0 +1,22 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1162,
+    "y": 2195,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1148,
+      "y": 2193
+    },
+    {
+      "map": "Teyvat",
+      "x": -1120.64,
+      "y": 2190.83
+    }
+  ],
+  "provenance": "Continue down the tower road to the gate waypoint."
+}

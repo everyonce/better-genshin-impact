@@ -63,6 +63,40 @@ function gridRun(before,stationary,after,req=grid){
     return {inputs,result:mission.runQuestStep(req.step,before,api,async()=>{
         const next=updates.shift();t=Math.max(t,next.timestamp);return next;},req)};
 }
+for(const [name,x,y,angle,tx,ty,selected] of [
+    ['Katheryne under the canopy',-913.6,2233.7,64,-913.51,2232.67,true],
+    ['the rail above the fountain',-875.4,2272,52,-882.15,2262.4],
+    ['guild stairs',-918,2235,326,-920,2237],
+    ['sunset over the city walls',-1121.9,2190.8,176,-1120.64,2190.83],
+    ['standing on the waypoint',-1120.64,2190.83,176,-1120.64,2190.83]
+])test('get a clear view of the ground at '+name,async()=>{
+    const req = {...grid,waypoints:[{map:'Teyvat',x:tx,y:ty}]};
+    function desk(id,time,state){
+        const f = gridFrame(id,time,angle,state);
+        Object.assign(f.map,{x,y});
+        if(selected) {
+            f.hud.interact=true;
+            f.ocr.push({text:'F',x:1094,y:518,height:42},{text:'Katheryne',x:1211,y:519,height:43});
+        }
+        return f;
+    }
+    for (const scene of ['clear','ambiguous','turned','bar',...(selected?['different npc']:[])]) {
+        const pair = desk(59,1160), after = desk(60,1500,scene==='ambiguous'?'ambiguous':'clear');
+        if (scene==='different npc') pair.ocr.at(-1).text='Cyrus';
+        if (scene==='turned') after.map.cameraAngle += 15;
+        if (scene==='bar') Object.assign(pair.hud.enemyBarDiagnostic.fieldCandidates[0],
+            {width:50,height:5,rectangularity:.9});
+        const check = gridRun(desk(58,1000),pair,after,req);
+        if (scene==='bar'||scene==='different npc') {
+            await assert.rejects(check.result);
+            assert.deepEqual(check.inputs,[]);
+        } else {
+            const result = await check.result;
+            assert.deepEqual(check.inputs,['lower']);
+            assert.equal(result.measuredClear,scene==='clear');
+        }
+    }
+});
 test('stationary sunset at the city teleport can lower the view but never walk from roof fragments',async()=>{
     const req={...grid,waypoints:[{map:'Teyvat',x:-882.15,y:2262.4}]};
     function city(id,time,state){

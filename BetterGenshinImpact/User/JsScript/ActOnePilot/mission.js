@@ -59,22 +59,83 @@ var ActOneMission = (function () {
                 !(c.width>=16&&c.width/c.height>=3&&c.rectangularity>=.65);
         });
     }
+    // Use the walking bearing only on the streets and bridge where the minimap cone
+    // is unreliable. Clip to the measured centerline outside the open guild street.
+    var marketAndBridge=[
+        [-881.6,2264.2],[-893,2257.1],[-902,2244],[-911.31,2240.56],[-913.51,2232.67],[-920,2237],
+        [-925.9,2233.1],[-937.3,2227.9],[-962.6,2216.7],[-999.8,2198.8],[-1052.1,2171.9],[-1100,2190],[-1120.64,2190.83]
+    ];
+    function nearPath(p, points) {
+        if(p.map!=='Teyvat')return false;
+        for(var i=1;i<points.length;i++) {
+            var a=points[i-1],b=points[i];
+            var x=p.x-a[0],y=p.y-a[1],dx=b[0]-a[0],dy=b[1]-a[1];
+            var t=Math.max(0,Math.min(1,(x*dx+y*dy)/(dx*dx+dy*dy)));
+            if(Math.hypot(x-t*dx,y-t*dy)<3)return true;
+        }
+        return false;
+    }
+    function withinMarketWalk(p) {
+        return p.map==='Teyvat'&&(Math.hypot(p.x+902,p.y-2246)<16||nearPath(p,marketAndBridge));
+    }
+    // Heading over the rail is unreliable. Use this centerline for a camera look only.
+    var fountainDescent=[[-867.68,2281.37],[-882.15,2262.4]];
     // At the city teleport the player already faces the fountain. Roof tiles can
     // obscure that view at sunset, so check a lower view of the same street.
     function cityRoofLook(o,target){
         var p=o.map,items=o.hud.enemyBarDiagnostic&&o.hud.enemyBarDiagnostic.fieldCandidates;
-        return p.map==='Teyvat'&&Math.hypot(p.x+867.68,p.y-2281.37)<=5&&
+        // A low sun can tint the distant skyline red along the entire bridge approach.
+        // When already at a waypoint, yaw toward that point is undefined.
+        if(withinMarketWalk(p)&&withinMarketWalk(target)&&
+            (Math.hypot(p.x-target.x,p.y-target.y)<=2||Math.abs(waypointHeadingError(p,target))<=12)&&
+            Array.isArray(items)&&items.length>0&&items.every(c=>c&&Number.isFinite(c.y)&&c.y>=30&&c.y<=540))return true;
+        // At the guild stairs, two turns can leave the sunset stalls centered.
+        // The same stationary-pair and threat checks also apply to this downward look.
+        if(Math.hypot(p.x+918,p.y-2235)<=7 && Math.hypot(target.x+920,target.y-2237)<=1) {
+            return p.map==='Teyvat' && target.map==='Teyvat' && Math.abs(waypointHeadingError(p,target))<=12 &&
+                Array.isArray(items) && items.length>0 && items.every(c=>c.y>=30 && c.y<=540);
+        }
+        return p.map==='Teyvat'&&(Math.hypot(p.x+867.68,p.y-2281.37)<=5||nearPath(p,fountainDescent))&&
             target.map==='Teyvat'&&Math.hypot(target.x+882.15,target.y-2262.4)<=1&&
             Math.abs(waypointHeadingError(p,target))<=8&&Array.isArray(items)&&items.length>0&&
-            items.every(c=>c.y>=30&&c.y<900&&(c.y<400&&c.width<=20&&c.height<=10||
+            items.every(c=>c.y>=30&&c.y<900&&(c.y<400&&c.width<=24&&c.height<=10||
                 c.width<=8&&c.height<=7||c.width<=40&&c.height<=20&&c.rectangularity<=.5&&
                 Math.abs(Math.hypot(c.x-960,c.y-540)-495)>55));
     }
+    // These fragments justify pausing or looking for a clear view, never walking.
+    function fieldNeedsRelook(request,image,now) {
+        if(!relookField(image,request,now,false))return false;
+        var h=image.hud,scan=h.enemyBarObservation;
+        return scan.state==='ambiguous'&&scan.reason==='unanchored_bar_shaped_components'&&scan.acceptedCount===0&&
+            Number.isInteger(scan.candidateCount)&&scan.candidateCount>=1&&scan.candidateCount<=64&&gridRelookFragments(h)&&
+            h.health.current>=h.health.max*.85;
+    }
+    // A flame can enter the last image after both native arrivals. Keep the waypoint,
+    // release all controls and hand off through inventory as for a failed second scan.
+    function pauseAtArrival(request, result, image, now) {
+        var target=request.waypoints[request.waypoints.length-1], proof=result.worldArrival;
+        if(request.objective!=='Explore for Adventure Rank'||request.talkTo||request.groundHandoff!=='world'||
+            !request.requireMeasuredGround||result.status!=='arrived'||result.nextWaypointIndex!==request.waypoints.length||
+            !target||target.map!=='Teyvat'||!proof||!proof.waypoint||
+            proof.session!==request.session||proof.waypoint.map!==target.map||proof.waypoint.x!==target.x||
+            proof.waypoint.y!==target.y||!Number.isInteger(proof.arrivalFrameId)||!Number.isInteger(proof.confirmedFrameId)||
+            proof.arrivalFrameId<=request.expectedFrameId||proof.confirmedFrameId<=proof.arrivalFrameId||
+            !fieldNeedsRelook(request,image,now)||image.frameId<=proof.confirmedFrameId) return false;
+        return Math.hypot(image.map.x-target.x,image.map.y-target.y)<=2;
+    }
     async function waypointRelook(r,o,api,observe){
         var grid=r.step==='explorationWaypointRelook',target=r.waypoints[0],lastError,dx;
+        // At the counter Katheryne's red canopy can require a lower view even while
+        // her prompt is selected. Allow pitch only, with the same stationary pair.
+        // Talking to her still requires the later independent clear scan.
+        function canLookWithPrompt() {
+            return grid&&cityRoofLook(o,target)&&
+                Math.hypot(target.x+913.51,target.y-2232.67)<1&&
+                Math.hypot(o.map.x-target.x,o.map.y-target.y)<=2&&namedNpcPrompt(o,'Katheryne').selected;
+        }
         function checkSource(){
             if(grid&&api.now()+180>=r.createdAt+r.deadlineMs)throw new Error('Exploration waypoint look deadline reached');
-            if(!relookField(o,r,api.now(),false)||o.hud.interact||Math.hypot(o.map.x-target.x,o.map.y-target.y)<.75)
+            if(!relookField(o,r,api.now(),false)||(o.hud.interact&&!canLookWithPrompt())||(Math.hypot(o.map.x-target.x,o.map.y-target.y)<.75&&!(grid&&cityRoofLook(o,target))))
                 throw new Error('Waypoint relook requires the current healthy field and no selected interaction');
             var scan=o.hud.enemyBarObservation;
             if(scan.state!=='ambiguous'||scan.reason!=='unanchored_bar_shaped_components'||scan.acceptedCount!==0||
@@ -98,6 +159,8 @@ var ActOneMission = (function () {
         var lowerView=grid&&cityRoofLook(start,target)&&cityRoofLook(o,target);
         if(Math.abs(lastError)<=8&&!lowerView)return {status:'completed',step:r.step,talkTo:r.talkTo,waypoint:target,turnSent:false,
             measuredClear:false,reason:'Camera already faces the waypoint',frameId:o.frameId};
+        if(!lowerView&&(o.hud.interact||grid&&start.hud.interact))
+            throw new Error('Selected interaction needs a stationary downward look');
         dx=lowerView?0:navigationTurnPixels(lastError);
         if(lowerView)await api.lowerCityView(o,checkSource);
         else await api.rotate(dx,checkSource);
@@ -108,7 +171,9 @@ var ActOneMission = (function () {
         // There is no pitch sensor. Only an unambiguous fresh scan while the
         // original heading and HP hold establishes that the look helped.
         var improved=fresh&&(lowerView?
-            Math.abs(waypointHeadingError(after.map,target))<=8&&after.hud.health.current===o.hud.health.current&&
+            Math.abs((after.map.cameraAngle-o.map.cameraAngle+540)%360-180)<=4&&
+            (Math.hypot(o.map.x-target.x,o.map.y-target.y)<=2||
+                Math.abs(waypointHeadingError(after.map,target))<=Math.max(8,Math.abs(lastError)))&&after.hud.health.current===o.hud.health.current&&
             after.hud.health.max===o.hud.health.max&&['clear','threat'].includes(after.hud.enemyBarObservation.state):
             Math.abs(waypointHeadingError(after.map,target))<=Math.abs(lastError)-3);
         var result={status:'completed',step:r.step,talkTo:r.talkTo,waypoint:target,turnSent:true,dx:dx,
@@ -162,11 +227,16 @@ var ActOneMission = (function () {
         return !!(o&&o.session===session&&Number.isFinite(o.timestamp)&&now>=o.timestamp&&now-o.timestamp<=3000&&o.map&&o.map.map==='Teyvat'&&h&&h.world&&h.groundControls&&!h.climbing&&!h.auto&&!h.dialogueReady&&!h.choice&&!h.bigMap&&!h.journal&&p&&p.max===4015&&p.current>=entryHealth&&p.current<=p.max&&Array.isArray(h.enemyBars)&&!h.enemyBars.length);
     }
     // The low masonry wall beside the Cyrus stairs was inspected in city-cyrus-01 frame 163.
+    // At the low guild railing the named shopkeeper serves as the landing landmark.
+    function guildRailLandmark(o) {
+        return !!(o&&o.map&&o.map.map==='Teyvat'&&Math.hypot(o.map.x+902.56,o.map.y-2250.83)<=1&&
+            Array.isArray(o.ocr)&&o.ocr.filter(r=>r.text==='Marjorie'&&r.x>=780&&r.x<=1320&&r.y>=550&&r.y<=780).length===1);
+    }
     function cityStairClimbSource(o, session, now) {
         var h=o&&o.hud,m=o&&o.map,hp=h&&h.health;
         if(!o||o.session!==session||!Number.isInteger(o.frameId)||!Number.isFinite(o.timestamp)||
             now<o.timestamp||now-o.timestamp>1000||o.fastSample||o.mapPositionInherited||
-            !m||m.map!=='Teyvat'||!(Math.hypot(m.x+836.08,m.y-2198.67)<=1.5)||
+            !m||m.map!=='Teyvat'||!(guildRailLandmark(o)||Math.hypot(m.x+836.08,m.y-2198.67)<=1.5)||
             !h||h.world!==true||h.climbing!==true||h.groundControls!==false||
             h.auto||h.journal||h.bigMap||h.dialogueReady||h.choice||h.tutorialStep||h.interact||
             h.loading||h.unknownHud||h.swimming||h.lowHealth||!hp||hp.max!==4015||
@@ -270,7 +340,7 @@ var ActOneMission = (function () {
                 typeof api.runActTwoNavigationWithPause!=='function')
                 return {status:'stopped',reason:'Finite Act II navigation and pause wrapper required'};
             return api.runActTwoNavigationWithPause(observation,observe,function(field){return runNavigation(request,field,api,observe,true);},
-                request.groundHandoff ? continuousGround : null);
+                request.groundHandoff ? continuousGround : null, fieldNeedsRelook);
         }
         var lisaObjective=request&&request.objective==='Meet Lisa at the temple';
         if(lisaObjective&&!protectedLisa) {
@@ -286,6 +356,43 @@ var ActOneMission = (function () {
         var began = api.now(), initialHealth = observation.hud.health, totalInputMs = 0, turns = 0, movements = 0;
         var current = observation, afterForward = null, stalled = 0, turnAttempts = 0, jumpRecoveries = 0, climbReleases=0, climbSteps=0, climbEpisodeSteps=0, climbLimit=null, climbIsVerified=false, waypointIndex=0;
         var lastMeasured=null, refreshFrames=[], fountainFrames=[];
+        var mapFixes=[];
+        // Wait on foot when the minimap briefly loses position, as it can under the city gate.
+        // Resume only after two new scans agree on a nearby location and clear ground.
+        async function regainPosition(target) {
+            if(!exploring || !request.groundHandoff || !lastMeasured ||
+                !refreshableField(lastMeasured,target) || mapFixes.length>=2)return false;
+            function sameWalker(o,previous) {
+                var h=o&&o.hud,hp=h&&h.health,was=lastMeasured.hud.health;
+                return !!(o && o.session===request.session && !o.fastSample && !o.mapPositionInherited &&
+                    freshGroundScanIdentity(o,api.now()) && o.frameId>previous.frameId &&
+                    h.captureStamp.capturedAt>previous.hud.captureStamp.capturedAt &&
+                    namedDialogueAccount(o,request.expectedUid) && validHealth(hp) &&
+                    hp.current===was.current && hp.max===was.max && !h.lowHealth && h.groundControls===true &&
+                    !h.auto && !h.dialogueReady && !h.choice && !h.climbing && !h.swimming &&
+                    !h.bigMap && !h.journal && !h.objectiveChanged && !h.loading && !h.unknownHud &&
+                    !h.tutorialStep && !(h.enemyBars||[]).length);
+            }
+            var lost=current.frameId,fix=null,previous=lastMeasured;
+            for(var n=0;n<=4;n++){
+                if(!sameWalker(current,previous))return false;
+                if(current.map===null) {
+                    if(current.hud.enemyBarObservation.state!=='unavailable')return false;
+                    fix=null;
+                } else {
+                    if(!refreshableField(current,target) || groundScanStopReason(current,api.now()) ||
+                        Math.hypot(current.map.x-lastMeasured.map.x,current.map.y-lastMeasured.map.y)>10)return false;
+                    if(fix && Math.hypot(current.map.x-fix.map.x,current.map.y-fix.map.y)<=.5) {
+                        mapFixes.push({lost:lost,located:fix.frameId,confirmed:current.frameId});
+                        return true;
+                    }
+                    fix=current;
+                }
+                if(n===4 || api.now()+1200>=began+request.deadlineMs)return false;
+                api.checkStop();await api.sleep(100);api.checkStop();
+                previous=current;current=await observe();
+            }
+        }
         function refreshableField(frame,target) {
             var h=frame.hud;
             return safeTransientFrame(frame) && validHealth(h.health) && h.health.current/h.health.max>=.85 &&
@@ -353,11 +460,14 @@ var ActOneMission = (function () {
                 current&&current.hud&&current.hud.groundControls!==true?'Lisa navigation requires confirmed ground controls':
                 'Enemy bar present during Lisa navigation');
         }
+        var headingSamples=[];
         async function stop(reason) {
             if (useAdviser) api.gpuAdviserStopped(current,reason);
             var result={ status: 'stopped', reason: reason, nextWaypointIndex: waypointIndex, inputMs: totalInputMs, turns: turns, movements: movements, jumpRecoveries: jumpRecoveries, climbSteps:climbSteps, climbReleases:climbReleases };
+            if (headingSamples.length) result.walkedHeadings=headingSamples;
             if (refreshFrames.length) result.passiveGroundRefreshFrames=refreshFrames.slice();
             if (fountainFrames.length) result.fountainRecheckFrames=fountainFrames.slice();
+            if (mapFixes.length) result.mapFixes=mapFixes;
             if (reason==='Clear ground capture expired after passive refresh')
                 result.expiredGroundCapture={frameId:current.frameId,capturedAt:current.hud.captureStamp.capturedAt,checkedAt:api.now()};
             if(/health|stalled|deadline/i.test(reason)&&typeof api.pauseWorldInventory==='function') {
@@ -396,6 +506,7 @@ var ActOneMission = (function () {
         try {
         for (var w = 0; w < request.waypoints.length; w++) {
             waypointIndex = w;
+            var lastError=0, reversals=0, walkedHeading=null, probed=false, measuring=false;
             var target = request.waypoints[w];
             if (useAdviser) api.setGpuAdviserWaypoint(target);
             var namedFinal = typeof request.talkTo === 'string' && w === request.waypoints.length - 1;
@@ -403,6 +514,10 @@ var ActOneMission = (function () {
                 api.checkStop();
                 if (api.now() - began >= request.deadlineMs) return stop('Navigation deadline reached');
                 if (climbSteps >= 12 && current && current.hud && !current.hud.climbing) return stop('Navigation-wide climb hold limit reached');
+                if(current && current.map===null && request.groundHandoff) {
+                    if(await regainPosition(target))continue;
+                    return stop('Minimap position not confirmed while stationary');
+                }
                 if (!safeTransientFrame(current)&&!statueHealingApproach(request,current)) return stop('Dialogue, objective, low-health, or missing navigation evidence');
                 if(exploring&&!statueHealingApproach(request,current)&&current.hud.health&&current.hud.health.current/current.hud.health.max<0.85)return stop('Exploration health threshold reached');
                 if(exploring&&current.hud.climbing&&climbReleases===0&&typeof api.releaseClimb==='function') {
@@ -560,12 +675,29 @@ var ActOneMission = (function () {
                 if (investigating && current.hud.interact) return stop('Interaction available');
                 var arrivalRadius=(statueHealingApproach(request,current)||request.objective==='Offer the Anemoculus to the Statue'||request.objective==='Talk to the informant'||request.objective==='Speak to Lynn'||request.objective==='Give the Chicken-Mushroom Skewer to Lynn')?0.5:guildObjective?2:request.objective==='Clear out the nearby hilichurl camp'?3:
                     ['Go to the Knights of Favonius Headquarters','Enter the Knights of Favonius Headquarters','Talk to Amber','Talk to Kaeya','Talk to Lisa','Enter the temple'].indexOf(request.objective)>=0?2:5;
+                // Leave 0.25 map units for localization jitter during the independent arrival checks.
+                if (request.groundHandoff && w === request.waypoints.length - 1)
+                    arrivalRadius = Math.min(arrivalRadius, 1.75);
                 if (namedFinal) arrivalRadius = Math.min(arrivalRadius, .75);
-                if ((!investigating || namedFinal) && distance <= arrivalRadius) { afterForward = null; stalled = 0; break; }
                 if (distance > 150) return stop('Waypoint farther than the allowed local segment');
                 if (afterForward) {
                     var moved = Math.hypot(current.map.x - afterForward.x, current.map.y - afterForward.y);
                     if (moved > 25) return stop('Map position jumped');
+                    if (measuring) {
+                        var along=bearing(afterForward,current.map);
+                        var closer=Math.hypot(afterForward.x-target.x,afterForward.y-target.y)-distance;
+                        var agrees=walkedHeading===null || Math.abs((along-walkedHeading+540)%360-180)<=12;
+                        // On the final approach, a useful step may be shorter than one map unit.
+                        var minimum=Math.hypot(afterForward.x-target.x,afterForward.y-target.y)<=4 ? .5:1;
+                        var useful=moved>=minimum && moved<=4 && closer/moved>=.8 && agrees;
+                        walkedHeading=useful ? along : null;
+                        headingSamples.push({from:afterForward.groundWitness.frameId,to:current.frameId,
+                            measured:along,minimap:current.map.cameraAngle,moved:moved,closer:closer,used:useful});
+                        measuring=false;
+                    }
+                }
+                if ((!investigating || namedFinal) && distance <= arrivalRadius) { afterForward = null; stalled = 0; break; }
+                if (afterForward) {
                     stalled = moved < afterForward.minProgress ? stalled + 1 : 0; afterForward = null;
                     if (stalled >= 3) {
                         if(lisaObjective) return stop('Lisa navigation disables jump recovery');
@@ -587,11 +719,26 @@ var ActOneMission = (function () {
                 if (markerApproach && !current.hud.worldMarker) return stop('Unique crystal marker unavailable');
                 var markerError = markerApproach ? current.hud.worldMarker.x - 960 : 0;
                 var diff = markerApproach ? -markerError * 0.08 : waypointHeadingError(current.map,target);
+                // Shop icons can obscure the minimap cone on the surveyed guild street.
+                // After repeated reversals take one short probe, then verify displacement
+                // on every step. Turns still use the native deadline and convergence limit.
+                var street=exploring && request.requireMeasuredGround && !namedFinal && !current.hud.interact &&
+                    current.hud.groundControls && !current.fastSample && !current.mapPositionInherited &&
+                    withinMarketWalk(current.map) && withinMarketWalk(target);
+                if(!street)walkedHeading=null;
+                if(walkedHeading!==null)diff=(walkedHeading-bearing(current.map,target)+540)%360-180;
+                if(Math.abs(diff)>40 || !street || !turnAttempts)reversals=0;
+                else if(diff*lastError<0 && Math.abs(lastError)<40)reversals++;
+                lastError=diff;
+                var probe=street && !probed && reversals>=3 && !stalled;
+                if(probe){probed=true;diff=0;}
                 var magnitude = Math.abs(diff);
                 if (magnitude > (/^Talk to Kaeya/.test(request.objective)?3:8)) {
                     if (++turnAttempts > 16) return stop('Camera did not converge');
                     if(lisaUnsafe(current)) return stop(lisaUnsafeReason(current));
-                    var rotateStart = api.now(); await api.rotate(navigationTurnPixels(diff));
+                    var pixels=walkedHeading===null ? navigationTurnPixels(diff) : Math.max(-350,Math.min(350,Math.round(-10*diff)));
+                    var rotateStart = api.now(); await api.rotate(pixels);
+                    if(walkedHeading!==null)walkedHeading=normalize(walkedHeading+pixels/10);
                     totalInputMs += api.now() - rotateStart; turns++;
                     await api.sleep(180); current = await observe(); continue;
                 }
@@ -599,15 +746,26 @@ var ActOneMission = (function () {
                 var held = Math.floor(Math.min(request.objective==='Talk to the informant'&&distance<3?100:markerApproach || distance < 10 ? 250 : 800, request.deadlineMs - (api.now() - began)));
                 var travelHeld = travelHoldMs(request.objective, distance, arrivalRadius, request.deadlineMs - (api.now() - began));
                 if (travelHeld !== null) held = travelHeld;
+                // A short tap can animate a step without measurable travel. On verified
+                // ground give the next attempt enough time to move, within the same retry budget.
+                if (exploring && request.requireMeasuredGround && stalled>0 && !namedFinal &&
+                    !current.hud.interact && current.hud.groundControls && distance-arrivalRadius<2) {
+                    held=Math.min(request.deadlineMs-(api.now()-began), Math.max(held, stalled===1 ? 180 : 250));
+                }
                 // Slow the last few units, including quest routes that normally use fixed holds.
                 if (namedFinal && namedDistance <= 5)
                     held = Math.min(held, Math.max(60, Math.floor((distance-arrivalRadius)/6*1000)));
+                measuring=probe || walkedHeading!==null;
+                if(measuring)held=Math.min(held,400);
                 if (held <= 0) return stop('Navigation deadline reached');
                 if(exploring&&typeof api.releaseClimb==='function'&&current.hud.groundControls&&!current.hud.climbing&&request.deadlineMs-(api.now()-began)<held+6500) return stop('Navigation stopped before movement to reserve incidental-climb recovery time');
                 if(lisaUnsafe(current)) return stop(lisaUnsafeReason(current));
+                // Only the guard immediately before key-down throws this exact object.
+                // An OS error after starting a press must never cause an automatic replay.
+                var withheld=null;
                 // The GPU may shorten this particular approved forward hold. Rotation, recovery and other input remain native.
                 var stream=null;
-                if (useAdviser && stalled===0 && current.session===request.session &&
+                if (useAdviser && !measuring && stalled===0 && current.session===request.session &&
                     current.hud.groundControls===true && !current.hud.climbing && !current.mapPositionInherited &&
                     !current.hud.interact && !current.hud.loading && !current.hud.unknownHud && !current.hud.swimming &&
                     !current.hud.choice && !current.hud.dialogueReady && !current.hud.tutorialStep && !current.hud.auto &&
@@ -615,8 +773,10 @@ var ActOneMission = (function () {
                     namedDialogueAccount(current,api.gpuAdviserUid) && groundScanStopReason(current,api.now())===null) {
                     stream={frame:current,target:target,nativeMs:held,routeDeadline:began+request.deadlineMs,
                         guard:function(){
-                            if(groundScanStopReason(current,api.now()) || api.now()>=began+request.deadlineMs)
-                                throw new Error('Measured navigation frame expired before forward');
+                            if(groundScanStopReason(current,api.now()) || api.now()>=began+request.deadlineMs) {
+                                withheld=new Error('Measured navigation frame expired before forward');
+                                throw withheld;
+                            }
                         }};
                     held=api.gpuAdvisedForwardMs(current,target,held,stream);
                     var adviceScan=groundScanStopReason(current,api.now());
@@ -628,8 +788,24 @@ var ActOneMission = (function () {
                     if (api.now()-began+held>request.deadlineMs)
                         return stop('Measured navigation frame expired before forward');
                 }
+                var inputStarted=api.now(),actualHeld;
+                try {
+                    actualHeld=await api.forward(held,stream);
+                } catch(error) {
+                    if(!withheld || error!==withheld) throw error;
+                    if(stream.entryDecision) {
+                        stream.entryDecision.status='rejected';
+                        stream.entryDecision.reason='ground_guard_withheld';
+                        stream.entryDecision.holdMs=0;
+                    }
+                    if(api.now()>=began+request.deadlineMs)return stop('Navigation deadline reached');
+                    var expired=groundScanStopReason(current,api.now());
+                    if(!expired)throw error;
+                    expired=await refreshExpiredGround(expired,target);
+                    if(expired)return stop(expired);
+                    continue;
+                }
                 afterForward = { x: current.map.x, y: current.map.y, minProgress: travelHeld === null ? 0.5 : Math.min(0.5, held / 1000), groundWitness: current.hud.groundControls&&!current.hud.climbing?current:null, groundWitnessAt: request.requireMeasuredGround?scanCheckedAt:null };
-                var inputStarted=api.now(),actualHeld=await api.forward(held,stream);
                 if(stream && Number.isFinite(actualHeld)){
                     afterForward.minProgress=Math.min(0.5,actualHeld/1000);
                     totalInputMs+=actualHeld;
@@ -639,8 +815,10 @@ var ActOneMission = (function () {
             }
         }
         var arrival={ status: 'arrived', nextWaypointIndex: request.waypoints.length, inputMs: totalInputMs, turns: turns, movements: movements, jumpRecoveries: jumpRecoveries, climbSteps:climbSteps, climbReleases:climbReleases };
+        if (headingSamples.length) arrival.walkedHeadings=headingSamples;
         if (refreshFrames.length) arrival.passiveGroundRefreshFrames=refreshFrames.slice();
         if (fountainFrames.length) arrival.fountainRecheckFrames=fountainFrames.slice();
+        if (mapFixes.length) arrival.mapFixes=mapFixes;
         return arrival;
         } finally {
             if (useAdviser) api.setGpuAdviserWaypoint(null);
@@ -685,48 +863,95 @@ var ActOneMission = (function () {
     }
     // The game can hide Auto during its keyboard-choice tutorial. Match the named scene and
     // the actual three pieces of UI evidence: the tutorial, option rows, and aligned F marker.
-    function keyboardFarewell(frame, request) {
+    // Verify the speaker, title and complete greeting or farewell before resuming dialogue.
+    function guildLine(o,request,now,closing) {
+        var h=o&&o.hud,t=h&&h.captureStamp;
+        function centered(text,y) {
+            // The final period can disappear against the guild's sunlit wall.
+            function readsLine(r) {
+                var label=String(r.text).replace(/, */g,', ');
+                return label===text||text.endsWith('.')&&label===text.slice(0,-1);
+            }
+            return o.ocr.filter(r=>readsLine(r)&&r.width>100&&Math.abs(r.x+r.width/2-960)<=30&&
+                Math.abs(r.y-y)<=12).length===1;
+        }
+        return request.talkTo==='Katheryne'&&o&&o.session===request.session&&o.map===null&&
+            Array.isArray(o.ocr)&&o.ocr.every(Boolean)&&namedDialogueAccount(o,request.expectedUid)&&
+            t&&t.session===o.session&&Number.isInteger(t.frameId)&&t.frameId===o.frameId&&
+            t.source==='game-capture-start'&&Number.isFinite(t.capturedAt)&&now>=t.capturedAt&&now-t.capturedAt<=1000&&
+            h.world===false&&!h.health&&!h.bigMap&&!h.journal&&!h.choice&&!h.loading&&!h.tutorialStep&&!h.unknownHud&&
+            h.auto===true&&h.dialogueReady===true&&centered('Katheryne',850)&&
+            centered("Receptionist, Adventurers' Guild",893)&&
+            (closing?centered("Farewell, Adventurer, and thank you for supporting the Adventurers' Guild.",925):
+                centered('Ad astra abyssosque!',929)&&
+                centered("Welcome to the Adventurers' Guild.",965));
+    }
+    function keyboardFarewell(frame, request, waitingForMarker) {
         var h=frame&&frame.hud, rows=frame&&frame.ocr;
         if(!h||frame.session!==request.session||frame.map!==null||h.world!==false||h.health||h.journal||h.bigMap||
             h.tutorialStep||!Array.isArray(rows)||!namedDialogueAccount(frame,request.expectedUid)||!namedSpeakerVisible(frame,request.talkTo))return null;
         function one(text,x1,x2,y1,y2){
-            return rows.filter(r=>r.text.trim().replace(/\bW\s+S\b/g,'WS')===text&&r.x>=x1&&r.x<=x2&&r.y>=y1&&r.y<=y2).length===1;
+            return rows.filter(r=>r.text.replace(/\s+/g,'')===text.replace(/\s+/g,'')&&r.x>=x1&&r.x<=x2&&r.y>=y1&&r.y<=y2).length===1;
         }
         // The complete guide names both keys even when OCR misses a separate keycap.
         if(!one('Use the scroll wheel or WS keys to',600,1050,120,240)||!one('switch options',750,1150,180,280))return null;
         var options=rows.filter(r=>r.x>=1260&&r.x<=1780&&r.y>=430&&r.y<820&&r.text.trim()&&Number.isFinite(r.height)).sort((a,b)=>a.y-b.y);
         var labels=options.map(r=>r.text.trim());
         var markers=rows.filter(r=>r.text.trim()==='F'&&r.x>=1150&&r.x<=1260&&r.y>=430&&r.y<820&&Number.isFinite(r.height));
-        if(markers.length!==1||options.length<2||options.length>8||new Set(labels).size!==labels.length||
+        var missing=waitingForMarker===true&&markers.length===0;
+        if((!missing&&markers.length!==1)||options.length<2||options.length>8||new Set(labels).size!==labels.length||
             options.some((r,i)=>i>0&&r.y-options[i-1].y<32))return null;
-        var cy=markers[0].y+markers[0].height/2;
+        var cy=missing?NaN:markers[0].y+markers[0].height/2;
         var active=options.filter(r=>Math.abs(r.y+r.height/2-cy)<23);
         var exits=options.filter(r=>/^(Goodbye|Farewell|See you|Bye)[.!]?$/i.test(r.text.trim()));
-        if(active.length!==1||exits.length!==1)return null;
+        if((!missing&&active.length!==1)||exits.length!==1)return null;
         return {labels:labels,active:options.indexOf(active[0]),exit:options.indexOf(exits[0])};
     }
     // First use the ordinary targeted text click. If the guided menu remains open, use its
     // printed W/S controls and remeasure every selection. F is restricted to the farewell itself.
     async function leaveKeyboardMenu(api,observe,request,initial,end) {
-        var first=keyboardFarewell(initial,request),current=initial,presses=0,inputMs=0,record=null,menu=first;
+        var first=keyboardFarewell(initial,request,true),current=initial,presses=0,inputMs=0,record=null,menu=first;
         // Full-frame OCR can join a title-cased word to the previous word between two captures.
         // Keep raw labels for the click and receipt. Compare only unambiguous, ordered row keys.
         function menuSignature(proof) {
-            var keys=proof.labels.map((label,i)=>i===proof.exit?label:label.replace(/([a-z]) +(?=[A-Z])/g,'$1'));
+            var keys=proof.labels.map(function(label,i) {
+                if(i===proof.exit)return label;
+                // Katheryne's rank-reward row can alternate between "Rank Rewards" and "Rank ReWards".
+                if(request.talkTo==='Katheryne' && /^Claim *Adventure *Rank *Rewards$/i.test(label))
+                    return 'Claim Adventure Rank Rewards';
+                return label.replace(/([a-z]) +(?=[A-Z])/g,'$1');
+            });
             return new Set(keys).size===keys.length?JSON.stringify(keys):null;
         }
         var signature=menuSignature(first);
         async function refresh(delay) {
-            if(api.now()+delay>=end)return false;
-            api.checkStop();await api.sleep(delay);
-            var next=await observe();
-            if(!next||next.session!==request.session||!Number.isInteger(next.frameId)||next.frameId<=current.frameId||
-                !Number.isFinite(next.timestamp)||api.now()<next.timestamp||api.now()-next.timestamp>1000)return false;
-            current=next;menu=keyboardFarewell(current,request);
-            return true;
+            for(var retry=0;retry<4;retry++){
+                if(api.now()+delay>=end)return false;
+                api.checkStop();await api.sleep(delay);
+                var next=await observe();
+                if(!next||next.session!==request.session||!Number.isInteger(next.frameId)||next.frameId<=current.frameId||
+                    !Number.isFinite(next.timestamp)||api.now()<next.timestamp||api.now()-next.timestamp>1000)return false;
+                current=next;menu=keyboardFarewell(current,request);
+                // An unchanged menu with its F marker missing permits only another image.
+                // No click or key may use the options-only reading.
+                if(retry<3&&!menu) {
+                    var pending=keyboardFarewell(current,request,true);
+                    if(pending&&signature!==null&&pending.exit===first.exit&&menuSignature(pending)===signature){
+                        delay=180;
+                        continue;
+                    }
+                }
+                return true;
+            }
         }
         function sameMenu(){return signature!==null&&menu&&menu.exit===first.exit&&menuSignature(menu)===signature;}
         function result(reason){return {current:current,presses:presses,inputMs:inputMs,farewell:record,reason:reason};}
+        // The options can appear before the highlight. In that case acquire it and
+        // still require both fully marked images before sending the first click.
+        if(first.active===-1){
+            if(!await refresh(180)||!sameMenu())return result('named_menu_changed_before_exit');
+            first=menu;
+        }
         if(!await refresh(180)||!sameMenu()||menu.active!==first.active)return result('named_menu_changed_before_exit');
         var started=api.now(),label=menu.labels[menu.exit];
         await api.chooseChoice(label,current);presses++;inputMs+=api.now()-started;
@@ -773,10 +998,44 @@ var ActOneMission = (function () {
     }
     // An arrival may already have triggered the conversation. If still in the field, interact once
     // only with the requested label aligned to the active F key, then witness that NPC's greeting.
+    // Resume after Goodbye was already selected. There is no new menu choice to credit.
+    async function finishSpokenFarewell(api,observe,first,current,end,samePlayer) {
+        var failed='Spoken farewell did not return to the world';
+        var result={status:'stopped',reason:failed,talkTo:'Katheryne',interactionFrameId:null,presses:0,
+            inputMs:0,spokenFarewellFrames:[first.frameId,current.frameId],farewell:null};
+        if(api.now()+650>=end)return result;
+        api.checkStop();
+        var t=api.now();
+        await api.keyPress('VK_SPACE',current);
+        result.inputMs=api.now()-t;
+        result.presses++;
+        for(var i=0;i<6&&api.now()+500<end;i++) {
+            api.checkStop();await api.sleep(500);
+            var next=await observe(),h=next.hud;
+            if(!samePlayer(next)||next.frameId<=current.frameId||api.now()>=end)break;
+            current=next;
+            if(h.world&&h.groundControls&&validHealth(h.health)&&next.map&&next.map.map==='Teyvat'){
+                result.status='completed';
+                result.reason='world_returned';
+                result.worldFrameId=next.frameId;
+                break;
+            }
+        }
+        return result;
+    }
     async function runNamedDialogue(api, observe, request) {
         var end = api.now() + request.deadlineMs, current = await observe(), openingFrame = null;
         function samePlayer(frame) { return frame.session === request.session && namedDialogueAccount(frame, request.expectedUid); }
         if (!samePlayer(current)) return {status:'stopped', reason:'Named dialogue account changed'};
+        var closing=request.resumeGuildLine==='farewell';
+        if (request.resumeGuildLine) {
+            var first=guildLine(current,request,api.now(),closing)&&current.frameId>request.expectedFrameId&&current;
+            if(first){api.checkStop();await api.sleep(150);current=await observe();}
+            if(!first||!guildLine(current,request,api.now(),closing)||current.frameId<=first.frameId||
+                current.hud.captureStamp.capturedAt<=first.hud.captureStamp.capturedAt)
+                return {status:'stopped',reason:'Guild line did not persist on two fresh images'};
+            if(closing)return finishSpokenFarewell(api,observe,first,current,end,samePlayer);
+        }
         if (request.resumeMenuOnly && !keyboardFarewell(current,request) && !pointerFarewell(current,request,api.now()))
             return {status:'stopped',reason:'Verified named farewell menu is no longer open'};
         if (current.hud.world) {
@@ -913,7 +1172,7 @@ var ActOneMission = (function () {
                     if (farewell) { // A slow closing menu must never receive a second selection.
                         await api.sleep(200); current = await observe(); continue;
                     }
-                    if (keyboardFarewell(current,options.namedRequest)) {
+                    if (keyboardFarewell(current,options.namedRequest,current.hud.auto!==true)) {
                         var exit=await leaveKeyboardMenu(api,observe,options.namedRequest,current,began+deadlineMs);
                         presses+=exit.presses;inputMs+=exit.inputMs;current=exit.current;farewell=exit.farewell;
                         if(exit.reason)return {status:'stopped',reason:exit.reason,menuFrameId:current.frameId,
@@ -2047,7 +2306,7 @@ var ActOneMission = (function () {
                 if(!cityStairClimbSource(entry,entry.session,api.now()))throw new Error('Fresh city stair climb with both controls required');
             }
             requireStairSource();
-            await api.releaseCityStair(entry,requireStairSource);
+            await api.releaseCityStair(entry,requireStairSource,guildRailLandmark(entry)?'Marjorie':null);
             // Observe the landing without steering. A second X could detach on a different surface.
             for(var sample=0;sample<4;sample++){
                 await api.sleep(250);
@@ -2284,6 +2543,6 @@ var ActOneMission = (function () {
             if(current&&current.hud&&current.hud.climbing) grounded=0;
         }
     }
-    return { keyboardFarewell:keyboardFarewell, guildNavigationFromInventory:guildNavigationFromInventory, travelHoldMs:travelHoldMs, reviewedClimbRelease:reviewedClimbRelease, settledClimbLanding:settledClimbLanding, statueHealingApproach:statueHealingApproach, navigationTurnPixels: navigationTurnPixels, runNavigation: runNavigation, runDialogue: runDialogue, runQuestStep:runQuestStep, bearing: bearing, objectiveMatches: objectiveMatches, selectDialogueChoice: selectDialogueChoice };
+    return { pauseAtArrival:pauseAtArrival, keyboardFarewell:keyboardFarewell, guildNavigationFromInventory:guildNavigationFromInventory, travelHoldMs:travelHoldMs, reviewedClimbRelease:reviewedClimbRelease, settledClimbLanding:settledClimbLanding, statueHealingApproach:statueHealingApproach, navigationTurnPixels: navigationTurnPixels, runNavigation: runNavigation, runDialogue: runDialogue, runQuestStep:runQuestStep, bearing: bearing, objectiveMatches: objectiveMatches, selectDialogueChoice: selectDialogueChoice };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = ActOneMission;

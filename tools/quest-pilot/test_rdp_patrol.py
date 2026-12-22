@@ -1,0 +1,320 @@
+"""Exercise unattended batch transitions without connecting to the Windows game."""
+import contextlib
+import io
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+patrol = __import__('run-rdp-patrol')
+launcher = patrol.launcher
+
+
+class PatrolTests(unittest.TestCase):
+    """Use the real preset, packet writer and status file at simulated broker boundaries."""
+
+    def setUp(self):
+        """Isolate evidence, native storage and the fake RDP pair."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.output = self.root/'patrol'
+        self.owner = dict(root={}, child=dict(appDirectory=str(self.root/'app')))
+        pilot = self.root/'app/User/JsScript/ActOnePilot'
+        pilot.mkdir(parents=True)
+        self.uid = '1'*9
+        self.flags = ['--expected-uid', self.uid, '--output', str(self.output),
+                      '--allow-field-combat', '--allow-dialogue']
+
+    def run_warm(self, boundary=None):
+        """Drive the mixed-route supervisor through its broker, worker, leg commands and retirement."""
+        from test_run_rdp_route import Fixture
+        rig = self.root/'siren'
+        rig.mkdir()
+        machine = Fixture(rig, count=0)
+        model = Mock(ready=lambda: True, finish=Mock(return_value=True), summary={'status':'verified'})
+        self.node = self.root/'node.exe'
+        self.node.touch()
+        flags = ['--node',str(self.node),'--travel','alternate','--laps','3','--laps-per-load','6']
+        broker, _, cli = launcher.helpers()
+        admitted = []
+
+        def landed(config, state, directory, pilot, route_cli, *, return_in_world, **unused):
+            """Combat and movement are covered separately with native fixtures and live lap evidence."""
+            self.assertFalse(return_in_world)
+            self.assertEqual([l['route'] for l in state['legs']], config['routes'])
+            admitted.append(config['patrolPath'])
+            if boundary == 'park':
+                (self.output/'PARK').touch()
+            return dict(session=state['session'], defeat=None)
+
+        def dispatch(owner, argv, cwd, python, timeout, *unused):
+            """Run real worker code in-process in place of the private RDP hop."""
+            config = launcher.read(argv[-2])
+            self.assertEqual(timeout, 3600)
+            machine.clock = config['brokerDeadline'] - 3500
+            if boundary == 'time':
+                # Each leg takes two minutes. There is enough time to admit both waypoint
+                # laps. Leave the third, longer lap for the next job.
+                machine.on_route = lambda: machine.sleep(120)
+            worker = launcher.run_worker(config, control=machine, rdp=machine, execute=machine.execute,
+                game_probe=lambda *a: machine.game, monotonic=lambda: machine.clock,
+                sleep=machine.sleep, adviser_factory=lambda *a,**k: model)
+            self.assertEqual(worker.get('error'), None)
+            self.assertEqual(worker.get('gateHandoff'), boundary)
+            self.assertEqual(len(machine.calls), {'time':14, 'park':7, None:26}[boundary])
+            self.assertTrue(worker['pilotRetired'])
+            (self.output/'PARK').touch()  # Collect just this RDP job.
+            return dict(returnCode=0, timedOut=False)
+
+        discovered = dict(instances=list(machine.owner.values()), unavailable=[])
+        with patch.object(broker,'run_command',dispatch), patch.object(broker,'discover',lambda:discovered), \
+                patch.object(launcher,'helpers',return_value=(broker,None,cli)), \
+                patch.object(launcher,'verify_gate_circuit',landed), patch.object(patrol,'check_desktop'), \
+                patch.object(patrol.shutil,'disk_usage',return_value=SimpleNamespace(free=10*1024**3)):
+            result = patrol.play(patrol.parse_args(self.flags+flags))
+            status = launcher.read(self.output/'status.json')
+            self.assertEqual(result, 0, status)
+        model.start.assert_called_once_with(3600)
+        model.finish.assert_called_once()
+        self.assertEqual(status['verifiedLaps'],len(admitted))
+        return admitted
+
+    def test_both_patrol_paths_in_one_gpu_load(self):
+        """Use the right verifier and evidence directory for every lap."""
+        self.assertEqual(self.run_warm(), ['waypoints','waypoints','bridge'])
+
+    def test_broker_retires_before_it_runs_out_of_time(self):
+        """Finish the second lap and leave the third untouched."""
+        self.assertEqual(self.run_warm('time'), ['waypoints','waypoints'])
+
+    def test_operator_can_park_inside_a_warm_session(self):
+        """Honor PARK at the next gate return, even if time remains for two more laps."""
+        self.assertEqual(self.run_warm('park'), ['waypoints'])
+
+    def test_play_requires_explicit_permissions(self):
+        """Argument errors cannot start a partial game session."""
+        for argv in (self.flags[:-1], self.flags[:-2]+['--allow-dialogue'], self.flags+['--laps','-1']):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                patrol.parse_args(argv)
+
+    def test_two_laps_share_one_model_and_handoff_on_foot(self):
+        """Verify the snapshots at the actual native command boundary."""
+        args = patrol.parse_args(self.flags)
+        self.output.mkdir()
+        batch = patrol.batch_args(args, self.output, self.output/'a.json', None, 2)
+        self.assertEqual(batch.route[0].name, 'mondstadt-tower-road.json')
+        self.assertTrue(batch.gpu_adviser and batch.continuous)
+        legs, sources = launcher.snapshot_routes(batch.route, self.output/'a.rdp',
+                                                 launcher.helpers()[2], broker_leg_limit=14)
+        config = dict(routes=legs, splitRoutes=sources, patrolLaps=2, continuous=True,
+                      gpuAdviser=True, saveEncounterFrames=True, allowDialogue=True, allowFieldCombat=True)
+        launcher.verify_split_routes(config)
+        route = lambda i: launcher.read(legs[i]['path'])
+        self.assertEqual(launcher.continuous_mode(config, 3, route(3)), 'world')
+        self.assertEqual(launcher.continuous_mode(config, 4, route(4)), 'world')
+        self.assertIsNone(launcher.continuous_mode(dict(config, allowDialogue=False), 4, route(4)))
+        self.assertIsNone(launcher.continuous_mode(config, 4, dict(route(4), talkTo='Cyrus')))
+        self.assertEqual(launcher.continuous_mode(config, 6, route(6)), 'world')
+        self.assertEqual(launcher.continuous_mode(config, 13, route(13)), 'park')
+        self.assertNotIn('teleportTo', route(7))
+        with self.assertRaises(RuntimeError):
+            launcher.verify_split_routes(dict(config, allowDialogue=False))
+
+    def play(self, *options, park=False, cleanup_failed=False, interrupt_pairs=()):
+        """Give each invocation a new session and require the second one to pin the previous game."""
+        expected_game = None
+
+        def run(args, expected_owner, dependencies):
+            """Write results like the real RDP worker."""
+            nonlocal expected_game
+            self.assertEqual(args.patrol_game, expected_game)
+            self.assertEqual(expected_owner, self.owner)
+            expected_game = dict(processId=200)
+            directory = args.progress.with_suffix('.rdp')
+            directory.mkdir(parents=True)
+            session = directory.parent.name
+            state = dict(game=expected_game, session=session, status='arrived',
+                         completedLaps=[dict(session=session,defeat=None)]*args.patrol_laps,
+                         ownerAfter=dict(scriptSession=session), pilotRetired=True,
+                         leaseRemoved=True, groupRemoved=True,
+                         cleanupErrors=['failed'] if cleanup_failed else [])
+            if interrupt_pairs and calls.call_count > 1:
+                self.assertEqual(launcher.read(args.route[0])['teleportTo'], 'mondstadt-gate')
+            if calls.call_count in interrupt_pairs:
+                state.update(status='failed', completedLaps=state['completedLaps'][:-1])
+                launcher.save(directory/'worker-result.json', state)
+                return dict(exitCode=2)
+            launcher.save(directory/'worker-result.json', state)
+            if park:
+                (self.output/'PARK').touch()
+            return dict(exitCode=0)
+
+        with (patch.object(launcher, 'helpers', return_value=(Mock(),None,None)),
+              patch.object(launcher, 'select_owner', return_value=self.owner),
+              patch.object(patrol.shutil, 'disk_usage', return_value=SimpleNamespace(free=10*1024**3)),
+              patch.object(patrol, 'check_desktop'),
+              patch.object(launcher, 'run', side_effect=run) as calls):
+            code = patrol.play(patrol.parse_args(self.flags+list(options)))
+        return calls.call_count, code, launcher.read(self.output/'status.json')
+
+    def test_bridge_lap_snapshots_both_crossings_and_only_teleports_on_initial_arrival(self):
+        """Check the routes expanded under the real broker limit against the verifier's layout."""
+        self.output.mkdir()
+        args = patrol.parse_args(self.flags + ['--travel','bridge'])
+        batch = patrol.batch_args(args, self.output, self.output/'a.json', dict(processId=200), 1, travel=args.travel)
+        legs, sources = launcher.snapshot_routes(batch.route, self.output/'a.rdp',
+                                                 launcher.helpers()[2], broker_leg_limit=14)
+        config = dict(routes=legs, splitRoutes=sources, patrolLaps=1, continuous=True, patrolPath='bridge',
+                      gpuAdviser=True, saveEncounterFrames=True, allowDialogue=True, allowFieldCombat=True)
+        launcher.verify_split_routes(config)
+        plan = launcher.PATHS
+        routes = [launcher.read(r['path']) for r in legs]
+        self.assertEqual([len(r['waypoints']) for r in routes], plan.BRIDGE_LENGTHS)
+        # The way back should turn between the same rocks. Check the distance from
+        # each entire path segment to the spot at which the game entered a climb.
+        road = routes[0]['waypoints'] + routes[1]['waypoints']
+        self.assertEqual(road[-2::-1], routes[2]['waypoints'] + routes[3]['waypoints'][:-1])
+        for left, right in zip(road, road[1:]):
+            dx, dy = right['x']-left['x'], right['y']-left['y']
+            x, y = -1174.62-left['x'], 2190.64-left['y']
+            t = max(0, min(1, (x*dx+y*dy)/(dx*dx+dy*dy)))
+            self.assertGreater((x-t*dx)**2 + (y-t*dy)**2, 5**2)
+
+        self.assertFalse(any('teleportTo' in r for r in routes))
+        self.assertEqual(routes[plan.GUILD_VISIT]['talkTo'], 'Katheryne')
+        for i in (plan.OUTBOUND, plan.INBOUND):
+            self.assertEqual(routes[i]['waypoints'][-1], plan.BRIDGE_MIDPOINT)
+            self.assertEqual(launcher.continuous_mode(config,i,routes[i]), 'world')
+        with self.assertRaises(RuntimeError):
+            launcher.verify_split_routes(dict(config, patrolPath='waypoints'))
+
+    def test_midspan_verification_follows_only_declared_stationary_rechecks(self):
+        """A second image at midspan is still part of the crossing."""
+        target = launcher.PATHS.BRIDGE_MIDPOINT
+        proof = dict(session='test', waypoint=target, arrivalFrameId=171, confirmedFrameId=172)
+        movement = dict(request=dict(mission='navigation'), receipt=dict(frameId=173,
+            timestamp=100, status='completed', details=dict(result=dict(worldArrival=proof))))
+        identity = dict(mission='observe',session='test',id='recheck')
+        last = dict(request=dict(identity, expectedFrameId=173),
+                    receipt=dict(identity,status='completed',frameId=174,timestamp=500,details=dict(inputEvents=[])),
+                    observation=dict(frameId=174, map=target.copy(), hud=dict(captureStamp=dict(capturedAt=150))))
+        leg = dict(session='test', worldArrival=dict(proof,terminalFrameId=174), records=[movement,last],
+                   arrivalRefresh=dict(previousFrameId=173,frameId=174,frames=[174]))
+        compared = []
+        def confirm(clear=True):
+            return launcher.final_arrival_record(leg,compared.append,lambda *a,**kw:clear,'test')
+        self.assertIs(confirm(),movement)
+        self.assertEqual(compared,[last])
+        with self.assertRaises(RuntimeError):
+            confirm(clear=False)
+        for fields,key,wrong in [
+                (last['receipt']['details'],'inputEvents',[dict(type='key')]),
+                (last['request'],'expectedFrameId',172),
+                (leg['worldArrival'],'terminalFrameId',173),
+                (last['observation']['map'],'y',target['y']+3)]:
+            original = fields[key]
+            fields[key] = wrong
+            with self.assertRaises(RuntimeError):
+                confirm()
+            fields[key] = original
+
+    def test_repeats_and_parks(self):
+        """Count actual certificates and keep an empty camp separate from a kill."""
+        count, code, result = self.play('--laps','5')
+        self.assertEqual((count,code,result['status'],result['verifiedLaps'],result['archerDefeats']),
+                         (3,0,'parked',5,0))
+
+    def test_operator_can_end_indefinite_run(self):
+        """PARK leaves the last completed inventory pause intact."""
+        count, code, result = self.play(park=True)
+        self.assertEqual((count,code,result['status']), (1,0,'parked'))
+
+    def test_restart_pins_the_game_and_only_credits_new_complete_laps(self):
+        """After a stop on lap two, earn lap two again without losing credit for lap one."""
+        with patch.object(patrol, 'can_restart', return_value=True):
+            count, code, result = self.play('--laps', '2', '--walk-from-gate', interrupt_pairs=[1])
+        self.assertEqual((count, code, result['verifiedLaps'], result['currentStreak']), (2, 0, 2, 1))
+        self.assertEqual(result['recoveries'], 1)
+
+    def test_repeat_failure_requires_inspection(self):
+        """At most one fresh attempt is authorized per failure."""
+        with patch.object(patrol, 'can_restart', return_value=True):
+            count, code, result = self.play('--laps', '2', interrupt_pairs=[1,2])
+        self.assertEqual((count, code, result['verifiedLaps'], result['recoveries']), (2, 2, 1, 1))
+
+    def test_never_restarts_uncertain_owner(self):
+        """An unacknowledged cleanup must leave the next route unsent."""
+        count, code, result = self.play(cleanup_failed=True)
+        self.assertEqual((count,code,result['status']), (1,2,'stopped'))
+
+    def test_only_a_verified_idle_camera_stop_at_inventory_is_restartable(self):
+        """Check the same on-disk request and observation used by the native controller."""
+        pilot = self.root/'app/User/JsScript/ActOnePilot'
+        self.output.mkdir()
+        progress = self.output/'leg.json'
+        uid, s = '314159265', 'current-session'
+        req = dict(session=s, id='request', mission='navigation', expectedFrameId=135,
+                   objective='Explore for Adventure Rank', expectedUid=uid)
+        pause = dict(session=s, kind='inventory', verified=True, sourceFrameId=154, pauseFrameId=156)
+        result = dict(status='stopped', reason='Camera did not converge', pauseVerified=True, pauseProof=pause)
+        receipt = dict(session=s, id='request', mission='navigation', frameId=156,
+                       status='failed', details=dict(result=result))
+        image = dict(session=s, frameId=156, map=None, hud=dict(world=False),
+                     ocr=[dict(text=uid, x=1730, y=1050)])
+        record = dict(request=req, receipt=receipt, observation=image)
+        leg = dict(session=s, expectedUid=uid, pending=None, status='stopped', records=[record])
+        owner = dict(scriptState='idle',pilotState='idle',scriptSession=s,processId=7,windowsSessionId=2,
+                     serviceOwnsPilot=False,taskRunning=False,agentStreamState='idle',automationState='game_ready')
+        worker = dict(session=s, ownerAfter=owner, legs=[dict(progress=str(progress))], groupReused=True,
+                      status='failed', gpuAdviser=dict(status='verified'), pilotRetired=True, leaseRemoved=True, cleanupErrors=[])
+        cli = launcher.helpers()[2]
+
+        def fixture():
+            """Republish the changed state in both the leg and native slot."""
+            launcher.save(progress, leg)
+            for name, row in record.items():
+                launcher.save(pilot/(name+'.json'), row)
+            return patrol.can_restart(cli, self.output, pilot, uid, worker)
+
+        self.assertTrue(fixture())
+        ack = dict(owner,serviceOwnsPilot=True,taskRunning=True)
+        canceled = dict(scriptState='faulted',pilotState='faulted',scriptError='A task was canceled.')
+        with patch.dict(owner,canceled):
+            self.assertFalse(fixture())
+            with patch.dict(worker,stopAcknowledgement=ack):
+                self.assertTrue(fixture())
+                for change in (dict(processId=8),dict(scriptSession='old'),dict(serviceOwnsPilot=None)):
+                    with patch.dict(ack,change):
+                        self.assertFalse(fixture())
+                with patch.dict(owner,scriptError='Capture failed'):
+                    self.assertFalse(fixture())
+        for target, key, value in [(owner,'scriptState','active'), (worker,'leaseRemoved',False), (leg,'pending',req),
+                                   (req,'mission','dialogue'), (receipt,'frameId',155), (pause,'session','old'),
+                                   (image,'ocr',[]), (result,'reason','Unverified arrival'), (worker,'cleanupErrors',['?'])]:
+            with self.subTest(key=key), patch.dict(target, {key:value}):
+                self.assertFalse(fixture())
+        self.assertTrue(fixture())
+        launcher.save(pilot/'receipt.json', dict(receipt, id='later'))
+        self.assertFalse(patrol.can_restart(cli, self.output, pilot, uid, worker))
+
+    def test_image_age_is_independent_of_the_supervisor_heartbeat(self):
+        """Exclude an observation if either it or its capture stamp names a different session."""
+        pilot = self.root/'app/User/JsScript/ActOnePilot'
+        image = dict(session='one',frameId=5,hud=dict(captureStamp=dict(session='one',frameId=5,capturedAt=8000)))
+        launcher.save(pilot/'observation.json', image)
+        with patch.object(patrol.time, 'time', return_value=10):
+            self.assertEqual(patrol.gameplay(pilot, self.output, dict(session='one'))['gameImageAgeMs'], 2000)
+            self.assertEqual(patrol.gameplay(pilot, self.output, dict(session='another')), {})
+
+    def test_replaced_window_is_never_minimized(self):
+        """A stale parent handle must not address another window."""
+        server = Mock()
+        root = dict(processId=10,windowsSessionId=1,instanceNonce='original')
+        owner = dict(root=root,child=dict(windowsSessionId=2))
+        server.exchange.return_value = dict(root,childConnectedState=1,childSessionId=2,
+                                            childWindowMinimized=False,instanceNonce='different')
+        with patch.object(patrol.patrol_console,'verify'), self.assertRaises(RuntimeError):
+            patrol.check_desktop(server,owner,True)
+        server.mutate.assert_not_called()

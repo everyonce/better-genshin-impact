@@ -1,0 +1,363 @@
+"""Repeat the surveyed gate patrol until asked to park or an unhandled scene is encountered."""
+import argparse
+import contextlib
+import datetime
+import json
+import os
+from pathlib import Path
+import shutil
+import threading
+import time
+
+import patrol_paths
+import patrol_console
+from patrol_retention import trim_empty_batch
+
+launcher = __import__('run-rdp-route')
+require = launcher.require
+
+
+def utc():
+    """Use an unambiguous wall clock for the operator's status file."""
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def parse_args(argv=None):
+    """Patrols always use the GPU adviser and explicitly require both gameplay permissions."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--expected-uid', required=True)
+    parser.add_argument('--allow-dialogue', action='store_true', required=True)
+    parser.add_argument('--allow-field-combat', action='store_true', required=True)
+    parser.add_argument('--output', type=Path, required=True, help='New directory for progress and recordings.')
+    parser.add_argument('--travel', choices=('waypoints','bridge','alternate'), default='waypoints',
+                        help='City travel between the camp and Katheryne. Alternate plays two waypoint laps then one full walk.')
+    parser.add_argument('--laps-per-load', type=int, choices=range(1, patrol_paths.MAX_WARM_LAPS+1),
+                        help='Keep the GPU model and pilot across laps in each RDP job. '
+                             'Reload sooner when another lap would exceed the one-hour limit.')
+    parser.add_argument('--laps', type=int, default=0, help='How many laps to play. Zero continues until stopped.')
+    parser.add_argument('--node', type=Path)
+    parser.add_argument('--process-id', type=int)
+    parser.add_argument('--walk-from-gate', action='store_true', help='Require a measured start at the gate.')
+    parser.add_argument('--keep-session-private', action='store_true',
+                        help='Keep the physical console locked and the owned RDP window minimized.')
+    args = parser.parse_args(argv)
+    if args.laps < 0:
+        parser.error('--laps cannot be negative')
+    return args
+
+
+def batch_args(args, output, progress, game, laps, *, after_return=False, return_to_gate=False, travel='waypoints'):
+    """Use the existing preset. After a verified return, omit the redundant gate teleport."""
+    batch = launcher.parse_args([
+        '--watchtower-roundtrip', '--deadline-ms', '205000', '--expected-uid', args.expected_uid,
+        '--progress', str(progress), '--allow-field-combat', '--allow-dialogue',
+        '--stop-file', str(output/'STOP')])
+    batch.route[0] = batch.route[0].with_name('mondstadt-tower-road.json')
+    batch.patrol_path = travel
+    if travel == 'bridge':
+        # The longer walk fits one lap within the same broker and model budgets.
+        require(laps == 1, 'Run bridge laps individually.')
+        routes = batch.route[0].parent
+        batch.route[1:] = [routes/(name+'.json') for name in patrol_paths.BRIDGE_ROUTES]
+    road = launcher.read(batch.route[0])
+    require(road.pop('teleportTo') == 'mondstadt-gate' and road['startNear']['radius'] <= 10,
+            'Missing measured departure gate.')
+    walk = output/'walk-from-gate.json'
+    if not walk.exists():
+        with walk.open('x', encoding='utf-8') as stream:
+            json.dump(road, stream)
+    require(launcher.read(walk) == road, 'Walk from gate changed.')
+    walking_lap = [walk, *batch.route[1:]]
+    if not return_to_gate and (after_return or args.walk_from_gate or game is not None):
+        batch.route = walking_lap
+    if laps == 2:
+        batch.route += walking_lap
+    batch.watchtower_roundtrip = False
+    batch.patrol_laps, batch.patrol_game = laps, game
+    batch.process_id, batch.node = args.process_id, args.node
+    return batch
+
+
+def next_batch(args, output, progress, game, completed, recovering, travel):
+    """Pin one gate-to-gate plan per lap. A clean retry follows the same travel schedule."""
+    warm = args.laps_per_load is not None
+    count = args.laps_per_load if warm else (1 if travel == 'bridge' else 2)
+    if args.laps:
+        count = min(count, args.laps-completed)
+    if not warm:
+        return batch_args(args, output, progress, game, count, return_to_gate=recovering, travel=travel)
+
+    paths = [args.travel] * count
+    if args.travel == 'alternate':
+        paths = [('waypoints','waypoints','bridge')[(completed+i)%3] for i in range(count)]
+    batch = batch_args(args, output, progress, game, 1, return_to_gate=recovering, travel=paths[0])
+    for path in paths[1:]:
+        following = batch_args(args, output, progress, game, 1, travel=path, after_return=True)
+        batch.route.extend(following.route)
+    batch.patrol_laps, batch.patrol_paths = count, paths
+    return batch
+
+
+def check_desktop(rdp, owner, keep_private):
+    """Keep all window operations scoped to the authenticated BetterGI parent."""
+    root = owner['root']
+    if keep_private:
+        patrol_console.verify(root['windowsSessionId'], keep_locked=True)
+    now = rdp.exchange('status', root['processId'], root['windowsSessionId'])
+    require(launcher.same_owner(now, root) and now.get('childConnectedState') == 1
+            and now.get('childSessionId') == owner['child']['windowsSessionId'], 'RDP host or connection changed.')
+    if now.get('childWindowMinimized') is False and keep_private:
+        rdp.mutate('minimizeChildSession', now)
+        now = rdp.wait_status(root, lambda s: s.get('childWindowMinimized') is True, 5)
+        require(launcher.same_owner(now, root), 'RDP host changed during minimize.')
+    require(now.get('childWindowMinimized') is True, 'BetterGI RDP is visible.')
+
+
+def gameplay(pilot, output, worker):
+    """Report the age of the actual image and the last frame the GPU saw. The heartbeat alone does not prove play."""
+    session = worker.get('session')
+    data = {}
+    if pilot is None or not session:
+        return data
+    try:
+        image = launcher.read(pilot/'observation.json')
+        stamp = (image.get('hud') or {}).get('captureStamp') or {}
+        if (image.get('session') == stamp.get('session') == session and type(image.get('frameId')) is int
+                and stamp.get('frameId') == image['frameId'] and type(stamp.get('capturedAt')) is int):
+            data.update(gameFrameId=image['frameId'], gameCaptureUnixMs=stamp['capturedAt'],
+                        gameImageAgeMs=int(time.time()*1000) - stamp['capturedAt'],
+                        position=image.get('map'), health=image['hud'].get('health'))
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass  # A replacement in progress temporarily has no reading.
+    try:
+        gpu = launcher.read(output/'gpu-adviser/stats.json')
+        game = worker.get('game') or {}
+        if (gpu.get('session') == session and game.get('processId')
+                and gpu.get('gameProcessId') == game['processId']
+                and gpu.get('windowsSessionId') == game['windowsSessionId']):
+            data['gpu'] = dict(lastFrameId=gpu.get('lastFrameId'),
+                               recentInferenceMs=gpu.get('inferenceMs'),
+                               recentCaptureToPublicationMs=gpu.get('captureToPublicationMs'))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return data
+
+
+def stop_reason(detail, fallback):
+    """Name the leg, action and native reason so a stopped route can be diagnosed without guessing."""
+    step = detail.get('action') or detail.get('lastAction')
+    return ' / '.join(x for x in (detail.get('source'), step, detail.get('reason') or fallback) if x)
+
+
+def leg_progress(output, pilot=None):
+    """Read the current leg once. A locked or half-published file is retried on the next poll."""
+    try:
+        worker = launcher.read(output/'worker-result.json')
+        laps = worker.get('completedLaps', [])
+        detail = dict(session=worker.get('session'), travel=worker.get('currentTravel'), phase=worker['status'], verifiedInBatch=len(laps),
+                      defeatsInBatch=sum(l['defeat'] is not None for l in laps))
+        detail.update(gameplay(pilot, output, worker))
+        if worker.get('legs'):
+            leg = worker['legs'][-1]
+            detail.update(leg=len(worker['legs']), source=Path(leg['route']['original']).stem)
+            progress = Path(leg['progress']).resolve()
+            if progress.is_relative_to(output) and progress.is_file():
+                current = launcher.read(progress)
+                request = current.get('pending') or {}
+                detail.update(checkpoints=current.get('nextWaypointIndex'),
+                              action=request.get('step') or request.get('mission'),
+                              reason=current.get('reason') if current.get('status') != 'arrived' else None)
+                if current.get('records'):
+                    last = current['records'][-1]
+                    detail['lastAction'] = last['request'].get('step') or last['request']['mission']
+                    receipt = last['receipt']
+                    result = (receipt.get('details') or {}).get('result')
+                    if receipt.get('status') != 'completed' and isinstance(result, dict):
+                        detail['reason'] = result.get('reason') or detail['reason']
+        return detail
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+@contextlib.contextmanager
+def monitor(rdp, owner, output, run_dir, keep_private, status, pilot):
+    """Observe without holding up inference. If privacy is lost, signal the native STOP path."""
+    stop = threading.Event()
+    errors = []
+    check_desktop(rdp, owner, keep_private)
+
+    def poll():
+        """Only this thread publishes status during the blocking broker call."""
+        while not stop.is_set():
+            try:
+                check_desktop(rdp, owner, keep_private)
+                privacy = dict(checkedUtc=utc(), consoleLocked=True if keep_private else None, rdpMinimized=True)
+                progress = leg_progress(run_dir, pilot)
+                launcher.save(output/'status.json', dict(status, updatedUtc=utc(),
+                    desktop=privacy, live=progress,
+                    archerDefeats=status['archerDefeats'] + progress.get('defeatsInBatch', 0),
+                    currentStreak=status['currentStreak'] + progress.get('verifiedInBatch', 0),
+                    verifiedLaps=status['verifiedLaps'] + progress.get('verifiedInBatch', 0)))
+            except Exception as exc:
+                errors.append(str(exc))
+                (output/'STOP').touch(exist_ok=True)
+                return
+            stop.wait(3)
+
+    watch = threading.Thread(target=poll, name='Patrol desktop status')
+    watch.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        watch.join()
+    require(not errors, 'Patrol monitor stopped the batch. ' + ', '.join(errors))
+    check_desktop(rdp, owner, keep_private)
+
+
+def retired(worker):
+    """Never start another batch before all ownership and cleanup checks are settled."""
+    require(worker.get('pilotRetired') is True and worker.get('leaseRemoved') is True
+            and worker.get('cleanupErrors') == [] and (worker.get('groupRemoved') or worker.get('groupReused')),
+            'Prior pilot still owns resources. Inspect its worker result.')
+    require(worker['ownerAfter']['scriptSession'] == worker['session'], 'Patrol session changed on retirement.')
+
+
+def stopped_cleanly(worker):
+    """Stopping an idle script can leave its background listener reporting a canceled task."""
+    final, session = worker['ownerAfter'], worker['session']
+    def released(row):
+        return (row.get('scriptSession') == session and row.get('serviceOwnsPilot') is False
+                and row.get('taskRunning') is False)
+
+    if not released(final) or 'stopError' in worker:
+        return False
+    if final.get('scriptState') == final.get('pilotState') == 'idle' and not final.get('scriptError'):
+        return True
+    ack = worker.get('stopAcknowledgement') or {}
+    # The command acknowledges the stop before listener cleanup releases ownership.
+    return (ack.get('scriptSession') == session and type(ack.get('serviceOwnsPilot')) is bool
+            and ack.get('taskRunning') is ack['serviceOwnsPilot'] and ack.get('scriptState') == ack.get('pilotState') == 'idle' and not ack.get('scriptError')
+            and final.get('scriptState') == final.get('pilotState') == 'faulted'
+            and final.get('scriptError') == 'A task was canceled.'
+            and all(row.get('agentStreamState') == 'idle' and row.get('automationState') == 'game_ready'
+                    and not row.get('agentStreamError') and not row.get('automationError') for row in (ack, final))
+            and all(type(final.get(k)) is int and type(ack.get(k)) is int and 0 < ack[k] == final[k]
+                    for k in ('processId','windowsSessionId')))
+
+
+def can_restart(route_cli, output, pilot, uid, worker):
+    """Restart a whole lap after a known navigation stop, only after native keys are released and inventory verified.
+
+    A late acknowledgement, uncertain input, or half-finished fight or conversation cannot
+    qualify. This check never authorizes an input. The next worker must independently observe
+    the same game and prove its current account and travel screen before returning to the gate.
+    """
+    try:
+        retired(worker)
+        if (worker['status'] != 'failed' or not stopped_cleanly(worker)
+                or worker['gpuAdviser']['status'] != 'verified'):
+            return False
+        session = worker['session']
+        path = Path(worker['legs'][-1]['progress']).resolve(strict=True)
+        if not path.is_relative_to(output):
+            return False
+        leg = launcher.read(path)
+        last = leg['records'][-1]
+        req, receipt, image = last['request'], last['receipt'], last['observation']
+        result = receipt['details']['result']
+        pause = result['pauseProof']
+        return (leg['status'] == 'stopped' and leg['pending'] is None
+                and all(row['session'] == session for row in (leg, req, receipt, image, pause))
+                and req['id'] == receipt['id'] and req['mission'] == receipt['mission'] == 'navigation'
+                and req['objective'] == 'Explore for Adventure Rank' and not req.get('talkTo')
+                and leg['expectedUid'] == req['expectedUid'] == uid
+                and receipt['status'] == 'failed' and result['status'] == 'stopped'
+                and result['reason'] == 'Camera did not converge'
+                and result['pauseVerified'] is True and pause['verified'] is True and pause['kind'] == 'inventory'
+                and req['expectedFrameId'] <= pause['sourceFrameId'] < pause['pauseFrameId']
+                == image['frameId'] == receipt['frameId']
+                and image['hud']['world'] is False and image['map'] is None
+                and route_cli.source_account_matches(image, uid)
+                and launcher.read(pilot/'request.json') == req and launcher.read(pilot/'receipt.json') == receipt
+                and launcher.read(pilot/'observation.json') == image)
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError, LookupError):
+        return False
+
+
+def play(args):
+    """Hand off serial batches in the same game, leaving diagnostic evidence on any failure."""
+    require(args.allow_dialogue and args.allow_field_combat, 'Both gameplay permissions are required.')
+    deps = launcher.helpers()
+    rdp = deps[0]
+    owner = launcher.select_owner(rdp.discover(), args.process_id)
+    output = args.output.resolve()
+    pilot = Path(owner['child']['appDirectory'])/'User/JsScript/ActOnePilot'
+    require(not output.is_relative_to(pilot.resolve()), 'Keep patrol evidence separate from native files.')
+    output.mkdir(parents=True)
+    status = dict(status='starting', verifiedLaps=0, currentStreak=0, recoveries=0, archerDefeats=0, startedUtc=utc(), processId=os.getpid())
+
+    def publish(phase, **fields):
+        """Between batches the main thread owns status publication."""
+        status.update(fields, status=phase, updatedUtc=utc())
+        launcher.save(output/'status.json', status)
+
+    travel = 'waypoints' if args.travel == 'alternate' else args.travel
+    game, number, recovering = None, 0, False
+    publish('starting')
+    try:
+        while not args.laps or status['verifiedLaps'] < args.laps:
+            if any(p.exists() for p in (output/'PARK', output/'STOP', pilot/'STOP')):
+                publish('parked' if number else 'idle')
+                return 0
+            number += 1
+            # Leave space for the native capture quota and the next two lap archives.
+            require(all(shutil.disk_usage(p).free > patrol_paths.FREE_SPACE for p in (output,pilot)),
+                    'Less than 4 GiB free. Stay at the current boundary.')
+            progress = output/f'batch-{number:06d}'/'route.json'
+            batch = next_batch(args, output, progress, game, status['verifiedLaps'], recovering, travel)
+            count = batch.patrol_laps
+            directory = progress.with_suffix('.rdp')
+            publish('running', batch=number, travel=args.travel if args.laps_per_load else travel, runDirectory=str(directory), live={})
+            with monitor(rdp, owner, output, directory, args.keep_session_private, status, pilot):
+                result = launcher.run(batch, expected_owner=owner, dependencies=deps)
+            worker = launcher.read(directory/'worker-result.json')
+            if 'gateHandoff' in worker:
+                itinerary = dict(patrolPaths=batch.patrol_paths, patrolLaps=count) if hasattr(batch, 'patrol_paths') else {}
+                count = patrol_paths.expected_completions(itinerary, worker, count)
+            # Credit laps verified before any later failure. Keep the status count durable.
+            laps = worker.get('completedLaps', [])
+            require(all(l['session'] == worker['session'] for l in laps), 'Mixed patrol sessions.')
+            publish('checking', verifiedLaps=status['verifiedLaps'] + len(laps),
+                    archerDefeats=status['archerDefeats'] + sum(l['defeat'] is not None for l in laps),
+                    currentStreak=status['currentStreak'] + len(laps), live=leg_progress(directory, pilot))
+            if result['exitCode'] != 0 or worker.get('status') != 'arrived' or len(laps) != count:
+                reason = stop_reason(status['live'], result.get('error') or 'No verified batch arrival.')
+                require(not recovering and result['exitCode'] == 2 and len(laps) < count
+                        and can_restart(deps[2], directory, pilot, args.expected_uid, worker), reason)
+                # Keep the failed attempt in full. Restart at the gate once. A second failure
+                # stops the patrol, even if it happens after a complete lap in the retry.
+                game, recovering = worker['game'], True
+                publish('recovering', currentStreak=0, recoveries=status['recoveries']+1,
+                        lastInterruptedLap=dict(batch=number, utc=utc(), reason=reason))
+                continue
+            recovering = False
+            retired(worker)
+            game = worker['game']
+            if args.travel == 'alternate':
+                travel = 'bridge' if travel == 'waypoints' else 'waypoints'
+            # Keep the first batch for comparison and two most recent for diagnosis.
+            if number > 3:
+                try:
+                    trim_empty_batch(output, number-2, launcher)
+                except (OSError, ValueError, KeyError, RuntimeError) as error:
+                    publish('checking', retentionWarning=str(error))
+        publish('parked')
+        return 0
+    except Exception as exc:
+        publish('stopped', currentStreak=0, streakBeforeStop=status['currentStreak'], error=str(exc))
+        return 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(play(parse_args()))

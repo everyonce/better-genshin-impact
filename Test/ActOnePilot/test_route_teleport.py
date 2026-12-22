@@ -42,6 +42,34 @@ class TeleportRouteTests(unittest.TestCase):
         self.assertEqual(report['teleportArrival']['destination'], 'temple-of-the-lion')
         self.assertEqual(calls, ['worldInventory', 'actTwoWorldMap', 'actTwoLionTeleport', 'worldInventoryClose', 'navigation'])
 
+    def late_return(self, delays):
+        from unittest.mock import patch
+        execute = ReplayPilot.execute
+
+        def settle(pilot, mission, *a, **kw):
+            result = execute(pilot, mission, *a, **kw)
+            if mission == 'observe':
+                self.clock.advance(next(delays, 0))
+            return result
+
+        with patch.object(ReplayPilot, 'execute', settle):
+            return self.run_route(self.inventory, [self.step(self.map_screen), self.landed('actTwoLionTeleport'),
+                self.step(self.field), dict(mission='navigation', source=self.field,
+                                            result=dict(status='arrived', nextWaypointIndex=1))])
+
+    def test_slow_inventory_and_map_observations_keep_the_same_lap(self):
+        report,calls = self.late_return(iter([1.27,1.1,0,1.4]))
+        self.assertEqual(report['status'], 'arrived', report.get('reason'))
+        self.assertEqual(calls,['actTwoWorldMap','actTwoLionTeleport','worldInventoryClose','navigation'])
+        self.assertEqual([r['request']['mission'] for r in report['records'][:4]],
+                         ['observe','observe','observe','questStep'])
+
+    def test_persistent_delay_never_opens_the_map(self):
+        report,calls = self.late_return(iter([1.27]*8))
+        self.assertNotEqual(report['status'], 'arrived')
+        self.assertEqual(calls, [])
+        self.assertIsNone(report['pending'])
+
     def test_expired_inventory_before_publication_recaptures_without_replaying_map_input(self):
         original = ReplayPilot.inventory_ready
         seen = []

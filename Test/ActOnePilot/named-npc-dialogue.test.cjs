@@ -2,6 +2,60 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const mission = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/mission.js');
 const engine = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/engine.js');
+const sensor={};
+require('node:vm').runInNewContext(require('node:fs').readFileSync(
+    require.resolve('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js'),'utf8'),sensor);
+
+test('when approaching an NPC, locate the field key on the same row as their name',()=>{
+    const label={text:'Katheryne',x:1209,y:518,width:167,height:44};
+    const raw={text:'F',x:290,y:20,width:70,height:78};
+    const scene={world:true},q={mission:'dialogue',talkTo:'Katheryne'};
+    const key=sensor.namedInteractionKey;
+    const found=key([label],q,scene,(...rect)=>{
+        assert.deepEqual(rect,[1010,518,150,40]);
+        return [raw];
+    });
+    assert.equal(found.text,'F');assert.equal(found.y,518+20/3);
+    const skip=()=>assert.fail('No crop needed');
+    for(const rows of [[],[label,found],[label,label],[{...label,y:850}]])
+        assert.equal(key(rows,q,scene,skip),null);
+    assert.equal(key([label],q,{world:false},skip),null);
+    assert.equal(key([label],{...q,talkTo:'Cyrus'},scene,skip),null);
+    for(const rows of [[raw,raw],[{...raw,x:150}],[{...raw,text:'P'}],[]])
+        assert.equal(key([label],q,scene,()=>rows),null);
+});
+
+test('keep the overhead shop name out of the quest tracker',()=>{
+    const labels=[{text:'Marjorie',x:470,y:246,width:106,height:33},
+        {text:'With Wind Comes Glory>',x:450,y:274,width:217,height:24}];
+    const quest=[{text:'Talk to Amber',x:93,y:245,width:166,height:29},...labels];
+    const objective='Explore for Adventure Rank';
+    const walk={mission:'navigation',objective,requireMeasuredGround:true};
+    for(const request of [{mission:'observe'},walk,{mission:'questStep',step:'explorationWaypointRelook',objective}]) {
+        assert.equal(sensor.actOneTrackerRows(labels,request).length,0);
+        assert.equal(sensor.actOneTrackerRows(quest,request),quest);
+        assert.equal(sensor.actOneTrackerRows([...labels,{x:349,y:250,width:320}],request).length,3);
+    }
+    assert.equal(sensor.actOneTrackerRows(labels,{...walk,objective:'Talk to Amber'}),labels);
+    assert.equal(sensor.actOneTrackerRows(labels,null,true).length,0);
+});
+
+test('at the guild pillar, enlarge Auto only when Katheryne is identified',()=>{
+    const rows=[{text:'Katheryne',x:867,y:850},{text:"Receptionist,Adventurers' Guild",x:777,y:893}];
+    const word={text:'Auto',x:17,y:21,width:196,height:77};
+    const result=sensor.actOneGuildAuto(rows,(...roi)=>{
+        assert.deepEqual(roi,[95,28,85,40]);
+        return [word];
+    }).at(-1);
+    assert.equal(result.text,'Auto');
+    assert.equal(result.x,95+word.x/3);
+    assert.equal(sensor.actOneGuildAuto(rows,()=>[{...word,width:405}]),rows);
+    assert.equal(sensor.actOneGuildAuto(rows,()=>[]),rows);
+    assert.equal(sensor.actOneGuildAuto(rows,()=>[{...word,x:-1,width:257}]).length,rows.length+1);
+    assert.equal(sensor.actOneGuildAuto(rows,()=>[word,word]),rows);
+    sensor.actOneGuildAuto(rows.slice(1),()=>assert.fail('Different speaker'));
+});
+
 const prompt = require('./act-two-amber-prompt-9052.fixture.json');
 const greeting = require('./act-two-amber-final-11121.fixture.json');
 
@@ -17,6 +71,8 @@ function replay(frames, name = 'Amber', budget = 6000, fields = {}) {
     async function observe() {
         const frame = structuredClone(frames[Math.min(count, frames.length - 1)]);
         frame.frameId = ++count; frame.session = session; frame.timestamp = now;
+        if(!frame.hud.world&&!frame.hud.captureStamp)
+            frame.hud.captureStamp={session,frameId:frame.frameId,capturedAt:now,source:'game-capture-start'};
         // These archived images predate per-frame ground scans. Reproduce the current scanner's envelope.
         if (frame.hud.world) {
             const count = frame.hud.enemyBars.length;
@@ -117,6 +173,16 @@ test('recorded Auto-off frame 35 clicks only the confirmed Goodbye row and verif
     assert.deepEqual(keys,[['choice','Goodbye.']]);assert.equal(result.status,'completed');
     assert.deepEqual([result.interactionFrameId,result.greetingFrameId,result.farewell.frameId,result.worldFrameId],[null,1,2,3]);
 });
+test('spaces in the printed guide can vary but changed controls never authorize a key',async()=>{
+    for(const [text,matches] of [['Use the scroll wheel or WS keysto',true],['Use the scroll wheel or AD keys to',false]]){
+        const scene=structuredClone(guildKeyboard);
+        scene.ocr.find(r=>r.text.includes('Use the scroll wheel')).text=text;
+        scene.ocr.find(r=>r.text==='switch options').text='switchoptions';
+        const {result,keys}=await replay([scene,scene,prompt],'Katheryne',8000,{resumeMenuOnly:true});
+        assert.equal(result.status,matches?'completed':'stopped');
+        assert.deepEqual(keys,matches?[['choice','Goodbye.']]:[]);
+    }
+});
 test('the full guide and aligned marker identify the exit when a separate keycap is unreadable',async()=>{
     const scene=structuredClone(guildKeyboard);
     scene.ocr=scene.ocr.filter(row=>row.text.trim()!=='S');
@@ -124,6 +190,15 @@ test('the full guide and aligned marker identify the exit when a separate keycap
     guide.text='Use the scroll wheel or W S keys to';
     const {result,keys}=await replay([scene,scene,prompt],'Katheryne',8000,{resumeMenuOnly:true});
     assert.deepEqual(keys,[['choice','Goodbye.']]);assert.equal(result.status,'completed');
+});
+test('guild reward casing may vary while the actual Goodbye target must stay identical', async () => {
+    const menu = structuredClone(guildKeyboard);
+    menu.ocr.find(r => r.text === 'Claim Adventure Rank Rewards').text = 'Claim AdventureRank ReWards';
+    for (const frames of [[guildKeyboard,menu],[menu,guildKeyboard]]) {
+        const {result,keys} = await replay([...frames,prompt],'Katheryne',8000,{resumeMenuOnly:true});
+        assert.equal(result.status,'completed');
+        assert.deepEqual(keys,[['choice','Goodbye.']]);
+    }
 });
 test('the Guild reward label can lose a space without changing the verified farewell',async()=>{
     const first=structuredClone(guildKeyboard), next=structuredClone(guildKeyboard);
@@ -143,6 +218,79 @@ test('the Guild reward label can lose a space without changing the verified fare
         const altered=structuredClone(next);change(altered);
         const {result,keys}=await replay([first,altered],'Katheryne',8000,{resumeMenuOnly:true});
         assert.equal(result.reason,'named_menu_changed_before_exit');assert.deepEqual(keys,[]);
+    }
+});
+test('wait out a missing F marker only while the same farewell menu remains visible',async()=>{
+    const missing={...guildKeyboard,ocr:guildKeyboard.ocr.filter(r=>r.text!=='F')};
+    const resume=frames=>replay(frames,'Katheryne',10000,{resumeMenuOnly:true});
+    const scenes=[0,0,0,0,1,1,2,2].map(highlighted);
+    scenes.splice(6,0,missing); // While waiting for the highlight to reach Goodbye.
+    scenes.splice(1,0,missing); // Before the initial targeted click.
+    const {result,keys}=await resume([...scenes,prompt]);
+    assert.equal(result.status,'completed');
+    assert.deepEqual(keys,[['choice','Goodbye.'],['VK_S',5],['VK_S',7],['VK_F',10]]);
+
+    const other=structuredClone(missing);
+    other.ocr.find(r=>r.text==='Katheryne').text='Cyrus';
+    for(const gap of [Array(4).fill(missing),[missing,other],[missing,highlighted(1)]]){
+        const failed=await resume([guildKeyboard,...gap,...scenes,prompt]);
+        assert.equal(failed.result.reason,'named_menu_changed_before_exit');
+        assert.deepEqual(failed.keys,[]);
+    }
+});
+test('a late menu highlight preserves the conversation and selects Goodbye once',async()=>{
+    const start=structuredClone(prompt);
+    // Place the opening F by Katheryne's label, with no other NPC selected.
+    start.ocr.filter(r=>r.text==='Amber'&&r.x>1100).forEach(r=>{r.text='Katheryne';});
+    const missing={...guildKeyboard,ocr:guildKeyboard.ocr.filter(r=>r.text!=='F')};
+    const stale=structuredClone(guildKeyboard);
+    stale.ocr.find(r=>r.text==='Katheryne').text='Cyrus';
+    for(const [middle,ok] of [[[missing,guildKeyboard,guildKeyboard],true],
+                              [[missing,stale,guildKeyboard],false],[Array(4).fill(missing),false]]){
+        const {result,keys}=await replay([start,guildMenu([],false),missing,...middle,prompt],'Katheryne');
+        assert.equal(result.status,ok?'completed':'stopped');
+        assert.equal(result.interactionFrameId,1);
+        assert.equal(result.greetingFrameId,2);
+        assert.deepEqual(keys.map(k=>k[0]),['VK_F','VK_SPACE',...(ok?['choice']:[])]);
+        if(ok)assert.equal(result.farewell.label,'Goodbye.');
+    }
+});
+test('a guild greeting resume witnesses both lines before advancing to the farewell menu',async()=>{
+    const labels=['Katheryne',"Receptionist, Adventurers' Guild",'Ad astra abyssosque!',
+        "Welcome to the Adventurers' Guild."];
+    const frame={map:null,hud:{world:false,auto:true,dialogueReady:true},
+        ocr:[{text:uid,x:1690,y:1052},...labels.map((text,i)=>({
+            text,x:800,width:320,height:34,y:[850,893,929,965][i]}))]};
+    const resume=pair=>replay([...pair,frame,frame,guildKeyboard,guildKeyboard,prompt],
+        'Katheryne',10000,{resumeGuildLine:'greeting'});
+    const spoken={...frame,ocr:frame.ocr.slice(0,3).concat({x:354,y:925,width:1207,height:41,
+        text:"Farewell, Adventurer, and thank you for supporting the Adventurers' Guild."})};
+    const close=frames=>replay(frames,'Katheryne',10000,{resumeGuildLine:'farewell'});
+    const closed=await close([spoken,spoken,prompt]);
+    assert.equal(closed.result.status,'completed');
+    assert.equal(closed.result.farewell,null);
+    assert.deepEqual(closed.result.spokenFarewellFrames,[1,2]);
+    assert.deepEqual(closed.keys,[['VK_SPACE',2]]);
+    const held=await close([spoken]);
+    assert.deepEqual(held.keys,closed.keys);
+    assert.equal(held.result.status,'stopped');
+    assert.deepEqual((await close([spoken,frame])).keys,[]);
+    const compact=structuredClone(frame);
+    compact.ocr[2].text=compact.ocr[2].text.replace(', ', ',');
+    compact.ocr.at(-1).text=compact.ocr.at(-1).text.slice(0,-1);
+    const partial=structuredClone(compact);
+    partial.ocr.at(-1).text=partial.ocr.at(-1).text.slice(0,-1);
+    assert.deepEqual((await resume([frame,partial])).keys,[]);
+    const {result,keys}=await resume([frame,compact]);
+    assert.equal(result.status,'completed');
+    assert.equal(result.interactionFrameId,null);
+    assert.equal(result.farewell.label,'Goodbye.');
+    assert.equal(keys[0][0],'VK_SPACE');
+    for(const changed of [guildKeyboard,prompt,{...frame,ocr:frame.ocr.slice(1)},
+        {...frame,ocr:frame.ocr.slice(0,-1)},{...frame,hud:{...frame.hud,captureStamp:{}}}]){
+        const mismatch=await resume([frame,changed]);
+        assert.equal(mismatch.result.status,'stopped');
+        assert.deepEqual(mismatch.keys,[]);
     }
 });
 test('a persistent keyboard guide moves the highlight one observed step at a time before F',async()=>{

@@ -429,7 +429,13 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         clear=controller_scene(objective='')
         clear['map'].update(x=-913.332,y=2233.676)
         inv=controller_scene('inventory')
-        for i,offset in enumerate((0,20)):
+        for i,(offset,greeting) in enumerate(((0,False),(20,False),(0,True),(20,True))):
+            if greeting:
+                self.route.pop('resumeNamedDialogue',None)
+                self.route['resumeGuildLine'] = 'greeting'
+                # Native checks the whole greeting. The launcher must request its
+                # greeting check and still verify the return to the same desk.
+                menu['ocr'] = [r for r in menu['ocr'] if r['text'] != 'Goodbye.']
             self.progress=Path(self.temp.name)/f'menu-{i}.json'
             world=copy.deepcopy(clear);world['map']['x']+=offset
             pilot=ReplayPilot(self.clock,[dict(mission='dialogue',source=world,frames=6,result=dict(status='completed',
@@ -438,7 +444,9 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 source=dict(menu,frameId=1))
             report=self.run_controller(pilot)
             self.assertEqual([x.get('step',x['mission']) for x in pilot.calls if x['mission']!='observe'],['dialogue','worldInventory'])
-            self.assertTrue(next(r for r in pilot.calls if r['mission']=='dialogue')['resumeMenuOnly'])
+            request=next(r for r in pilot.calls if r['mission']=='dialogue')
+            self.assertEqual(request.get('resumeMenuOnly',False),not greeting)
+            self.assertEqual(request.get('resumeGuildLine'),'greeting' if greeting else None)
             self.assertEqual(report['status']=='arrived',offset==0)
             self.assertEqual(report['nextWaypointIndex'],1 if offset==0 else 0)
         self.progress=Path(self.temp.name)/'closed.json'
@@ -655,6 +663,9 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         args = (field, field['session'], uid, target, field['timestamp'])
         self.assertFalse(route_tool.named_relook_ready(*args))
         self.assertTrue(route_tool.grid_relook_ready(*args))
+        field['map'].update(x=-875.4, y=2272, cameraAngle=52)
+        item.update(x=675, y=171.5, width=22, height=5, rectangularity=.54)
+        self.assertTrue(route_tool.grid_relook_ready(*args))
         item.update(x=1335, y=465, width=24, height=18, rectangularity=.36)
         self.assertTrue(route_tool.grid_relook_ready(*args))
         item['x'] = 1448
@@ -687,8 +698,14 @@ class SupervisedRouteControllerTests(unittest.TestCase):
     def test_grid_relook_uses_committed_target_rechecks_then_stops_at_two(self):
         target = dict(map='Teyvat', x=-1390.082, y=1647.763)
         self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE, waypoints=[target, self.points[-1]])
-        for mode in ('clear','ambiguous','threat','stale','unchanged','arrow'):
-            self.progress = Path(self.temp.name)/('grid-look-'+mode+'.json')
+        from itertools import product
+        cases = ('clear','ambiguous','threat','stale','unchanged','arrow')
+        for mode, named in product(cases, (False, True)):
+            if named:
+                self.route['talkTo'] = 'Katheryne'
+            else:
+                self.route.pop('talkTo',None)
+            self.progress = Path(self.temp.name)/('grid-look-'+str(named)+'-'+mode+'.json')
             field = controller_scene(objective='')
             field['map'].update(x=-1427.4238,y=1661.8262,cameraAngle=18.5)
             fragment = dict(x=945.5,y=277,width=11,height=6,rectangularity=.16)
@@ -717,7 +734,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                     pilot.source['hud']['captureStamp']['capturedAt'] -= 100
                 return out
             pilot.execute = execute
-            report=self.run_controller(pilot,allow_field_combat=True)
+            report=self.run_controller(pilot,allow_field_combat=True,allow_dialogue=named)
             turns=[q for q in pilot.calls if q.get('step')=='explorationWaypointRelook']
             self.assertEqual(len(turns),{'arrow':0,'ambiguous':2}.get(mode,1), (mode,report.get('reason')))
             self.assertTrue(all(q['waypoints']==[target] and q['objective']==self.route['objective'] for q in turns))
@@ -727,6 +744,17 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 self.assertEqual(actions[-3:],['explorationWaypointRelook','observe','worldInventory'])
             if mode=='stale':
                 self.assertIn('independently resolve',report.get('reason',''))
+
+    def test_can_request_a_camera_look_at_the_selected_guild_prompt(self):
+        target = dict(map='Teyvat', x=-913.51, y=2232.67)
+        self.route.update(waypoints=[target], talkTo='Katheryne', objective=route_tool.EXPLORATION_OBJECTIVE)
+        pilot = self.reacquisition_pilot(['ambiguous']*4, [dict(mission='questStep', pending=True)])
+        pilot.source['map'].update(x=-913.6, y=2233.7, cameraAngle=64)
+        fragment = dict(x=1481, y=76, width=14, height=14, rectangularity=.065)
+        pilot.source['hud'].update(interact=True, enemyBarDiagnostic=dict(fieldCandidates=[fragment]))
+        self.run_controller(pilot, allow_dialogue=True)
+        self.assertEqual([q.get('step') for q in pilot.calls if q['mission']!='observe'],
+                         ['explorationWaypointRelook'])
 
     def test_named_relook_needs_an_independent_clear_capture_before_travel(self):
         target = dict(map='Teyvat', x=-913.51, y=2232.67)
@@ -1273,18 +1301,25 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             self.assertEqual([r['waypoints'] for r in pilot.calls if r['mission'] == 'navigation'],
                              [self.points,self.points[1:]])
 
-    def test_slow_clear_checkpoint_reinspects_once_and_submits_only_the_verified_suffix(self):
+    def test_slow_clear_checkpoint_reinspects_and_submits_only_the_verified_suffix(self):
         self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
         inv, clear = controller_scene('inventory'), controller_scene(objective='')
         pause = dict(mission='questStep', source=inv, result=dict(pausedInventory=True))
         interruption = dict(mission='navigation', status='failed', frames=6, source=inv, result=dict(
             status='stopped', reason='Clear ground capture expired after passive refresh', nextWaypointIndex=1,
             pauseVerified=True, pauseProof=dict(verified=True, kind='inventory', session='route-session')))
-        for scenario in ('fresh', 'expired_again', 'bad_identity'):
+        for scenario in ('fresh', 'two_delays','still_slow', 'bad_identity'):
             self.progress = Path(self.temp.name) / ('slow-clear-' + scenario + '.json')
-            end = self.arrival(2,inv) if scenario == 'fresh' else interruption
-            pilot = ReplayPilot(self.clock,[pause,interruption,dict(mission='questStep',source=clear,
-                result=dict(worldVisible=True)),pause,end],source=clear)
+            script = [pause,interruption]
+            unpause = dict(mission='questStep', source=clear, result=dict(worldVisible=True))
+            double = scenario in ('two_delays', 'still_slow')
+            # At the second pause the new capture may expire before reaching another waypoint.
+            same_place = dict(interruption, result=dict(interruption['result'], nextWaypointIndex=0))
+            if double:
+                script.extend([unpause,pause,same_place])
+            complete = scenario in ('fresh','two_delays')
+            script.extend([unpause,pause,self.arrival(2,inv) if complete else same_place])
+            pilot = ReplayPilot(self.clock,script,source=clear)
             native = pilot.execute
             def with_capture_ids(mission,source,fields,deadline,pending):
                 out = native(mission,source,fields,deadline,pending)
@@ -1302,9 +1337,53 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             if scenario == 'bad_identity':
                 self.assertEqual(nav,[self.points]);self.assertNotIn('groundRefreshCheckpoint',report)
             else:
-                self.assertEqual(nav,[self.points,self.points[1:]])
+                count = 2 if double else 1
+                self.assertEqual(nav,[self.points]+[self.points[1:]]*count)
+                self.assertEqual(len(report['groundRefreshCheckpoints']), count)
                 self.assertEqual(report['groundRefreshCheckpoint']['nextWaypointIndex'],1)
-            self.assertEqual(report['status'],'arrived' if scenario=='fresh' else 'stopped',report.get('reason'))
+            self.assertEqual(report['status'],'arrived' if complete else 'stopped',report.get('reason'))
+
+    def test_position_loss_allows_one_fresh_scene_at_the_interrupted_waypoint(self):
+        self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
+        clear, inv = controller_scene(objective=''), controller_scene('inventory')
+        proof = dict(verified=True, kind='inventory', session='route-session')
+        original = dict(mission='navigation', status='failed', frames=4, source=inv, result=dict(
+            status='stopped', reason='Minimap position not confirmed while stationary',
+            nextWaypointIndex=1, pauseVerified=True, pauseProof=proof))
+        for case in ('fresh','lost_again','stale_proof','obscured','skipped'):
+            stop = copy.deepcopy(original)
+            obscured = case in ('obscured','skipped')
+            cursor = 0 if case=='obscured' else 1
+            succeeds = case in ('fresh','obscured')
+            authorized = case not in ('skipped','stale_proof')
+            if obscured:
+                stop['result'].update(reason='Travel view obscured before first step',nextWaypointIndex=cursor)
+            self.progress = Path(self.temp.name)/('minimap-' + case + '.json')
+            end = self.arrival(len(self.points)-cursor, inv) if succeeds else copy.deepcopy(stop)
+            if succeeds:
+                end['result'].update(pauseVerified=True, pauseProof=proof)
+            else:
+                end['result']['nextWaypointIndex'] = 0
+            pilot = ReplayPilot(self.clock, [stop, dict(mission='questStep',source=clear,
+                result=dict(worldVisible=True)),end], source=clear)
+            pilot.supports_continuous_navigation = lambda _:True
+            native = pilot.execute
+            def measured(mission, source, fields, deadline, pending):
+                out = native(mission, source, fields, deadline, pending)
+                if mission == 'navigation':
+                    receipt = out['receipt']
+                    last = receipt['frameId']
+                    if obscured:
+                        receipt['details']['result']['fieldFrameId'] = last-1
+                    receipt['details']['result']['pauseProof'].update(
+                        sourceFrameId=last-1 if case!='stale_proof' else last, pauseFrameId=last)
+                return out
+            pilot.execute = measured
+            report = self.run_controller(pilot, continuous_ground='park')
+            nav = [r['waypoints'] for r in pilot.calls if r['mission']=='navigation']
+            self.assertEqual(nav, [self.points] if not authorized else [self.points, self.points[cursor:]])
+            self.assertEqual('positionRecheck' in report, authorized)
+            self.assertEqual(report['status'], 'arrived' if succeeds else 'stopped')
 
     def test_continuous_navigation_uses_normal_waypoints_and_requires_the_independent_terminal_scene(self):
         self.route['objective']=route_tool.EXPLORATION_OBJECTIVE
@@ -1344,9 +1423,50 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             self.assertEqual(result['status'],'stopped' if case=='foreign' else 'arrived',result.get('reason'))
             self.assertEqual('worldArrival' in result,case=='world')
 
-    def test_continuous_arrival_late_after_receipt_wait_gets_one_stationary_recheck(self):
+    def test_ocr_delay_replaces_the_whole_image_before_any_input(self):
+        """Reproduce the 1,002 ms gate scan, both transiently and with sustained overload."""
         self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
-        for case in ('fresh', 'threat', 'moved', 'foreign', 'expired', 'cached', 'brokenProof'):
+        for scene, late in [('transient',1), ('busy',2), ('overloaded',3)]:
+            with self.subTest(scene=scene):
+                self.progress = Path(self.temp.name) / (scene + '.json')
+                clear = controller_scene(objective='')
+                end = copy.deepcopy(clear)
+                end['map'].update(self.points[-1])
+                pilot = ReplayPilot(self.clock, [dict(self.arrival(3,end),frames=5)], source=clear)
+                pilot.supports_continuous_navigation = lambda _: True
+                native = pilot.execute
+                images, inputs = [], []
+
+                def delay(mission, source, fields, deadline, pending):
+                    """Retain capture time through the simulated OCR and publication delay."""
+                    if mission == 'observe' and len(images) >= 3:
+                        raise route_tool.RouteError('End of replay')
+                    out = native(mission,source,fields,deadline,pending)
+                    frame = out['observation']
+                    if mission == 'observe':
+                        images.append(frame['frameId'])
+                        if len(images) <= late:
+                            self.clock.advance(1.002)
+                            pilot.source['timestamp'] = frame['timestamp'] = self.clock.milliseconds()
+                    else:
+                        inputs.append((mission,source['frameId']))
+                        record_ground_scan(frame)
+                        terminal = frame['frameId']
+                        out['receipt']['details']['result']['worldArrival'] = dict(
+                            session=pilot.session, arrivalFrameId=terminal-2, waypoint=self.points[-1],
+                            confirmedFrameId=terminal-1)
+
+                    return out
+
+                pilot.execute = delay
+                report = self.run_controller(pilot,continuous_ground='world')
+                self.assertEqual(len(report['lateGroundScans']), min(late,2))
+                self.assertEqual(report['status'] == 'arrived', late < 3)
+                self.assertEqual(inputs, [] if late == 3 else [('navigation',images[-1])])
+
+    def test_continuous_arrival_late_after_receipt_wait_gets_bounded_stationary_recheck(self):
+        self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
+        for case in ('fresh', 'slow_ocr', 'too_old', 'threat', 'moved', 'foreign', 'expired', 'cached', 'brokenProof'):
             with self.subTest(case=case):
                 self.progress = Path(self.temp.name) / (case + '-arrival.json')
                 clear = controller_scene(objective='')
@@ -1375,6 +1495,11 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                             frame['hud']['enemyBarObservation']['state'] = 'threat'
                         elif case == 'moved':
                             frame['map']['x'] += 3
+                        elif case == 'too_old':
+                            self.clock.advance(3.001)
+                        elif case == 'slow_ocr' and frame['frameId'] == terminal + 1:
+                            self.clock.advance(1.7)
+                            frame['timestamp'] = self.clock.milliseconds()
                         elif case == 'expired':
                             self.clock.advance(1.011)
                         elif case == 'cached':
@@ -1384,12 +1509,12 @@ class SupervisedRouteControllerTests(unittest.TestCase):
 
                 pilot.execute = measured
                 report = self.run_controller(pilot, continuous_ground='world')
-                self.assertEqual(report['status'], 'arrived' if case == 'fresh' else 'stopped', report.get('reason'))
+                self.assertEqual(report['status'], 'arrived' if case in ('fresh','slow_ocr') else 'stopped', report.get('reason'))
                 self.assertEqual([r['mission'] for r in pilot.calls if r['mission'] != 'observe'], ['navigation'])
                 self.assertEqual(len([r for r in pilot.calls if r['expectedFrameId'] >= terminal]),
-                                 0 if case == 'brokenProof' else 1)
-                if case == 'fresh':
-                    self.assertEqual(report['worldArrival']['terminalFrameId'], terminal + 1)
+                                 {'brokenProof':0, 'expired':3, 'slow_ocr':2}.get(case,1))
+                if case in ('fresh','slow_ocr'):
+                    self.assertEqual(report['worldArrival']['terminalFrameId'], terminal + (2 if case=='slow_ocr' else 1))
                     self.assertEqual(report['arrivalRefresh']['previousFrameId'], terminal)
                     self.assertGreater(report['arrivalRefresh']['previousAgeMs'], 1000)
                     self.assertEqual(report['nextWaypointIndex'], len(self.points))
@@ -1776,6 +1901,26 @@ class GuardedPilotProtocolTests(unittest.TestCase):
         self.assertIsNone(self.pilot.pending)
         self.assertEqual(saved, [outcome['request']])
         self.pilot.close(); self.assertFalse(self.pilot.lock.exists())
+
+    def test_late_passive_receipt_settles_without_republication(self):
+        """Reproduce the dusk scan that finished 467 ms after its two-second window."""
+        original, published = self.terminal, []
+        began = self.clock.monotonic()
+        self.terminal = lambda request, *args, **kwargs: published.append(request)
+
+        def slow_read(seconds):
+            """Publish once after the scan has finished."""
+            self.clock.advance(seconds)
+            if published and self.clock.monotonic() >= began + 2.467:
+                original(published.pop())
+
+        self.fake_time.sleep = slow_read
+        result = self.pilot.execute('observe', self.source, {}, began+2, lambda _: None)
+        self.assertEqual(result['receipt']['status'], 'completed')
+        self.assertEqual([name for name, _ in self.writes], ['request.json'])
+        self.assertLessEqual(self.clock.monotonic(), began+3.05)
+        self.pilot.close()
+        self.assertFalse(self.pilot.lock.exists())
 
     def test_terminal_observe_gets_read_only_grace_and_releases_its_lease(self):
         """Use the real quiescence loop with a valid receipt but delayed native idle publication."""

@@ -173,15 +173,24 @@ def steering(prediction):
     return dict(forward=False, holdMs=0)
 
 
-def suggestion(header, predicted, first_context, current_context, published, max_age, inference_ms):
+def suggestion(header, predicted, first_context, current_context, published, max_age, inference_ms, minimum_tap_ms=0):
+    """Convert an observation to an expiring input suggestion."""
     captured = header['capturedAtUnixMs']
     if not 0 <= published-captured <= max_age:
         return None
     keys = ('session','processId','windowsSessionId','gameProcessId','frameId','capturedAtUnixMs',
             'sourceKind','sourceEpoch','sourceWidth','sourceHeight','observationProfile')
+    action = steering(predicted)
+    if type(minimum_tap_ms) is not int or not 0 <= minimum_tap_ms <= 250:
+        raise ValueError('Invalid RDP walking calibration')
+    # The policy clock advances by 50 ms per image. At that duration our RDP
+    # taps often caused no motion. Calibrate only suggestions the native reader
+    # can already accept. It still clips each hold to its measured walking budget.
+    if action['forward'] and 40 <= action['holdMs'] < minimum_tap_ms:
+        action.update(policyStepMs=action['holdMs'], holdMs=minimum_tap_ms)
     return dict({k:header[k] for k in keys}, protocolVersion=1,type='steeringSuggestion',model='open-p2p-150M',
                 publishedAtUnixMs=published,validUntilUnixMs=captured+max_age,inferenceMs=round(inference_ms,3),
-                context=first_context if first_context==current_context else None,steering=steering(predicted))
+                context=first_context if first_context==current_context else None,steering=action)
 
 
 def load_policy(goal):
@@ -281,7 +290,8 @@ def worker(args, stop):
                     measured=(time.perf_counter_ns()-started)/1e6
                     latency.append(measured)
                     now_context=read_context(context_path,args.session,last_time)
-                    advice=suggestion(head,pred,before,now_context,unix_ms(),args.max_age_ms,measured)
+                    advice=suggestion(head,pred,before,now_context,unix_ms(),args.max_age_ms,measured,
+                                      getattr(args, 'minimum_tap_ms', 0))
                     if advice is None:
                         stats['expiredDuringInference']+=1
                     elif not stop.is_set():
@@ -435,6 +445,8 @@ def main():
     parser.add_argument('--windows-session-id',type=int,required=True)
     parser.add_argument('--game-process-id',type=int,required=True)
     parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--minimum-tap-ms', type=int, default=0, choices=range(251), metavar='0..250',
+                        help='Minimum effective RDP walking tap in milliseconds (0 preserves policy timing)')
     parser.add_argument('--max-age-ms',type=int,default=250,choices=range(1,351),metavar='1..350')
     parser.add_argument('--startup-timeout',type=float,default=120)
     parser.add_argument('--first-frame-timeout',type=float,default=120)

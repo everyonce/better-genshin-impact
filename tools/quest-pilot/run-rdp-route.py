@@ -992,12 +992,14 @@ def verify_gate_circuit(config, state, output, pilot, route_cli, *, require_arch
     legs = [read(leg['progress']) for leg in state['legs']]
     # Each new launch pins its route lengths. Retain the ability to check older ten-checkpoint evidence.
     walking = PATHS.walks_bridge(config)
-    visit = PATHS.GUILD_VISIT if walking else 4
+    path = config.get('patrolPath','waypoints')
+    # On either teleport route the counter visit is followed by the return to the street and then the gate.
+    visit = PATHS.GUILD_VISIT if walking else len(PATHS.lengths(config))-3
     counts = [p['nextWaypointIndex'] for p in legs]
     if 'routes' in config:
         require(counts == [len(read(r['path'])['waypoints']) for r in config['routes'][:len(PATHS.lengths(config))]],
                 'Patrol checkpoint count differs from its launch.')
-    require((counts == PATHS.lengths(config) or not walking and counts == [3,2,1,1,1,1,1])
+    require((counts == PATHS.lengths(config) or path == 'waypoints' and counts == [3,2,1,1,1,1,1])
             and all(p['session'] == session and p['expectedUid'] == uid and p['status'] == 'arrived'
                     and p.get('pending') is None for p in legs), 'Incomplete or mixed gate circuit.')
     previous = 0
@@ -1097,7 +1099,7 @@ def verify_gate_circuit(config, state, output, pilot, route_cli, *, require_arch
                 'Travel on the bridge lap included a teleport.')
         outward, homeward = bridge_capture(PATHS.OUTBOUND), bridge_capture(PATHS.INBOUND)
     else:
-        city, back = (legs[i]['teleportArrival'] for i in (2,6))
+        city, back = (legs[i]['teleportArrival'] for i in (2,-1))
         require(city['destination'] == 'mondstadt-city' and back['destination'] == 'mondstadt-gate',
                 'Missing city or gate teleport.')
         outward, homeward = city['fieldFrameId'], back['fieldFrameId']
@@ -1141,7 +1143,7 @@ def verify_gate_circuit(config, state, output, pilot, route_cli, *, require_arch
                 'Gate circuit endpoints are outside the surveyed gate.')
     return dict(session=session, waypoints=sum(counts), defeat=defeat, releaseFrameIds=releases,
                 kaeyaRestored=restored,
-                conversation=talk, path='bridge' if walking else 'waypoints',
+                conversation=talk, path=path,
                 crossingFrameIds=[outward,homeward] if walking else [],
                 finalFrameId=final['frameId'], finalPosition=final['map'],
                 finalHealth=final['hud']['health'], elapsedMs=legs[-1]['finishedAt']-legs[0]['startedAt'])

@@ -19,6 +19,9 @@ from patrol_retention import trim_empty_batch
 launcher = __import__('run-rdp-route')
 require = launcher.require
 
+# The first itinerary remains available for comparisons with older recordings.
+CYCLES = {'alternate': ('waypoints','waypoints','bridge'), 'bridge-and-stairs': ('stairs','bridge')}
+
 
 def utc():
     """Use an unambiguous wall clock for the operator's status file."""
@@ -32,8 +35,9 @@ def parse_args(argv=None):
     parser.add_argument('--allow-dialogue', action='store_true', required=True)
     parser.add_argument('--allow-field-combat', action='store_true', required=True)
     parser.add_argument('--output', type=Path, required=True, help='New directory for progress and recordings.')
-    parser.add_argument('--travel', choices=('waypoints','bridge','alternate'), default='waypoints',
-                        help='City travel between the camp and Katheryne. Alternate plays two waypoint laps then one full walk.')
+    parser.add_argument('--travel', choices=(*patrol_paths.LAP_LENGTHS, *CYCLES), default='waypoints',
+                        help='City approach for each lap. With bridge-and-stairs, walk the west stairs on one lap '
+                             'and cross the bridge on foot on the next.')
     parser.add_argument('--laps-per-load', type=int, choices=range(1, patrol_paths.MAX_WARM_LAPS+1),
                         help='Keep the GPU model and pilot across laps in each RDP job. '
                              'Reload sooner when another lap would exceed the one-hour limit.')
@@ -62,6 +66,10 @@ def batch_args(args, output, progress, game, laps, *, after_return=False, return
         require(laps == 1, 'Run bridge laps individually.')
         routes = batch.route[0].parent
         batch.route[1:] = [routes/(name+'.json') for name in patrol_paths.BRIDGE_ROUTES]
+    elif travel == 'stairs':
+        require(laps == 1, 'Build one stair lap at a time.')
+        # Replace the approach to the fountain and the street behind it with the surveyed stairs.
+        batch.route[1:3] = [batch.route[0].with_name('mondstadt-west-stairs-to-guild.json')]
     road = launcher.read(batch.route[0])
     require(road.pop('teleportTo') == 'mondstadt-gate' and road['startNear']['radius'] <= 10,
             'Missing measured departure gate.')
@@ -84,15 +92,14 @@ def batch_args(args, output, progress, game, laps, *, after_return=False, return
 def next_batch(args, output, progress, game, completed, recovering, travel):
     """Pin one gate-to-gate plan per lap. A clean retry follows the same travel schedule."""
     warm = args.laps_per_load is not None
-    count = args.laps_per_load if warm else (1 if travel == 'bridge' else 2)
+    count = args.laps_per_load if warm else (2 if travel == 'waypoints' else 1)
     if args.laps:
         count = min(count, args.laps-completed)
     if not warm:
         return batch_args(args, output, progress, game, count, return_to_gate=recovering, travel=travel)
 
-    paths = [args.travel] * count
-    if args.travel == 'alternate':
-        paths = [('waypoints','waypoints','bridge')[(completed+i)%3] for i in range(count)]
+    cycle = CYCLES.get(args.travel, (args.travel,))
+    paths = [cycle[(completed+i) % len(cycle)] for i in range(count)]
     batch = batch_args(args, output, progress, game, 1, return_to_gate=recovering, travel=paths[0])
     for path in paths[1:]:
         following = batch_args(args, output, progress, game, 1, travel=path, after_return=True)
@@ -300,7 +307,7 @@ def play(args):
         status.update(fields, status=phase, updatedUtc=utc())
         launcher.save(output/'status.json', status)
 
-    travel = 'waypoints' if args.travel == 'alternate' else args.travel
+    travel = CYCLES.get(args.travel, (args.travel,))[0]
     game, number, recovering = None, 0, False
     archive_ready = None
     publish('starting')
@@ -353,8 +360,9 @@ def play(args):
                 publish('checking', archivedReportBytes=status.get('archivedReportBytes',0) + freed)
             archive_ready = directory
             game = worker['game']
-            if args.travel == 'alternate':
-                travel = 'bridge' if travel == 'waypoints' else 'waypoints'
+            if args.travel in CYCLES:
+                cycle = CYCLES[args.travel]
+                travel = cycle[status['verifiedLaps'] % len(cycle)]
             # Keep the first batch for comparison and two most recent for diagnosis.
             if number > 3:
                 try:

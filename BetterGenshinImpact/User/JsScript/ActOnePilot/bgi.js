@@ -3852,13 +3852,18 @@ function createActOneAdapter(sessionId,options) {
             }
         }
         function onAmberButton(bar) {
-            if(!(Array.isArray(rows)&&bar.x>=1580&&bar.x<=1654&&bar.y>=190&&bar.y<=635&&bar.width>0&&
-                bar.width<=4&&bar.height>=bar.width&&bar.height<=10&&bar.rectangularity<=.55))return false;
+            if(!(Array.isArray(rows)&&bar.x>=1580&&bar.x<=1654&&bar.y>=190&&bar.y<=635&&
+                bar.width>0&&bar.height>0&&bar.width<=14&&bar.height<=10&&bar.rectangularity<=.55))return false;
             if(amberButton===undefined)amberButton=findAmberButton();
             if(!amberButton)return false;
-            // Only exclude short vertical slivers entirely inside the outer ring.
             var x=Math.abs(bar.x-amberButton.x),y=Math.abs(bar.y-amberButton.y);
-            return Math.hypot(x,y)>=21&&Math.hypot(x+bar.width/2,y+bar.height/2)<=30;
+            var sliver=bar.width<=4&&bar.width<=bar.height;
+            // The red ring can also light up in short arcs against a sunlit
+            // background. An arc follows the tangent and fits within the rim.
+            var arc=bar.rectangularity<=.45&&(
+                x>=y&&bar.width<=6&&bar.width<=bar.height ||
+                y>=x&&bar.height<=5&&bar.width>=2*bar.height);
+            return (sliver||arc)&&Math.hypot(x,y)>=21&&Math.hypot(x+bar.width/2,y+bar.height/2)<=30;
         }
 
         // Measure a solid horizontal interior without assigning quality to its anti-aliased outer edge.

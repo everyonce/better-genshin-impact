@@ -27,7 +27,7 @@ class PatrolTests(unittest.TestCase):
         self.flags = ['--expected-uid', self.uid, '--output', str(self.output),
                       '--allow-field-combat', '--allow-dialogue']
 
-    def run_warm(self, boundary=None):
+    def run_warm(self, boundary=None, itinerary='alternate', expected_legs=None):
         """Drive the mixed-route supervisor through its broker, worker, leg commands and retirement."""
         from test_run_rdp_route import Fixture
         rig = self.root/'siren'
@@ -36,7 +36,7 @@ class PatrolTests(unittest.TestCase):
         model = Mock(ready=lambda: True, finish=Mock(return_value=True), summary={'status':'verified'})
         self.node = self.root/'node.exe'
         self.node.touch()
-        flags = ['--node',str(self.node),'--travel','alternate','--laps','3','--laps-per-load','6']
+        flags = ['--node',str(self.node),'--travel',itinerary,'--laps','3','--laps-per-load','6']
         broker, _, cli = launcher.helpers()
         admitted = []
 
@@ -63,7 +63,7 @@ class PatrolTests(unittest.TestCase):
                 sleep=machine.sleep, adviser_factory=lambda *a,**k: model)
             self.assertEqual(worker.get('error'), None)
             self.assertEqual(worker.get('gateHandoff'), boundary)
-            self.assertEqual(len(machine.calls), {'time':14, 'park':7, None:26}[boundary])
+            self.assertEqual(len(machine.calls), expected_legs or {'time':14, 'park':7, None:26}[boundary])
             self.assertTrue(worker['pilotRetired'])
             (self.output/'PARK').touch()  # Collect just this RDP job.
             return dict(returnCode=0, timedOut=False)
@@ -244,6 +244,11 @@ class PatrolTests(unittest.TestCase):
         with patch.object(patrol, 'restart_path', return_value='repeat'):
             count, code, result = self.play('--laps', '2', interrupt_pairs=[1,2])
         self.assertEqual((count, code, result['verifiedLaps'], result['recoveries']), (2, 2, 1, 1))
+
+    def test_stairs_and_bridge_share_one_gpu_job(self):
+        """Start a stair lap, walk the bridge on the next lap and repeat the stairs."""
+        self.assertEqual(self.run_warm(itinerary='bridge-and-stairs',expected_legs=30),
+                         ['stairs','bridge','stairs'])
 
     def test_never_restarts_uncertain_owner(self):
         """An unacknowledged cleanup must leave the next route unsent."""

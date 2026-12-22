@@ -87,6 +87,8 @@ Every lap visits the tower, talks to Katheryne, selects Goodbye, and returns to 
 | --- | --- | --- |
 | `--travel waypoints` (default) | Teleport into the city, walk past the fountain to the guild, then teleport back to the gate. | 12 |
 | `--travel bridge` | Walk both ways. Verify the character's position at midspan in both directions. | 28 |
+| `--travel stairs` | Teleport into town, take the west stairs around the fountain, walk to Katheryne, then teleport back to the gate. | 23 |
+| `--travel bridge-and-stairs` | Take the stairs on one lap and walk across the bridge on the next. | 23, 28 |
 | `--travel alternate` | Play two waypoint laps and one bridge lap, then repeat. | 12, 12, 28 |
 
 A new run starts with a teleport to the gate. Add `--walk-from-gate` if already there. The GPU model stays loaded for two waypoint laps or one longer bridge lap. BetterGI then pauses in inventory and starts the next batch in the same game.

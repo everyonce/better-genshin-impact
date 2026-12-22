@@ -13,6 +13,11 @@ BRIDGE_ROUTES = (
     'mondstadt-across-bridge',
     'mondstadt-back-to-gate',
 )
+LAP_LENGTHS = {
+    'waypoints': WAYPOINT_LENGTHS,
+    'bridge': BRIDGE_LENGTHS,
+    'stairs': [3,2,4,4,4,3,1,1,1],
+}
 # Both of these legs end at the surveyed bridge midpoint.
 OUTBOUND, GUILD_VISIT, INBOUND = 5, 7, 9
 BRIDGE_MIDPOINT = dict(map='Teyvat', x=-999.8, y=2198.8)
@@ -21,14 +26,14 @@ BRIDGE_MIDPOINT = dict(map='Teyvat', x=-999.8, y=2198.8)
 def walks_bridge(config):
     """Interpret older waypoint-only launch records without requiring a new field."""
     route = config.get('patrolPath', 'waypoints')
-    if route not in ('waypoints', 'bridge'):
+    if route not in LAP_LENGTHS:
         raise ValueError('Unknown Mondstadt patrol path.')
     return route == 'bridge'
 
 
 def lengths(config):
     """Use one shared plan for launch validation, lap boundaries and retention."""
-    return (BRIDGE_LENGTHS if walks_bridge(config) else WAYPOINT_LENGTHS).copy()
+    return LAP_LENGTHS[config.get('patrolPath','waypoints')].copy()
 
 
 MAX_WARM_LAPS = 9
@@ -44,7 +49,7 @@ def itinerary(config):
     if type(count) is not int or not 1 <= count <= (MAX_WARM_LAPS if warm else 2):
         raise ValueError('Invalid patrol length.')
     paths = config['patrolPaths'] if warm else [config.get('patrolPath', 'waypoints')] * count
-    if not isinstance(paths, list) or len(paths) != count or any(p not in ('bridge','waypoints') for p in paths):
+    if not isinstance(paths, list) or len(paths) != count or any(p not in LAP_LENGTHS for p in paths):
         raise ValueError('Invalid patrol itinerary.')
     return paths.copy()
 

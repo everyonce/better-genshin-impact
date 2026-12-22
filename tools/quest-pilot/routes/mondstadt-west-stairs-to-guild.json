@@ -1,0 +1,88 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "teleportTo": "mondstadt-city",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -867.6884765625,
+    "y": 2281.365966796875,
+    "radius": 10
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -865,
+      "y": 2280
+    },
+    {
+      "map": "Teyvat",
+      "x": -860,
+      "y": 2268
+    },
+    {
+      "map": "Teyvat",
+      "x": -850,
+      "y": 2265
+    },
+    {
+      "map": "Teyvat",
+      "x": -851,
+      "y": 2255
+    },
+    {
+      "map": "Teyvat",
+      "x": -852,
+      "y": 2242
+    },
+    {
+      "map": "Teyvat",
+      "x": -845,
+      "y": 2230
+    },
+    {
+      "map": "Teyvat",
+      "x": -845,
+      "y": 2223
+    },
+    {
+      "map": "Teyvat",
+      "x": -852,
+      "y": 2225
+    },
+    {
+      "map": "Teyvat",
+      "x": -859.5,
+      "y": 2225.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -865,
+      "y": 2231
+    },
+    {
+      "map": "Teyvat",
+      "x": -873.5,
+      "y": 2245.7
+    },
+    {
+      "map": "Teyvat",
+      "x": -884,
+      "y": 2246
+    },
+    {
+      "map": "Teyvat",
+      "x": -895.2,
+      "y": 2248.4
+    },
+    {
+      "map": "Teyvat",
+      "x": -902,
+      "y": 2244
+    },
+    {
+      "map": "Teyvat",
+      "x": -911.3125,
+      "y": 2240.5625
+    }
+  ],
+  "provenance": "Tested from the city waypoint to the guild street in RDP session mxyb6q4t-mafca7g28zi. One native walk per leg reached all 15 points. Images 24, 30, 37, 43, 52, 63, 68, 84, 88, 95, 101, 105, 115, 122 and 127 show the approach in order. The first eight points follow the Cyrus route. The connecting path descends the west stairs and passes south of the fountain."
+}

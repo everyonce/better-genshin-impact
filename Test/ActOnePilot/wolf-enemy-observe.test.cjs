@@ -427,6 +427,29 @@ test('sparse warm street texture requires all fringe pixels and a warm surroundi
   const anchored=await sample(null,[...groundRows(),row('Lv. 5',881,359,40,18)]);
   assert.equal(anchored.enemyBarObservation.state,'threat');assert.equal(anchored.enemyBars.length,1);
 });
+test('sunset can light up a short arc inside Amber’s burst button',async()=>{
+  const glyph={x:1600,y:354,width:34,height:30,matchScore:.90};
+  async function scan(edit){
+    // Contour coordinates are relative to the ground detector’s crop at y=30.
+    const contours=[
+      {x:1593,y:344,width:6,height:9,area:10},
+      {x:1608,y:359,width:14,height:4,area:13.5}
+    ];
+    const scene={hits:[glyph],rows:[...groundRows(),row('Amber',1690,347,75,29)],contours};
+    if(edit)edit(scene);
+    return (await measure(scene)).observation.hud;
+  }
+  const h=await scan();
+  assert.equal(h.enemyBarObservation.state,'clear');
+  assert.equal(h.enemyBarDiagnostic.partyButton.fragments.length,2);
+  for(const change of [
+    o=>o.hits=[],o=>o.hits.push(glyph),o=>o.hits=[{...glyph,x:1608}],o=>o.rows.pop(),
+    o=>o.contours[1].y+=12,o=>o.contours[0].x-=12,
+    o=>Object.assign(o.contours[1],{x:1588,y:340}), // A health bar can run across the rim.
+    o=>o.rows.push(row('Lv.1',1570,345,60,20))
+  ])assert.notEqual((await scan(change)).enemyBarObservation.state,'clear');
+});
+
 test('classify the two filmed Pyro button slivers only with a positive glyph match',async()=>{
   const box={x:1600,y:354,width:34,height:30,matchScore:.885};
   const extra={x:1589,y:362,width:2,height:3,area:0};

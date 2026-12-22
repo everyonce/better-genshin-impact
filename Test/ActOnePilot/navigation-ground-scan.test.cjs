@@ -542,6 +542,42 @@ test('only a measured same-account native forward uses a smaller model hold; eve
     }
 });
 
+test('a native heading probe or camera turn that expires during focus checks is withheld', async () => {
+    for (const which of ['walk', 'turn']) {
+        for (const scene of ['clear', 'threat', 'send failed']) {
+            let time = 8000, id = 1, attempts = 0, sent = 0;
+            function image() {
+                const f = frame(++id, time, sent ? target.y : 2564, id > 2 && scene === 'threat' ? 'threat' : 'clear');
+                if (which === 'turn') f.map.cameraAngle += 60;
+                f.timestamp = time += 959;
+                return f;
+            }
+            function dispatch(kind, guard) {
+                assert.equal(kind, which);
+                if (++attempts === 1 && scene !== 'send failed') time += 57;
+                guard();
+                sent++;
+                if (scene === 'send failed') throw Error('Navigation image expired before input');
+            }
+            const walk = () => run(image(), image, {
+                now: () => time,
+                forward(ms, stream, guard) { assert.equal(stream, null); dispatch('walk', guard); },
+                rotate(dx, guard) { dispatch('turn', guard); }
+            });
+            if (scene === 'send failed') {
+                await assert.rejects(walk, /expired/);
+                assert.equal(attempts, 1);
+                assert.equal(id, 2);
+            } else {
+                const {result} = await walk();
+                assert.deepEqual(result.passiveGroundRefreshFrames, [3]);
+                assert.equal(result.status, scene === 'clear' ? 'arrived' : 'stopped');
+            }
+            assert.equal(sent, scene === 'threat' ? 0 : 1);
+        }
+    }
+});
+
 test('expiration during key release can refresh the field only before W is pressed',async()=>{
     for (const scene of ['clear','threat','send failed']) {
         let time=8000,id=1,y=2536,attempts=0,pressed=0;
@@ -560,9 +596,9 @@ test('expiration during key release can refresh the field only before W is press
                 decisions.push(stream.entryDecision);
                 return ms;
             },
-            async forward(ms,stream) {
+            async forward(ms,stream,guard) {
                 if (++attempts===1 && scene!=='send failed') time+=218;
-                stream.guard();
+                guard();
                 pressed++;
                 if(scene==='send failed')throw Error('Measured navigation frame expired before forward');
                 y=target.y;
@@ -598,7 +634,7 @@ test('after a streamed W, navigation measures actual hold progress and rechecks 
             gpuAdviserUid:'693306810',setGpuAdviserWaypoint(){},gpuAdviserStopped(){},
             gpuAdvisedForwardMs:(f,point,ms,stream)=>{assert.equal(stream.frame,f);assert.equal(stream.target,point);
                 assert.equal(ms,800);admissions++;return ms;},
-            forward:async(ms,stream)=>{assert.equal(ms,800);stream.guard();moves++;now+=77;return 75;},
+            forward:async(ms,stream,guard)=>{assert.equal(ms,800);guard();moves++;now+=77;return 75;},
             rotate:()=>assert.fail('unnecessary turn'),jumpRecovery:()=>assert.fail('false stall after short pulse'),
             runActTwoNavigationWithPause:(_o,_see,body)=>body(current('clear'))};
         const result=await mission.runNavigation(request,current('clear'),api,async()=>{

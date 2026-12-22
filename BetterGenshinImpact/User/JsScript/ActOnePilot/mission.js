@@ -709,6 +709,31 @@ var ActOneMission = (function () {
                 return 'Ground refresh left the verified navigation scene';
             return null;  // Restart the outer loop; heading, health, deadline and ground are checked on the replacement.
         }
+        // The native adapter calls this after checking focus and releasing prior keys.
+        // Only this exact error proves that an input was never dispatched.
+        var withheld=null;
+        var roadGuard=request.requireMeasuredGround ? function() {
+            var now=api.now();
+            if (now>=began+request.deadlineMs || groundScanStopReason(current,now)) {
+                withheld=new Error('Navigation image expired before input');
+                throw withheld;
+            }
+        } : null;
+        async function recheckWithheld(error,target,decision) {
+            // An OS error after starting a press must never cause an automatic replay.
+            if (!withheld || error!==withheld) throw error;
+            withheld=null;
+            if (decision) {
+                decision.status='rejected';
+                decision.reason='ground_guard_withheld';
+                decision.holdMs=0;
+            }
+            var now=api.now();
+            if (now>=began+request.deadlineMs)return 'Navigation deadline reached';
+            var expired=groundScanStopReason(current,now);
+            if (!expired)throw error;
+            return refreshExpiredGround(expired,target);
+        }
         function lisaGrounded(current) {
             return !lisaObjective || !!(current&&current.hud&&current.hud.groundControls===true&&current.hud.climbing!==true);
         }
@@ -1045,10 +1070,18 @@ var ActOneMission = (function () {
                 if(probe){probed=true;diff=0;}
                 var magnitude = Math.abs(diff);
                 if (magnitude > (/^Talk to Kaeya/.test(request.objective)?3:8)) {
-                    if (++turnAttempts > 16) return stop('Camera did not converge');
+                    if (turnAttempts >= 16) return stop('Camera did not converge');
                     if(lisaUnsafe(current)) return stop(lisaUnsafeReason(current));
                     var pixels=walkedHeading===null ? navigationTurnPixels(diff) : Math.max(-350,Math.min(350,Math.round(-10*diff)));
-                    var rotateStart = api.now(); await api.rotate(pixels);
+                    var rotateStart = api.now();
+                    try {
+                        await api.rotate(pixels,roadGuard);
+                    } catch (turnError) {
+                        var turnStop=await recheckWithheld(turnError,target);
+                        if (turnStop)return stop(turnStop);
+                        continue;
+                    }
+                    turnAttempts++;
                     turnSource=current;lastTurnPixels=pixels;
                     if(walkedHeading!==null)walkedHeading=normalize(walkedHeading+pixels/10);
                     totalInputMs += api.now() - rotateStart; turns++;
@@ -1078,9 +1111,6 @@ var ActOneMission = (function () {
                 if (held <= 0) return stop('Navigation deadline reached');
                 if(exploring&&typeof api.releaseClimb==='function'&&current.hud.groundControls&&!current.hud.climbing&&request.deadlineMs-(api.now()-began)<held+6500) return stop('Navigation stopped before movement to reserve incidental-climb recovery time');
                 if(lisaUnsafe(current)) return stop(lisaUnsafeReason(current));
-                // Only the guard immediately before key-down throws this exact object.
-                // An OS error after starting a press must never cause an automatic replay.
-                var withheld=null;
                 // The GPU may shorten this particular approved forward hold. Rotation, recovery and other input remain native.
                 var stream=null;
                 if (useAdviser && !measuring && stalled===0 && current.session===request.session &&
@@ -1089,13 +1119,7 @@ var ActOneMission = (function () {
                     !current.hud.choice && !current.hud.dialogueReady && !current.hud.tutorialStep && !current.hud.auto &&
                     !current.hud.bigMap && !current.hud.journal && !namedFinal && !markerApproach &&
                     namedDialogueAccount(current,api.gpuAdviserUid) && groundScanStopReason(current,api.now())===null) {
-                    stream={frame:current,target:target,nativeMs:held,routeDeadline:began+request.deadlineMs,
-                        guard:function(){
-                            if(groundScanStopReason(current,api.now()) || api.now()>=began+request.deadlineMs) {
-                                withheld=new Error('Measured navigation frame expired before forward');
-                                throw withheld;
-                            }
-                        }};
+                    stream={frame:current,target:target,nativeMs:held,routeDeadline:began+request.deadlineMs};
                     held=api.gpuAdvisedForwardMs(current,target,held,stream);
                     var adviceScan=groundScanStopReason(current,api.now());
                     if (adviceScan) {
@@ -1108,19 +1132,10 @@ var ActOneMission = (function () {
                 }
                 var inputStarted=api.now(),actualHeld;
                 try {
-                    actualHeld=await api.forward(held,stream);
+                    actualHeld=await api.forward(held,stream,roadGuard);
                 } catch(error) {
-                    if(!withheld || error!==withheld) throw error;
-                    if(stream.entryDecision) {
-                        stream.entryDecision.status='rejected';
-                        stream.entryDecision.reason='ground_guard_withheld';
-                        stream.entryDecision.holdMs=0;
-                    }
-                    if(api.now()>=began+request.deadlineMs)return stop('Navigation deadline reached');
-                    var expired=groundScanStopReason(current,api.now());
-                    if(!expired)throw error;
-                    expired=await refreshExpiredGround(expired,target);
-                    if(expired)return stop(expired);
+                    var heldStop=await recheckWithheld(error,target,stream&&stream.entryDecision);
+                    if (heldStop)return stop(heldStop);
                     continue;
                 }
                 if(guide)archTrack.push({frameId:current.frameId,along:guide.distanceAlong,left:guide.offset});

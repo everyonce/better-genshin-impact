@@ -11,6 +11,7 @@ using System.Windows.Threading;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Recognition.ONNX;
 using BetterGenshinImpact.Service.Interface;
+using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.View.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -51,9 +52,24 @@ public partial class HardwareAccelerationViewModel : ObservableObject, IViewMode
     public bool IsOcrCpuCustom => PaddleOcrCpu.Mode == PaddleOcrCpuMode.Custom;
     public bool IsOcrCpuConfigured => PaddleOcrCpu.Mode is PaddleOcrCpuMode.GameplayPriority or PaddleOcrCpuMode.Custom;
     public string OcrCpuPreview => PaddleOcrCpu.ToOptions().Describe(CpuThreads);
-    public string OcrCpuApplicability => ForceCpuOcr || SelectedEngine?.IsCpu == true
-        ? "应用并重启后用于 PPOCR 的 CPU 检测和识别会话。"
-        : "当前选择让 OCR 跟随其他引擎；以下参数会保存，在 PPOCR 使用纯 CPU 时生效。";
+    /// <summary>Which device will run each stage after applying and restarting.</summary>
+    public string OcrCpuApplicability
+    {
+        get
+        {
+            var text = (ForceCpuOcr, SelectedEngine?.Engine, PaddleOcrCpu.UseCpuForRecognition) switch
+            {
+                (true, _, _) or (_, InferenceDeviceType.Cpu, _) => "CPU 负责文本检测和文字识别。",
+                (_, InferenceDeviceType.CUDA, true) => "CUDA 检测大图中的文本。CPU 检测小图中的文本，并负责全部文字识别。",
+                (_, _, true) => "所选设备检测文本，CPU 识别文字。",
+                _ => "所选设备负责文本检测和文字识别。"
+            };
+            return I18nService.Instance.Translate(text);
+        }
+    }
+
+    /// <summary>Both stages already use the CPU when the all-OCR preference is enabled.</summary>
+    public bool CanSelectRecognitionCpu => CanInteract && !ForceCpuOcr && SelectedEngine?.IsCpu == false;
     public string OcrCpuModeHint => $"当前可用逻辑处理器数：{Environment.ProcessorCount}。" + (PaddleOcrCpu.Mode switch
     {
         PaddleOcrCpuMode.GameplayPriority => "文本检测使用逻辑处理器数的一半；文字识别使用四分之一并限制在 2～4 个线程。两个模型均顺序执行节点，在降低 OCR CPU 峰值的同时保留必要性能。",
@@ -243,6 +259,7 @@ public partial class HardwareAccelerationViewModel : ObservableObject, IViewMode
         OnPropertyChanged(nameof(CanApply)); OnPropertyChanged(nameof(CanBenchmark)); OnPropertyChanged(nameof(CanBenchmarkTree));
         OnPropertyChanged(nameof(ApplyHint)); OnPropertyChanged(nameof(ApplyButtonText)); OnPropertyChanged(nameof(SelectionText));
         OnPropertyChanged(nameof(BenchmarkHint));
+        OnPropertyChanged(nameof(CanSelectRecognitionCpu));
         OnPropertyChanged(nameof(OcrCpuPreview)); OnPropertyChanged(nameof(OcrCpuApplicability));
     }
 
@@ -342,6 +359,7 @@ public partial class HardwareAccelerationViewModel : ObservableObject, IViewMode
         PaddleOcrCpu.InterOpThreads = defaults.InterOpThreads;
         PaddleOcrCpu.ParallelExecution = defaults.ParallelExecution;
         PaddleOcrCpu.AllowSpinning = defaults.AllowSpinning;
+        PaddleOcrCpu.UseCpuForRecognition = defaults.UseCpuForRecognition;
         await ApplyAsync();
     }
 

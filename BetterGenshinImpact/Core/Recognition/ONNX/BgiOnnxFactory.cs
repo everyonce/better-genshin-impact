@@ -61,7 +61,11 @@ public sealed class BgiOnnxSessionFactory
 
     // OCR 验证使用独立会话，必须实际加载所选 provider；不改变业务 OCR 的 CPU 设置。
     internal BgiOnnxSessionFactory ForOcrValidation()
-        => new(_logger, Runtime with { CpuOcr = false });
+        => new(_logger, Runtime with
+        {
+            CpuOcr = false,
+            PaddleOcrCpu = Runtime.PaddleOcrCpu with { UseCpuForRecognition = false }
+        });
 
     public ProviderType[] ProviderTypes => (ProviderType[])_providerTypes.Clone();
     public int DmlDeviceId => Runtime.Device.Index;
@@ -69,6 +73,11 @@ public sealed class BgiOnnxSessionFactory
     public string OpenVinoDevice => Runtime.Device.ProviderDevice;
     public bool EnableCache => Runtime.EnableModelCache;
     public bool CpuOcr => Runtime.CpuOcr;
+
+    /// <summary>The existing all-OCR CPU preference takes precedence for both stages.</summary>
+    internal bool RunsOcrOnCpu(BgiOnnxModel model)
+        => CpuOcr || (Runtime.PaddleOcrCpu.UseCpuForRecognition
+                      && model.Name.StartsWith("PpOcrRec", StringComparison.Ordinal));
     public bool OpenVinoCache => Runtime.EnableModelCache;
 
 
@@ -139,10 +148,17 @@ public sealed class BgiOnnxSessionFactory
     {
         _logger.LogDebug("[ONNX]Creating inference session for model: {ModelName}", model.Name);
         ProviderType[]? providerTypes = null;
-        if (CpuOcr && ocr) providerTypes = [ProviderType.Cpu];
+        if (ocr && RunsOcrOnCpu(model)) providerTypes = [ProviderType.Cpu];
 
         using var options = CreateSessionOptions(model, EnableCache, providerTypes);
         return new InferenceSession(model.ModalPath, options);
+    }
+
+    /// <summary>Open a second detector with the same CPU thread settings used for a CPU-only profile.</summary>
+    internal InferenceSession CreateCpuDetector(BgiOnnxModel detector)
+    {
+        using var options = CreateSessionOptions(detector, EnableCache, [ProviderType.Cpu]);
+        return new InferenceSession(detector.ModalPath, options);
     }
 
     /// <summary>

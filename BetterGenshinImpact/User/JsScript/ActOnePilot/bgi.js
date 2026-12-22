@@ -10438,7 +10438,7 @@ function createActOneAdapter(sessionId,options) {
                 throw new Error('Current ground navigation request required for a sideways step');
             await boundedKey(side==='left'?'VK_A':'VK_D',ms,o.frameId,guard);
         },
-        forward: async function (ms,stream) {
+        forward: async function (ms,stream,sourceGuard) {
             if (!Number.isInteger(ms) || ms < 1 || ms > 800) throw new Error('Invalid movement duration');
             if(lisaNavigationRequest()){
                 checkStop();if(!lisaNavigationInputReady(lastObservation))throw new Error('Fresh protected Lisa navigation field required before forward input');
@@ -10449,7 +10449,7 @@ function createActOneAdapter(sessionId,options) {
                     await boundedKey('VK_SHIFT',80,lastObservation.frameId);
                 }
             }
-            return boundedKey('VK_W', ms,lastObservation&&lastObservation.frameId,stream&&stream.guard,stream);
+            return boundedKey('VK_W', ms,lastObservation&&lastObservation.frameId,sourceGuard,stream);
         },
         descendClimb: function (ms) { if (!Number.isInteger(ms) || ms < 1 || ms > 800) throw new Error('Invalid climb descent duration'); return boundedKey('VK_S', ms); },
         pinObservation: function (session, frame) {

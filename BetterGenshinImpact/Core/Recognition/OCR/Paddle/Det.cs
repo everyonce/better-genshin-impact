@@ -11,6 +11,16 @@ namespace BetterGenshinImpact.Core.Recognition.OCR.Paddle;
 public class Det(BgiOnnxModel model, OcrVersionConfig config, BgiOnnxSessionFactory bgiOnnxFactory)
     : IDisposable
 {
+    /// <summary>Optional detector for HUD crops where a CUDA dispatch can cost more than the inference.</summary>
+    private readonly Lazy<InferenceSession>? _cropDetector =
+        bgiOnnxFactory.Runtime.Engine == InferenceDeviceType.CUDA &&
+        !bgiOnnxFactory.CpuOcr && bgiOnnxFactory.Runtime.PaddleOcrCpu.UseCpuForRecognition
+            ? new(() => bgiOnnxFactory.CreateCpuDetector(model))
+            : null;
+
+    /// <summary>Includes a 640 by 96 objective strip or a 512 by 128 player label at detector resolution.</summary>
+    internal static bool SmallHudCrop(Size size) => (long)size.Width * size.Height <= 512 * 128;
+
     private readonly object _sessionLock = new();
     private readonly InferenceSession _session = bgiOnnxFactory.CreateInferenceSession(model, true);
     private bool _disposed;
@@ -48,7 +58,14 @@ public class Det(BgiOnnxModel model, OcrVersionConfig config, BgiOnnxSessionFact
         {
             if (_disposed) return;
             _disposed = true;
-            _session.Dispose();
+            try
+            {
+                _session.Dispose();
+            }
+            finally
+            {
+                if (_cropDetector?.IsValueCreated == true) _cropDetector.Value.Dispose();
+            }
         }
     }
 
@@ -96,8 +113,11 @@ public class Det(BgiOnnxModel model, OcrVersionConfig config, BgiOnnxSessionFact
                 lock (_sessionLock)
                 {
                     ObjectDisposedException.ThrowIf(_disposed, this);
-                    using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results = _session.Run([
-                        NamedOnnxValue.CreateFromTensor(_session.InputNames[0], inputTensor)
+                    // Reuse the secondary session across crops and the same pre/postprocessing for both sizes.
+                    var detector = _cropDetector is not null && SmallHudCrop(resizedSize)
+                        ? _cropDetector.Value : _session;
+                    using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results = detector.Run([
+                        NamedOnnxValue.CreateFromTensor(detector.InputNames[0], inputTensor)
                     ]);
                     var output = results[0];
                     if (output.ElementType is not TensorElementType.Float)

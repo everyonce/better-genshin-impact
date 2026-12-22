@@ -769,14 +769,18 @@ test('the in-flight GPU pulse releases or renews only the existing native W',asy
       if(dt===50&&scenario==='focus')host.genshin.isGameForeground=false;
     }
     await observeStep(undefined,'navigation',{...groundOptions(),request:req,adviser:{identity,files,clock,inspect:async(api,o)=>{
-      const stream={frame:o,target,nativeMs:800,routeDeadline:base+800,guard:()=>{if(scenario==='expired-ground')throw Error('expired');}};
+      const stream={frame:o,target,nativeMs:800,routeDeadline:base+800};
       const first=['preselected','preexpiry'].includes(scenario);
       if(first)offer(base,{capturedAtUnixMs:base,publishedAtUnixMs:base});
       const ms=api.gpuAdvisedForwardMs(o,target,800,stream);
       if(scenario==='preexpiry')await api.sleep(150);
       if(scenario==='preempted')stream.routeDeadline=base+85;
       if(scenario==='expired-ground'){
-        await assert.rejects(api.forward(ms,stream),/expired/);assert.equal(inputs.length,0);return;
+        const expired=()=>{throw Error('expired');};
+        await assert.rejects(api.forward(ms,stream,expired),/expired/);
+        await assert.rejects(api.forward(250,null,expired),/expired/);
+        assert.throws(()=>api.rotate(100,expired),/expired/);
+        assert.equal(inputs.length,0);return;
       }
       const interrupt=['stop','focus'].includes(scenario);
       if(interrupt)await assert.rejects(api.forward(ms,stream),/Stop requested|focus/);

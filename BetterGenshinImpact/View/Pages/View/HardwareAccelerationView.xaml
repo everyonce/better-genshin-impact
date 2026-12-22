@@ -161,12 +161,17 @@
                     <StackPanel>
                         <DockPanel>
                             <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding ForceCpuOcr, Mode=TwoWay}" IsEnabled="{Binding CanInteract}"
-                                             Margin="16,0,0,0" VerticalAlignment="Center" AutomationProperties.Name="强制 OCR 使用 CPU" />
+                                             Margin="16,0,0,0" VerticalAlignment="Center" AutomationProperties.Name="{i18n:T OCR 使用 CPU}" />
                             <StackPanel>
                                 <TextBlock Text="{i18n:T OCR 使用 CPU}" FontWeight="SemiBold" />
-                                <TextBlock Text="{i18n:T 推荐开启。关闭后 OCR 跟随所选推理引擎，应用并重启后生效。}" TextWrapping="Wrap" Margin="0,4,0,0" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                <TextBlock Text="{i18n:T 开启后所有文本检测和文字识别都使用 CPU。更改后请应用并重启。}" TextWrapping="Wrap" Margin="0,4,0,0" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
                         </DockPanel>
+                        <ui:ToggleSwitch Margin="0,12,0,0"
+                                         Content="{i18n:T 使用 CPU 识别所选设备检测到的文字}"
+                                         AutomationProperties.Name="{i18n:T 使用 CPU 识别所选设备检测到的文字}"
+                                         IsEnabled="{Binding CanSelectRecognitionCpu, Mode=OneWay}"
+                                         IsChecked="{Binding PaddleOcrCpu.UseCpuForRecognition, Mode=TwoWay}" />
                         <Separator Margin="0,14,0,12" BorderThickness="0,1,0,0" />
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -285,7 +290,7 @@
                                 <StackPanel>
                                     <TextBlock Text="{i18n:T 预计生效参数}" FontWeight="SemiBold" Foreground="{DynamicResource SystemAccentColorPrimaryBrush}" />
                                     <TextBlock Text="{Binding OcrCpuPreview}" TextWrapping="Wrap" Margin="0,4,0,0" />
-                                    <TextBlock Text="{Binding OcrCpuApplicability}" TextWrapping="Wrap" Margin="0,4,0,0" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Text="{Binding OcrCpuApplicability, Mode=OneWay}" TextWrapping="Wrap" Margin="0,4,0,0" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                                 </StackPanel>
                             </Border>
                         </StackPanel>

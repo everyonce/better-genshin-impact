@@ -1371,7 +1371,8 @@ def clear_arrival_scene(source, session, now, max_age_ms):
             source, now, 'clear', 0, max_age_ms=max_age_ms):
         return False
     hud, hp = source['hud'], source['hud']['health']
-    return not hud.get('lowHealth') and hp['current'] >= .85 * hp['max']
+    return (not any(hud.get(k) for k in ('lowHealth', 'aerialBossVisible', 'hostileDirectionArrow'))
+            and hp['current'] >= .85 * hp['max'])
 
 
 def continuous_ground_ready(source, session, uid, now, *, max_age_ms=1000):
@@ -1591,7 +1592,14 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 newFrameId=image['frameId'], capturedAt=capture['capturedAt']))
         return image, now
 
-    def confirm_arrival_field(field, waypoint):
+    def ground_at_receipt(image, now, receipt):
+        """Was the image fresh when the engine finished its request?"""
+        settled = receipt.get('timestamp')
+        return (receipt.get('session') == pilot.session and receipt.get('frameId') == image['frameId']
+                and type(settled) is int and 0 <= now - settled <= 10000
+                and continuous_ground_ready(image, pilot.session, expected_uid, settled))
+
+    def confirm_arrival_field(field, waypoint, evidence, receipt):
         """Wait for a fresh image after a slow OCR pass without repeating the last movement."""
         def at_destination(frame, now, max_age_ms=1000):
             return (continuous_ground_ready(frame, pilot.session, expected_uid, now, max_age_ms=max_age_ms)
@@ -1620,10 +1628,14 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
         while not pilot.stopped() and monotonic() < until:
             if at_destination(image, now):
                 if captures:
-                    state['arrivalRefresh'] = dict(previousFrameId=field['frameId'], frameId=image['frameId'],
+                    evidence['arrivalRefresh'] = dict(previousFrameId=field['frameId'], frameId=image['frameId'],
                         previousAgeMs=int(started - field['hud']['captureStamp']['capturedAt']), frames=captures)
                 return image
-            can_refresh = (at_destination(image, now, max_age_ms=3000)
+            # The engine can have settled a fresh arrival even if delivery of the
+            # receipt was delayed. Use its timestamp only to request a new look.
+            delayed = (not captures and ground_at_receipt(image, now, receipt)
+                       and math.hypot(image['map']['x']-waypoint['x'], image['map']['y']-waypoint['y']) <= 2)
+            can_refresh = (delayed or at_destination(image, now, max_age_ms=3000)
                            or not captures and unreadable_label(image, now))
             if len(captures) >= 3 or not can_refresh:
                 break
@@ -1678,7 +1690,14 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             fields.update(dict(resumeGuildLine=resume_guild) if resume_guild else dict(resumeMenuOnly=True))
         result = dispatch('dialogue', source, fields)
         terminal = pilot.current()
-        require_fresh_source(terminal, pilot.session, clock_ms())
+        receipt = state['records'][-1]['receipt']
+        at_desk = (guild_walk and bool(state.get('worldArrival'))
+                   and (ground_at_receipt(terminal, clock_ms(), receipt)
+                        or continuous_ground_ready(terminal, pilot.session, expected_uid, clock_ms(), max_age_ms=3000))
+                   and math.hypot(terminal['map']['x'] - points[-1]['x'], terminal['map']['y'] - points[-1]['y']) <= 2)
+        # Only a measured return to this counter is eligible for passive recapture below.
+        if not at_desk:
+            require_fresh_source(terminal, pilot.session, clock_ms())
         if not isinstance(result, dict):
             raise RouteError('Conversation result is missing.')
         spoken = resuming and resume_guild == 'farewell'
@@ -1718,10 +1737,11 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
         save()
         # Confirm the fresh dialogue return at the desk before handing back to walking.
         # A distant, hurt or uncertain return follows the original inventory path below.
-        if (guild_walk and state.get('worldArrival') and not pilot.stopped() and monotonic() < deadline
-                and continuous_ground_ready(terminal, pilot.session, expected_uid, clock_ms())
-                and math.hypot(terminal['map']['x'] - points[-1]['x'], terminal['map']['y'] - points[-1]['y']) <= 2):
-            state['conversation']['walkFromFrameId'] = terminal['frameId']
+        if at_desk:
+            # Saving the farewell receipt can outlast the capture. Apply the same
+            # input-free verification used on the way in before starting the return.
+            field = confirm_arrival_field(terminal, points[-1], state['conversation'], receipt)
+            state['conversation']['walkFromFrameId'] = field['frameId']
             state.update(status='arrived', reason='Ready to walk from the guild desk')
             return
         parked = dispatch('questStep', terminal, dict(step='worldInventory'))
@@ -2311,7 +2331,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                             or type(proof.get('confirmedFrameId')) is not int or not terminal['request']['expectedFrameId']
                             < proof['arrivalFrameId'] < proof['confirmedFrameId'] < field['frameId']):
                         raise RouteError('Independent terminal capture did not verify the continuous world arrival.')
-                    field = confirm_arrival_field(field, last)
+                    field = confirm_arrival_field(field, last, state, terminal['receipt'])
                     state['worldArrival']=dict(proof, terminalFrameId=field['frameId'])
                 elif not protected_inventory(result):
                     raise RouteError('Continuous navigation must end on a verified field arrival or protected inventory.')

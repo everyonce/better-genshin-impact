@@ -17,6 +17,9 @@ public sealed record PaddleOcrCpuOptions
 {
     public PaddleOcrCpuMode Mode { get; init; } = PaddleOcrCpuMode.GameplayPriority;
     public int DetectionThreads { get; init; } = Math.Min(2, Environment.ProcessorCount);
+    /// <summary>Use the CPU for recognition even when text detection runs on the selected accelerator.</summary>
+    public bool UseCpuForRecognition { get; init; }
+
     public int RecognitionThreads { get; init; } = Math.Min(2, Environment.ProcessorCount);
     public int InterOpThreads { get; init; } = 1;
     public bool ParallelExecution { get; init; }
@@ -66,7 +69,10 @@ public sealed record PaddleOcrCpuOptions
     }
 
     // 跟随全局设置时保留旧签名，避免新增默认参数使已有设备验证失效。
-    internal string SignatureSuffix => Mode switch
+    internal string SignatureSuffix => ThreadSignature + (UseCpuForRecognition ? "|PPOCR-recognition-on-CPU" : "");
+
+    /// <summary>Retain the exact thread signature used by existing validated profiles.</summary>
+    private string ThreadSignature => Mode switch
     {
         PaddleOcrCpuMode.FollowGlobal => "",
         PaddleOcrCpuMode.RuntimeAuto => $"|PPOCR-CPU-v1|{(int)Mode}",

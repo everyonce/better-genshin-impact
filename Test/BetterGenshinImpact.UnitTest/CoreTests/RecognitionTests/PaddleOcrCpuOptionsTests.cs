@@ -7,6 +7,42 @@ namespace BetterGenshinImpact.UnitTest.CoreTests.RecognitionTests;
 
 public sealed class PaddleOcrCpuOptionsTests
 {
+    /// <summary>Only recognition moves to the CPU in split mode. Device validation exercises both GPU models.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void HonorsStagePreferences(bool allOnCpu, bool recognitionOnCpu)
+    {
+        var options = new PaddleOcrCpuOptions { UseCpuForRecognition = recognitionOnCpu };
+        var runtime = ResolvedInferenceRuntime.Cpu(paddleOcrCpu: options) with
+        {
+            CpuOcr = allOnCpu, Engine = InferenceDeviceType.CUDA
+        };
+        var factory = new BgiOnnxSessionFactory(NullLogger<BgiOnnxFactory>.Instance, runtime);
+        var validation = factory.ForOcrValidation();
+
+        foreach (var model in BgiOnnxModel.GetAll().Where(m => m.Name.StartsWith("PpOcr", StringComparison.Ordinal)))
+        {
+            var recognition = model.Name.StartsWith("PpOcrRec", StringComparison.Ordinal);
+            Assert.Equal(allOnCpu || (recognitionOnCpu && recognition), factory.RunsOcrOnCpu(model));
+            Assert.False(validation.RunsOcrOnCpu(model));
+        }
+    }
+
+    /// <summary>Existing profiles keep their signature until the user enables split mode.</summary>
+    [Fact]
+    public void PersistsRecognitionDevice()
+    {
+        var original = new PaddleOcrCpuOptions { Mode = PaddleOcrCpuMode.FollowGlobal };
+        Assert.Empty(original.SignatureSuffix);
+
+        var changed = original with { UseCpuForRecognition = true };
+        Assert.NotEqual(original.SignatureSuffix, changed.SignatureSuffix);
+        Assert.Equal(changed, PaddleOcrCpuConfig.FromOptions(changed).ToOptions());
+    }
+
     [Theory]
     [InlineData(false, ExecutionMode.ORT_SEQUENTIAL, 1)]
     [InlineData(true, ExecutionMode.ORT_PARALLEL, 0)]

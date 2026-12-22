@@ -9,6 +9,7 @@ using BetterGenshinImpact.Core.Recognition.ONNX;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using OpenCvSharp;
+using TensorPrimitives = System.Numerics.Tensors.TensorPrimitives;
 
 namespace BetterGenshinImpact.Core.Recognition.OCR.Paddle;
 
@@ -81,10 +82,9 @@ public class Rec(
             return 1.0 * size.Width / size.Height * modelHeight;
         }));
         List<IMemoryOwner<float>> owners = [];
-        (int[], float[])[] resultTensors;
         try
         {
-            resultTensors = srcs
+            return srcs
                 // .AsParallel()
                 .Select(src =>
                 {
@@ -116,7 +116,7 @@ public class Rec(
                         }
                     }
                 })
-                .Select(inputTensor =>
+                .SelectMany(inputTensor =>
                     {
                         lock (_sessionLock)
                         {
@@ -133,7 +133,11 @@ public class Rec(
                                 throw new Exception($"Unexpected output tensor value type: {output.ValueType}");
                             var tensor = output.AsTensor<float>();
                             // 因为一个已知bug,tensor中内存在dml下使用完后会被释放掉,锁之外的代码会报错
-                            return (tensor.Dimensions.ToArray(), tensor.ToArray());
+                            // DirectML can release this buffer with the result. Decode inside the lock
+                            // so that only the word and its confidence leave the session.
+                            ReadOnlySpan<float> scores = tensor is DenseTensor<float> dense && !dense.IsReversedStride
+                                ? dense.Buffer.Span : tensor.ToArray();
+                            return Decode(scores, tensor.Dimensions, labels);
                         }
                     }
                 ).ToArray();
@@ -142,50 +146,66 @@ public class Rec(
         {
             owners.ForEach(x => { x.Dispose(); });
         }
+    }
 
-        return resultTensors.SelectMany(resultTensor =>
+    /// <summary>Decode one row of scores per character, retaining the first label in a tie.</summary>
+    internal static OcrRecognizerResult[] Decode(ReadOnlySpan<float> scores, ReadOnlySpan<int> shape,
+        IReadOnlyList<string> alphabet)
+    {
+        var results = new OcrRecognizerResult[shape[0]];
+        var charCount = shape[1];
+        var labelCount = shape[2];
+        for (var i = 0; i < results.Length; ++i)
         {
-            var resultArray = resultTensor.Item2;
-            var resultShape = resultTensor.Item1;
-            var labelCount = resultShape[2];
-            var charCount = resultShape[1];
-
-            return Enumerable.Range(0, resultShape[0])
-                .Select(i =>
+            StringBuilder word = new();
+            var lastIndex = 0;
+            float score = 0;
+            for (var n = 0; n < charCount; ++n)
+            {
+                // Reduce a contiguous row without allocating a second copy of the model output.
+                // Ignore NaNs. A row with no valid score decodes as the blank label.
+                var row = scores[..labelCount];
+                scores = scores[labelCount..];
+                var index = BestLabel(row);
+                if (index > 0 && index != lastIndex)
                 {
-                    StringBuilder sb = new();
-                    var lastIndex = 0;
-                    float score = 0;
-                    var batchOffset = i * charCount * labelCount;
-                    for (var n = 0; n < charCount; ++n)
-                    {
-                        var rowOffset = batchOffset + n * labelCount;
-                        var maxVal = float.MinValue;
-                        var maxIndex = 0;
-                        for (var c = 0; c < labelCount; c++)
-                        {
-                            var value = resultArray[rowOffset + c];
-                            if (value > maxVal)
-                            {
-                                maxVal = value;
-                                maxIndex = c;
-                            }
-                        }
+                    score += row[index];
+                    word.Append(OcrUtils.GetLabelByIndex(index, alphabet));
+                }
 
-                        if (maxIndex > 0 && !(n > 0 && maxIndex == lastIndex))
-                        {
-                            score += maxVal;
-                            sb.Append(OcrUtils.GetLabelByIndex(maxIndex, labels));
-                        }
+                lastIndex = index;
+            }
 
-                        lastIndex = maxIndex;
-                    }
+            var text = word.ToString();
+            results[i] = new OcrRecognizerResult(text, text.Length > 0 ? score / text.Length : 0);
+        }
 
-                    var text = sb.ToString();
-                    return new OcrRecognizerResult(text, text.Length > 0 ? score / text.Length : 0);
-                })
-                .ToArray();
-        }).ToArray();
+        return results;
+    }
+
+    /// <summary>Use the first occurrence of the highest valid score, or the blank label if none exist.</summary>
+    private static int BestLabel(ReadOnlySpan<float> row)
+    {
+        if (row.IsEmpty) return 0;
+        var max = TensorPrimitives.Max(row);
+        if (!float.IsNaN(max))
+        {
+            return max > float.MinValue ? row.IndexOf(max) : 0;
+        }
+
+        // A malformed score should only exclude its own label.
+        var best = 0;
+        max = float.MinValue;
+        for (var i = 0; i < row.Length; ++i)
+        {
+            if (row[i] > max)
+            {
+                max = row[i];
+                best = i;
+            }
+        }
+
+        return best;
     }
 
     public string GetConfigName => config.Name;

@@ -1541,10 +1541,69 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 self.assertEqual(report['status'] == 'arrived', late < 3)
                 self.assertEqual(inputs, [] if late == 3 else [('navigation',images[-1])])
 
+    def test_guild_walk_rechecks_a_late_farewell_before_leaving_the_counter(self):
+        self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE, talkTo='Katheryne')
+        field = controller_scene(objective='')
+        end = copy.deepcopy(field)
+        end['map'].update(self.points[-1])
+        for case in ('fresh', 'late', 'older', 'warning', 'account', 'moved'):
+            with self.subTest(case=case):
+                self.progress = Path(self.temp.name) / f'guild-{case}.json'
+                pilot = ReplayPilot(self.clock, [
+                    dict(self.arrival(3, end), frames=5), dict(mission='dialogue', source=end, frames=4)
+                ], source=field)
+                pilot.supports_continuous_navigation = lambda _, guild=False: guild
+                native = pilot.execute
+                farewell = None
+
+                def visit(mission, *args):
+                    nonlocal farewell
+                    out = native(mission, *args)
+                    f = out['observation']
+                    n = f['frameId']
+                    if mission == 'navigation':
+                        out['receipt']['details']['result']['worldArrival'] = dict(
+                            session=pilot.session, arrivalFrameId=n-2, confirmedFrameId=n-1, waypoint=self.points[-1])
+                    if mission == 'dialogue':
+                        farewell = n
+                        out['receipt']['details']['result'] = dict(
+                            status='completed', reason='world_returned', talkTo='Katheryne',
+                            interactionFrameId=n-2, greetingFrameId=n-1, worldFrameId=n)
+                        if case != 'fresh':
+                            self.clock.advance(2 if case == 'older' else .711)
+                    if mission == 'observe' and farewell:
+                        if case == 'warning':
+                            f['hud']['hostileDirectionArrow'] = True
+                        if case == 'account':
+                            f['ocr'][0]['text'] = 'ID 000000002'
+                        if case == 'moved':
+                            f['map']['y'] += 8
+                    record_ground_scan(f)
+                    if mission == 'dialogue':
+                        f['hud']['captureStamp']['capturedAt'] -= 460
+                        f['hud']['enemyBarObservation']['capturedAt'] -= 460
+                    pilot.source = copy.deepcopy(f)
+                    return out
+
+                pilot.execute = visit
+                report = self.run_controller(pilot, allow_dialogue=True, continuous_ground='world')
+                talk = report['conversation']
+                if case in ('fresh', 'late', 'older'):
+                    self.assertEqual(report['status'], 'arrived', report.get('reason'))
+                    self.assertEqual(talk['walkFromFrameId'], farewell + (case != 'fresh'))
+                    self.assertEqual('arrivalRefresh' in talk, case != 'fresh')
+                else:
+                    self.assertEqual(report['status'], 'stopped')
+                    self.assertNotIn('walkFromFrameId', talk)
+                self.assertEqual([c['mission'] for c in pilot.calls if c['mission'] != 'observe'][:2],
+                                 ['navigation', 'dialogue'])
+                self.assertEqual(sum(c['mission'] == 'dialogue' for c in pilot.calls), 1)
+
     def test_continuous_arrival_late_after_receipt_wait_gets_bounded_stationary_recheck(self):
         self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
-        fresh = ('fresh','slow_ocr','no label','damaged')
-        for case in (*fresh, 'changed', 'too_old', 'threat', 'moved', 'foreign', 'expired', 'cached', 'brokenProof'):
+        fresh = ('fresh','slow_ocr','no label','damaged','queued')
+        for case in (*fresh, 'changed', 'too_old', 'threat', 'moved', 'foreign', 'expired', 'cached', 'brokenProof',
+                     'lost receipt', 'old receipt', 'expired before sending', 'moved after queue'):
             with self.subTest(case=case):
                 self.progress = Path(self.temp.name) / (case + '-arrival.json')
                 clear = controller_scene(objective='')
@@ -1572,6 +1631,10 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                             account['text'] = account['text'].replace('UID', 'UD')
                         elif case == 'changed':
                             account['text'] = 'ID 000000001'
+                        elif case in ('queued','lost receipt','old receipt','expired before sending','moved after queue'):
+                            if case != 'lost receipt':
+                                out['receipt']['timestamp'] = frame['timestamp'] + (1001 if case == 'expired before sending' else 0)
+                            self.clock.advance(12 if case == 'old receipt' else 3.214)
                         else:
                             self.clock.advance(1.011)
                     elif mission == 'observe' and terminal is not None:
@@ -1579,7 +1642,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                             frame['ocr'][0]['text'] = 'UID: 123456789'
                         elif case == 'threat':
                             frame['hud']['enemyBarObservation']['state'] = 'threat'
-                        elif case == 'moved':
+                        elif case in ('moved', 'moved after queue'):
                             frame['map']['x'] += 3
                         elif case == 'too_old':
                             self.clock.advance(3.001)
@@ -1598,7 +1661,8 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 self.assertEqual(report['status'], 'arrived' if case in fresh else 'stopped', report.get('reason'))
                 self.assertEqual([r['mission'] for r in pilot.calls if r['mission'] != 'observe'], ['navigation'])
                 self.assertEqual(len([r for r in pilot.calls if r['expectedFrameId'] >= terminal]),
-                                 {'changed':0, 'brokenProof':0, 'expired':3, 'slow_ocr':2}.get(case,1))
+                                 {'changed':0, 'brokenProof':0, 'expired':3, 'slow_ocr':2,
+                                  'lost receipt':0, 'old receipt':0, 'expired before sending':0}.get(case,1))
                 if case in fresh:
                     self.assertEqual(report['worldArrival']['terminalFrameId'], terminal + (2 if case=='slow_ocr' else 1))
                     self.assertEqual(report['arrivalRefresh']['previousFrameId'], terminal)

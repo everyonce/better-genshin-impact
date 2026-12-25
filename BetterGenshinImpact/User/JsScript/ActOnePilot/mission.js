@@ -388,6 +388,14 @@ var ActOneMission = (function () {
     }
     async function waypointRelook(r,o,api,observe){
         var grid=r.step==='explorationWaypointRelook',target=r.waypoints[0],lastError,dx;
+        // A skyline fragment can disappear while we are stopped. When the
+        // interrupted return walk asks for a better view, still take that look.
+        var lowerReturn=grid&&r.lowerReturnView===true;
+        function needsPaving(image){
+            if(lowerReturn&&!returningToGate(image.map,target))return false;
+            if(lowerReturn&&image.hud.enemyBarObservation.state==='clear')return true;
+            return cityRoofLook(image,target);
+        }
         // The gold trim of the teleport platform can read as a fragment
         // of a quest. At the gate a camera reset can disambiguate it.
         // Both readings afterward still have to show an empty tracker.
@@ -400,7 +408,7 @@ var ActOneMission = (function () {
         // her prompt is selected. Allow pitch only, with the same stationary pair.
         // Talking to her still requires the later independent clear scan.
         function canLookWithPrompt() {
-            if(!grid||!cityRoofLook(o,target))return false;
+            if(!grid||lowerReturn||!needsPaving(o))return false;
             if(insideCity(o.map)&&insideCity(target)){
                 var alfry=Math.hypot(o.map.x+844.9,o.map.y-2224.4)<=4;
                 var mikhail=Math.hypot(o.map.x+872.8,o.map.y-2275.2)<=4;
@@ -413,7 +421,7 @@ var ActOneMission = (function () {
         }
         function checkSource(){
             if(grid&&api.now()+180>=r.createdAt+r.deadlineMs)throw new Error('Exploration waypoint look deadline reached');
-            if(!relookField(o,r,api.now(),false)||(o.hud.interact&&!canLookWithPrompt())||(Math.hypot(o.map.x-target.x,o.map.y-target.y)<.75&&!(grid&&cityRoofLook(o,target))))
+            if(!relookField(o,r,api.now(),false)||(o.hud.interact&&!canLookWithPrompt())||(Math.hypot(o.map.x-target.x,o.map.y-target.y)<.75&&!(grid&&needsPaving(o))))
                 throw new Error('Waypoint relook requires the current healthy field and no selected interaction');
             if(resetGate&&(!atGateDeparture(o,target)||groundScanStopReason(o,api.now())))
                 throw new Error('The gate must still be clear to reset the camera');
@@ -421,10 +429,11 @@ var ActOneMission = (function () {
             var fragments=scan.state==='ambiguous'&&scan.reason==='unanchored_bar_shaped_components'&&
                 scan.acceptedCount===0&&Number.isInteger(scan.candidateCount)&&scan.candidateCount>=1&&
                 scan.candidateCount<=64&&(!grid||gridRelookFragments(o.hud));
-            var departing=grid&&(atCityDeparture(o,target)||resetGate)&&!groundScanStopReason(o,api.now());
+            if(lowerReturn&&!needsPaving(o))throw new Error('Not on the measured road back to the gate');
+            var departing=grid&&(atCityDeparture(o,target)||resetGate||lowerReturn)&&!groundScanStopReason(o,api.now());
             if(!(fragments||departing) || grid&&(o.hud.health.current<o.hud.health.max*.85||
                 !trackerPermitsLook(o.hud.objectives,resetGate)))
-                throw new Error('Waypoint relook requires an unanchored zero-accepted scan or a clear departure');
+                throw new Error('Waypoint relook requires an unanchored zero-accepted scan or a clear street');
         }
         function clearOnCapture(){
             // A torch can flicker out while a look request is being delivered.
@@ -432,7 +441,7 @@ var ActOneMission = (function () {
             // look before the city stairs is deliberate even on clear ground.
             var t=api.now();
             return !!(grid&&t+180<r.createdAt+r.deadlineMs&&relookField(o,r,t,false)&&
-                !groundScanStopReason(o,t)&&!resetGate&&!atCityDeparture(o,target)&&o.hud.health.current>=o.hud.health.max*.85&&
+                !groundScanStopReason(o,t)&&!resetGate&&!lowerReturn&&!atCityDeparture(o,target)&&o.hud.health.current>=o.hud.health.max*.85&&
                 trackerPermitsLook(o.hud.objectives,false));
         }
         if(o.frameId!==r.expectedFrameId+1)throw new Error('Waypoint relook frame changed');
@@ -446,7 +455,7 @@ var ActOneMission = (function () {
             function sameYaw(a,b){
                 return Math.abs((a.map.cameraAngle-b.map.cameraAngle+540)%360-180)<=4;
             }
-            var waitForYaw=!wasClear&&cityRoofLook(start,target);
+            var waitForYaw=!wasClear&&needsPaving(start);
             for(var sample=1;;sample++){
                 var previous=o;
                 o=await observe();
@@ -458,7 +467,7 @@ var ActOneMission = (function () {
                     Math.hypot(o.map.x-previous.map.x,o.map.y-previous.map.y)>1)
                     throw new Error('Exploration waypoint relook requires a stationary pair');
                 if(sameYaw(previous,start)&&sameYaw(o,start)&&sameYaw(o,previous))break;
-                if(!waitForYaw||!cityRoofLook(o,target)||sample>=3||api.now()+1200>=r.createdAt+r.deadlineMs)
+                if(!waitForYaw||!needsPaving(o)||sample>=3||api.now()+1200>=r.createdAt+r.deadlineMs)
                     throw new Error('Exploration waypoint relook requires a stationary pair');
             }
             if(nowClear){
@@ -469,7 +478,7 @@ var ActOneMission = (function () {
             if(wasClear)throw new Error('The clear view did not persist through the waypoint look');
         }
         lastError=waypointHeadingError(o.map,target);
-        var lowerView=grid&&cityRoofLook(start,target)&&cityRoofLook(o,target);
+        var lowerView=grid&&needsPaving(start)&&needsPaving(o);
         if(Math.abs(lastError)<=8&&!lowerView&&!resetGate)return {status:'completed',step:r.step,talkTo:r.talkTo,waypoint:target,turnSent:false,
             measuredClear:false,reason:'Camera already faces the waypoint',frameId:o.frameId};
         if(!lowerView&&(o.hud.interact||grid&&start.hud.interact))

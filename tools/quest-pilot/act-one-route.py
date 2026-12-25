@@ -956,6 +956,12 @@ def on_market_walk(position):
 RETURN_ROAD = [[-1187,2207],[-1174,2196.8],[-1162,2195],[-1148,2193],[-1120.64,2190.83]]
 
 
+def follows_return_road(points):
+    """The same waypoint can be inbound or outbound. Use the order on this leg."""
+    return (len(points) >= 2 and all(p['map'] == 'Teyvat' and [p['x'], p['y']] in RETURN_ROAD for p in points)
+            and all(a['x'] < b['x'] for a, b in zip(points, points[1:])))
+
+
 def returning_to_gate(position, target):
     """The same road and direction as the camera-only check in the child."""
     return (target['x'] > position['x'] - 2 and near_path(position, RETURN_ROAD)
@@ -1080,8 +1086,8 @@ def tracker_permits_look(hud, *, allow_fragment=False):
     return allow_fragment and len(rows) == 1 and re.fullmatch('[A-Z]{1,2}', rows[0].strip()) is not None
 
 
-def clear_route_departure(source, session, uid, target, now):
-    """Look down city streets or raise the view before heading back to the tower."""
+def clear_route_departure(source, session, uid, target, now, *, interrupted_return=False):
+    """Set up the camera on a new street or an interrupted return to the gate."""
     fountain = math.hypot(target['x']+882.15,target['y']-2262.4) < 1
     if target.get('map') != 'Teyvat' or not continuous_ground_ready(source, session, uid, now):
         return False
@@ -1093,6 +1099,8 @@ def clear_route_departure(source, session, uid, target, now):
             or h.get('hostileDirectionArrow') or h.get('aerialBossVisible')):
         return False
 
+    if interrupted_return:
+        return not h.get('interact') and returning_to_gate(p, target)
     if gate:
         return not h.get('interact')
     street = city_departure(p, target)
@@ -2064,13 +2072,25 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             grid_looks = state.get('explorationWaypointRelooks', [])
             recent_look = grid_looks[-1] if grid_looks else {}
             if recent_look.get('awaitingObservation'):
+                retry = recent_look.get('trackerReread')
                 stamp = source['hud'].get('captureStamp') or {}
                 if (source['frameId'] <= recent_look['postFrameId'] or stamp.get('frameId') != source['frameId']
                         or stamp.get('session') != pilot.session or stamp.get('source') != 'game-capture-start'
                         or type(stamp.get('capturedAt')) is not int or stamp['capturedAt'] <= recent_look['postCapturedAt']
-                        or recent_look.get('resetAtGate') and not tracker_permits_look(source['hud'])
+                        or retry and (source['frameId'] <= retry['frameId'] or stamp['capturedAt'] <= retry['capturedAt'])
                         or recent_look['postScan'] == 'threat' and phase != 'fieldCombat'):
                     state.update(status='waiting', reason='Waypoint camera did not independently resolve the field')
+                    break
+                if recent_look.get('resetAtGate') and not tracker_permits_look(source['hud']):
+                    # Platform trim sometimes reads as one letter for a frame after
+                    # the reset. Wait once, still requiring an empty tracker.
+                    target = recent_look['waypoint']
+                    if (not retry and clear_route_departure(source, pilot.session, expected_uid, target, now_ms)
+                            and at_gate_departure(source['map'], target)):
+                        recent_look['trackerReread'] = dict(frameId=source['frameId'], capturedAt=stamp['capturedAt'])
+                        save()
+                        continue
+                    state.update(status='waiting', reason='Quest text is still visible after resetting the camera')
                     break
                 recent_look.update(awaitingObservation=False, independentFrameId=source['frameId'])
                 save()
@@ -2213,7 +2233,14 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             # Use the same view when starting on foot at the teleport after an interruption.
             set_departure_view = (phase == 'navigation' and cursor == 0 and not grid_looks
                                   and clear_route_departure(source, pilot.session, expected_uid, points[0], now_ms))
-            if ((phase == 'wait' or set_departure_view) and objective == EXPLORATION_OBJECTIVE and not reward
+            # A roof can enter the HUD only while moving, then disappear
+            # when we stop. Change the view before repeating that same walk.
+            lower_return = (phase == 'navigation' and interrupted_navigation and cursor < len(points)
+                            and follows_return_road(points)
+                            and not any(x.get('interruptedWalk') == interrupted_navigation for x in grid_looks)
+                            and clear_route_departure(source, pilot.session, expected_uid, points[cursor], now_ms,
+                                                      interrupted_return=True))
+            if ((phase == 'wait' or set_departure_view or lower_return) and objective == EXPLORATION_OBJECTIVE and not reward
                     and (not talk_to or state['nextWaypointIndex'] < len(points)-1
                          or talk_to == 'Katheryne' and at_guild_counter(source, points[-1]))
                     and not unresolved_field_threat and not paused_navigation and state['nextWaypointIndex'] < len(points)
@@ -2221,15 +2248,19 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 index = state['nextWaypointIndex']
                 target = points[index]
                 if (sum(look['waypointIndex'] == index for look in grid_looks) < 2
-                        and grid_relook_ready(source, pilot.session, expected_uid, target, now_ms)
+                        and (lower_return or grid_relook_ready(source, pilot.session, expected_uid, target, now_ms))
                         and (not start_near or 'startNearVerified' in state or
                              math.hypot(source['map']['x']-start_near['x'],source['map']['y']-start_near['y']) <= start_near['radius'])):
                     look = dict(waypointIndex=index, waypoint=target, sourceFrameId=source['frameId'])
                     state.setdefault('explorationWaypointRelooks', []).append(look)
+                    fields = dict(step='explorationWaypointRelook', objective=objective,
+                                  expectedUid=expected_uid, waypoints=[target],
+                                  deadlineMs=min(5000,int((deadline-monotonic())*1000)))
+                    if lower_return:
+                        fields['lowerReturnView'] = True
+                        look['interruptedWalk'] = interrupted_navigation
                     save()
-                    turn = dispatch('questStep', source, dict(step='explorationWaypointRelook', objective=objective,
-                                                             expectedUid=expected_uid, waypoints=[target],
-                                                             deadlineMs=min(5000,int((deadline-monotonic())*1000))))
+                    turn = dispatch('questStep', source, fields)
                     post = pilot.current()
                     require_fresh_source(post, pilot.session, clock_ms())
                     settled_pending = (isinstance(turn, dict) and turn.get('loweredCityView') is True

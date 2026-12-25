@@ -64,6 +64,27 @@ function gridRun(before,stationary,after,req=grid){
     return {inputs,result:mission.runQuestStep(req.step,before,api,async()=>{
         const next=updates.shift();t=Math.max(t,next.timestamp);return next;},req)};
 }
+test('take a lower view on the way out of camp even if the skyline flickers clear',async()=>{
+    const req={...grid,lowerReturnView:true,waypoints:[{map:'Teyvat',x:-1162,y:2195}]};
+    const validate=r=>engine.validate(r,'street',57,{},1000);
+    assert.equal(validate(req),null);
+    assert(validate({...req,lowerReturnView:false}));
+    assert(validate({...request,lowerReturnView:true}));
+    function still(i,t,state='clear'){
+        const f=gridFrame(i,t,171.5,state);
+        Object.assign(f.map,{x:-1167,y:2195});
+        return f;
+    }
+    const start=still(58,1000),pair=still(59,1160),end=still(60,1530);
+    const run=gridRun(start,pair,end,req);
+    assert.equal((await run.result).measuredClear,true);
+    assert.deepEqual(run.inputs,['lower']);
+    const towardCamp={...req,waypoints:[{map:'Teyvat',x:-1174,y:2196.8}]};
+    for(const refuse of [gridRun(start,pair,end,towardCamp),gridRun(start,still(59,1160,'threat'),end,req)]){
+        await assert.rejects(refuse.result);
+        assert.deepEqual(refuse.inputs,[]);
+    }
+});
 test('recenter before approaching the camp from the gate',async()=>{
     const req={...grid,waypoints:[{map:'Teyvat',x:-1148,y:2193}]};
     function scene(i,t,scan='clear'){

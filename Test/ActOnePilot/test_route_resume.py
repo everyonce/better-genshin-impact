@@ -717,6 +717,39 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         target.update(x=-889.15, y=2253.4)
         self.assertFalse(route_tool.grid_relook_ready(*args))
 
+    def test_return_view_clears_only_while_standing_still(self):
+        away = dict(map='Teyvat', x=-1174, y=2196.8)
+        back = dict(map='Teyvat', x=-1162, y=2195)
+        inv = controller_scene('inventory')
+        field = controller_scene(objective='')
+        halt = dict(status='stopped', reason='Ground enemy scan did not establish clear ground',
+                    nextWaypointIndex=1, pauseVerified=True,
+                    pauseProof=dict(verified=True, kind='inventory', session='route-session'))
+        for end, expect_look in [(back, True), (away, False)]:
+            with self.subTest(end=end):
+                self.progress = Path(self.temp.name)/f'look-{expect_look}.json'
+                self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE,
+                                  waypoints=[away if expect_look else back, end])
+                # Test direction even when the field measurement says
+                # the inbound player is already at the target.
+                field['map'].update(end)
+                field['map'].update(x=-1167 if expect_look else end['x'], cameraAngle=171.5)
+                script = [
+                    dict(mission='navigation', status='failed', source=inv, result=halt),
+                    dict(mission='questStep', source=field, result=dict(worldVisible=True)),
+                    dict(mission='questStep' if expect_look else 'navigation', pending=True),
+                ]
+                pilot = self.reacquisition_pilot([], script)
+                pilot.supports_continuous_navigation = lambda _: True
+                report = self.run_controller(pilot, allow_field_combat=True, continuous_ground='world')
+                last = pilot.calls[-1]
+                self.assertEqual(report['status'], 'pending', report.get('reason'))
+                self.assertEqual(last['waypoints'], [end])
+                self.assertEqual(last.get('lowerReturnView', False), expect_look)
+                if expect_look:
+                    walk = next(q for q in pilot.calls if q['mission'] == 'navigation')
+                    self.assertEqual(report['explorationWaypointRelooks'][0]['interruptedWalk'], walk['id'])
+
     def test_waypoint_return_with_the_sunset_skyline_in_view(self):
         target = dict(map='Teyvat', x=-1120.64, y=2190.83)
         field = controller_scene(objective='')
@@ -842,9 +875,14 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         self.route.update(waypoints=[target], objective=route_tool.EXPLORATION_OBJECTIVE)
         field = controller_scene(objective='')
         field['map'].update(x=-1120.63, y=2190.83, cameraAngle=355)
-        cases = [(True, []), (False, []), (True, ['F']), (True, ['Talk to Kaeya'])]
-        for case, (verified, later) in enumerate(cases):
-            with self.subTest(verified=verified, later=later):
+        # native reset verified, first tracker reading, next reading (if requested)
+        cases = [
+            (True, [], None), (False, [], None), (True, ['Talk to Kaeya'], None),
+            (True, ['F'], ['F']), (True, ['D'], []), (True, ['D'], ['Talk to Kaeya']),
+            (True, ['D'], 'stale'), (True, ['D'], 'warning'),
+        ]
+        for case, (verified, later, reread) in enumerate(cases):
+            with self.subTest(verified=verified, later=later, reread=reread):
                 self.progress = Path(self.temp.name)/f'gate-{case}.json'
                 result = dict(step='explorationWaypointRelook', waypoint=target, turnSent=True,
                               gateVerifiedAfterReset=verified, postScan='clear')
@@ -855,6 +893,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 pilot.source.update(map=copy.deepcopy(field['map']))
                 pilot.source['hud']['objectives'] = ['FE']
                 replay = pilot.execute
+                first = {}
 
                 def execute(mission, source, fields, deadline, save_pending, **kwargs):
                     out = replay(mission, source, fields, deadline, save_pending, **kwargs)
@@ -864,6 +903,13 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                                        capturedAt=pilot.source['timestamp'])
                     if mission == 'observe' and len(pilot.calls) == 3:
                         pilot.source['hud']['objectives'] = later
+                        if reread == 'warning':
+                            pilot.source['hud']['hostileDirectionArrow'] = True
+                        first.update(pilot.source['hud']['captureStamp'])
+                    if mission == 'observe' and len(pilot.calls) == 4 and reread is not None:
+                        pilot.source['hud']['objectives'] = reread if isinstance(reread, list) else []
+                        if reread == 'stale':
+                            pilot.source['hud']['captureStamp']['capturedAt'] = first['capturedAt']
                     return out
 
                 pilot.execute = execute
@@ -872,7 +918,9 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 expected = ['observe', 'explorationWaypointRelook']
                 if verified:
                     expected.append('observe')
-                if verified and not later:
+                if reread is not None and reread != 'warning':
+                    expected.append('observe')
+                if verified and (not later or reread == []):
                     expected.extend(['worldInventory', 'observe', 'navigation'])
                 self.assertEqual(actions, expected)
 

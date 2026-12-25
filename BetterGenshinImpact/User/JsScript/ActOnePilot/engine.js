@@ -82,6 +82,10 @@ var ActOnePilot = (function () {
             if (r.objective !== 'Explore for Adventure Rank' || !integer(r.deadlineMs,1000,5000) || typeof r.expectedUid !== 'string' ||
                 !/^[0-9]{9,10}$/.test(r.expectedUid)) return 'Invalid exploration waypoint relook';
             allowed.push('objective', 'expectedUid', 'deadlineMs');
+            if(r.lowerReturnView!==undefined){
+                if(r.lowerReturnView!==true)return 'Invalid return camera option';
+                allowed.push('lowerReturnView');
+            }
         }
         if (namedRelook || gridRelook) {
             var target = Array.isArray(r.waypoints) && r.waypoints.length === 1 && r.waypoints[0];

@@ -3866,6 +3866,20 @@ function createActOneAdapter(sessionId,options) {
         if(!fedKaeya) return feedTarget?'feedKaeya':null;
         return null;
     }
+    // Before spending time on a full HUD scan, find out whether this
+    // post-release image can establish straight progress.
+    function readEarlyPosition(stream,image){
+        if(genshin.supportsCapturedMiniMap!==true||!stream.acceptEarlyPosition)return null;
+        var anchor=actOneNavigationMapAnchor(request,navLastAcceptedPosition);
+        if(!anchor)return null;
+        var match=genshin.measureNearbyPosition(image,'Teyvat',host.toSingle(anchor.x),host.toSingle(anchor.y));
+        var p=actOneAcceptNavigationPosition(request,navLastAcceptedPosition,match);
+        if(!p)return null;
+        var heading=Number(genshin.getCameraOrientationFromImage(image));
+        stream.earlyRead.measured={map:'Teyvat',x:p.x,y:p.y,cameraAngle:heading};
+        return stream.acceptEarlyPosition(stream.earlyRead.measured)?{anchor,match,heading}:null;
+    }
+
     // Queue one extra observation on long, clear forward steps. Begin only
     // schedules work: the release deadline and GPU polling continue as before.
     function sampleForward(stream,receipt,deadline){
@@ -10793,7 +10807,7 @@ function createActOneAdapter(sessionId,options) {
             } else ready();
             enemyBarDiagnostic=null;ocrPrimitiveMs=0;ocrReadCount=0;
             var groundEnemyRequested=actOneRequestsGroundObservation(request,inventoryUiOnly,pauseProtectionActive||towerGroundRequested,frame);
-            var released=null,sourceWaitMs;
+            var released=null,earlyPose=null,sourceWaitMs;
             if(afterWalk&&afterWalk.earlyRead){
                 var step=afterWalk.earlyRead;
                 if(!adviser||adviser.readAfterRelease!==true||request.mission!=='navigation'||
@@ -10807,6 +10821,21 @@ function createActOneAdapter(sessionId,options) {
                         capture:(s,e,t)=>questFrames.walking.captureAfter(s,e,t)
                     });
                     sourceWaitMs=Date.now()-started;
+                    if(released){
+                        let mapStart=Date.now();
+                        try {
+                            earlyPose=readEarlyPosition(afterWalk,released.image);
+                        } catch(error) {
+                            step.unavailable=String(error).slice(0,200);
+                        } finally {
+                            step.earlyMapMs=Date.now()-mapStart;
+                            if(!earlyPose){
+                                step.geometryRejected=true;
+                                released.dispose();
+                                released=null;
+                            }
+                        }
+                    }
                 }
                 if(!released){
                     var remaining=step.keyUpAt+150-Date.now();
@@ -10820,14 +10849,15 @@ function createActOneAdapter(sessionId,options) {
             var t0 = Date.now(), img = captureGameRegion(), captureMs = Date.now() - t0;
             if(released){
                 t0=step.capturedAt;
-                captureMs=Date.now()-t0;
+                captureMs=Date.now()-t0-step.earlyMapMs;
             }
-            var sameFrame=false,heading,templateMapSource=null;
+            var sameFrame=false,heading=earlyPose?earlyPose.heading:undefined,templateMapSource=null;
             try { sameFrame=genshin.supportsCapturedMiniMap===true; }
             catch(olderHost) { /* Hosts without this property capture each measurement separately. */ }
 
             function positionHere(x,y) {
                 templateMapSource=sameFrame?'hud-image':'recapture';
+                if(sameFrame&&earlyPose&&x===earlyPose.anchor.x&&y===earlyPose.anchor.y)return earlyPose.match;
                 if(x===undefined)
                     return sameFrame?genshin.getPositionFromImage(img,'Teyvat'):genshin.getPositionFromMap('Teyvat',0);
                 var a=host.toSingle(x),b=host.toSingle(y);
@@ -10960,7 +10990,7 @@ function createActOneAdapter(sessionId,options) {
                         if(mp&&Number.isFinite(Number(mp.x))&&Number.isFinite(Number(mp.y))) pos={x:Number(mp.x),y:Number(mp.y),map:'Teyvat',cameraAngle:Number(cameraHere())};
                     }
                 } catch (mapError) { mapDiagnostic={reason:String(mapError&&mapError.message||mapError)}; }
-                var mapMs = Date.now() - map0, text = rows.map(function (r) { return r.text; }).join(' ');
+                var mapMs = Date.now() - map0 + (earlyPose?step.earlyMapMs:0), text = rows.map(function (r) { return r.text; }).join(' ');
                 var hp = actOneHealth(healthRows);
                 var scopedStatueDialogue=actOneStatueDialogueScope(request)&&actOneStatueDialogueAnchors(rows,false);
                 var auto = rows.some(function (r) { return /^Auto$/i.test(r.text.trim()) && r.x < 350 && r.y < 150; })||!!scopedStatueDialogue;

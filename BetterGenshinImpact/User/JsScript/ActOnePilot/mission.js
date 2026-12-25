@@ -44,9 +44,13 @@ var ActOneMission = (function () {
     function stillStraight(o,stream,request,now){
         if(!relookField(o,request,now,false)||groundScanStopReason(o,now)||
             o.hud.interact||o.hud.objectiveChanged||!safeTransientFrame(o))return false;
-        var p=stream.frame.map,m=o.map,target=stream.target;
         var health=o.hud.health,before=stream.frame.hud.health;
         if(health.current!==before.current||health.max!==before.max)return false;
+        return straightAdvance(o.map,stream);
+    }
+
+    function straightAdvance(m,stream){
+        var p=stream.frame.map,target=stream.target;
         var remaining=Math.hypot(target.x-m.x,target.y-m.y);
         var moved=Math.hypot(m.x-p.x,m.y-p.y);
         var progress=Math.hypot(target.x-p.x,target.y-p.y)-remaining;
@@ -1345,6 +1349,7 @@ var ActOneMission = (function () {
                             continue;
                         }
                     }
+                    stream.acceptEarlyPosition=position=>straightAdvance(position,stream);
                     current=await observe(stream);
                     if(current.timings&&current.timings.afterRelease){
                         step.observedFrame=current.frameId;

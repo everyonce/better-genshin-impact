@@ -775,19 +775,31 @@ test('measured navigation prearms its first capture and preserves it only for th
 });
 
 test('use the verified post-release image for all observation checks',async()=>{
-  for(const sample of ['stale','ready','missing','error','stop','recognition failure']){
+  for(const sample of ['stale','ready','missing','error','stop','recognition failure','curved','no map']){
     const scene=groundOptions(),files={},inputs=[],target={...scene.map,x:scene.map.x+25,map:'Teyvat'};
     const expectedUid=scene.rows.find(r=>r.text.startsWith('UID')).text.match(/\d+/)[0];
     const identity={session:'test',processId:1234,windowsSessionId:7,gameProcessId:5432,
       expectedUid,readAfterRelease:true};
     const epoch='a'.repeat(32),deadline=2000800;
     const request={id:'measure',objective:'Explore for Adventure Rank',requireMeasuredGround:true,waypoints:[target]};
-    let reads=0,releases=0;
+    let reads=0,checks=0,localizations=0,releases=0;
 
     function tick(now,_,game){
       files.latest=JSON.stringify({...identity,protocolVersion:1,type:'steeringSuggestion',sourceEpoch:epoch,
         frameId:now,capturedAtUnixMs:now-8,publishedAtUnixMs:now-1,validUntilUnixMs:now+150,context:files.context,
         steering:{forward:true,holdMs:50}});
+      Object.assign(game.genshin,{
+        supportsCapturedMiniMap:true,
+        getCameraOrientationFromImage:()=>22,
+        getPositionFromImage(){
+          assert.notEqual(sample,'ready','should reuse the pose from this image');
+          return scene.map;
+        },
+        measureNearbyPosition(){
+          localizations++;
+          return sample==='no map'?null:scene.map;
+        }
+      });
       game.questFrames={walking:{captureAfter(session,source,earliest){
         assert.equal(session,'test');assert.equal(source,epoch);assert.equal(earliest,deadline+60);
         assert.deepEqual(inputs[1],['VK_W','up',deadline]);
@@ -803,7 +815,11 @@ test('use the verified post-release image for all observation checks',async()=>{
     }
 
     async function inspect(api,frame){
-      const stream={frame,target,nativeMs:800,routeDeadline:deadline};
+      const stream={frame,target, acceptEarlyPosition(p){
+        checks++;
+        assert.equal(p.cameraAngle,22);
+        return sample!=='curved';
+      },nativeMs:800,routeDeadline:deadline};
       await api.forward(api.gpuAdvisedForwardMs(frame,target,800,stream),stream);
       assert.equal(stream.earlyRead.keyUpAt,deadline);
 
@@ -819,12 +835,15 @@ test('use the verified post-release image for all observation checks',async()=>{
         if(sample==='ready'){
           assert.equal(o.timings.afterRelease.capturedAt,expected);
           assert.equal(o.timings.afterRelease.source,'3');
+          assert.equal(o.map.cameraAngle,22);
         }else{
           assert.equal(stream.earlyRead.fallback,'stationary');
           assert.equal(o.timings.afterRelease,undefined);
         }
       }
-      assert.equal(releases,Number(['ready','stale','recognition failure'].includes(sample)));
+      assert.equal(checks,Number(['ready','recognition failure','curved'].includes(sample)));
+      assert.equal(localizations,Number(['ready','recognition failure','curved','no map'].includes(sample)));
+      assert.equal(releases,Number(['ready','stale','recognition failure','curved','no map'].includes(sample)));
       assert.equal(inputs.filter(e=>e[1]==='down').length,1);
     }
     await observeStep(undefined,'navigation',{...scene,request,adviser:{identity,files,clock:{inputs,tick},inspect}});

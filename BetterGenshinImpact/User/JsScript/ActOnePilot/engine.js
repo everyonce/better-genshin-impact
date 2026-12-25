@@ -124,6 +124,16 @@ var ActOnePilot = (function () {
                     !/^[0-9]{9,10}$/.test(r.expectedUid) || !Array.isArray(r.waypoints) || r.waypoints.length>4 ||
                     !integer(r.deadlineMs,1000,45000)) return 'Invalid continuous ground navigation';
                 allowed.push('groundHandoff','expectedUid');
+                if (r.fightOnContact !== undefined) {
+                    if (r.fightOnContact!==true || r.groundHandoff!=='world' || r.talkTo!==undefined)
+                        return 'Combat on contact requires a continuous walk without an NPC destination';
+                    // The gate circuit ends its approach to the watchtower here.
+                    var goal=r.waypoints[r.waypoints.length-1];
+                    if (!goal || !Number.isFinite(goal.x) || !Number.isFinite(goal.y) ||
+                        Math.hypot(goal.x+1178.748,goal.y-2208.9365)>0.1)
+                        return 'Combat on contact is only available on the watchtower approach';
+                    allowed.push('fightOnContact');
+                }
             }
             if (r.requireMeasuredGround !== undefined) {
                 if (r.requireMeasuredGround !== true || r.objective !== 'Explore for Adventure Rank')
@@ -323,7 +333,10 @@ var ActOnePilot = (function () {
                     } else if (combatObjective(req.objective) && api.pauseCombat) {
                         await observe(); await api.pauseCombat(); await observe();
                     }
-                    if (routeResult.status !== 'arrived' && routeResult.status !== 'completed') throw new Error(routeResult.reason || 'Navigation policy stopped');
+                    if (req.fightOnContact && routeResult.interruptedWalk) {
+                        if (routeResult.status!=='stopped' || !routeResult.pauseVerified)
+                            throw new Error('Could not verify parking after the encounter');
+                    } else if (routeResult.status !== 'arrived' && routeResult.status !== 'completed') throw new Error(routeResult.reason || 'Navigation policy stopped');
                 } else if (req.mission === 'combat') {
                     if (!enabled) throw new Error('Input is disabled');
                     var combatFresh = await resumeCombatJournal(req, await observe());

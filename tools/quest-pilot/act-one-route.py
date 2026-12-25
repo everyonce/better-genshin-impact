@@ -16,6 +16,7 @@ MAX_DEADLINE_MS = 90_000  # Legacy route limit and default for both CLI modes.
 MAX_CONTROLLER_DEADLINE_MS = 300_000
 MAX_SEGMENTS = 3
 EXPLORATION_OBJECTIVE = 'Explore for Adventure Rank'
+CAMP_LANE = [(-1181.3418, 2194.7031), (-1186.1875, 2206.2676)]
 # Each name resolves to an existing native teleport that verifies its own destination.
 ROUTE_TELEPORT_STEPS = {'temple-of-the-lion': 'actTwoLionTeleport',
                         'mondstadt-gate': 'actTwoGateTeleport', 'mondstadt-city': 'actTwoCityTeleport',
@@ -42,6 +43,17 @@ class InventoryEntryUnavailable(RouteError):
 
 def read(path):
     return json.loads(path.read_text(encoding='utf-8-sig'))
+
+
+def encounter_module():
+    """Use the same sibling module as the route worker, including in a verified source snapshot."""
+    spec = importlib.util.spec_from_file_location('_route_encounters', Path(__file__).with_name('encounter_evidence.py'))
+    encounters = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(encounters)
+    return encounters
+
+
+ENCOUNTERS = encounter_module()
 
 
 def load_command(app):
@@ -324,6 +336,13 @@ class GuardedPilot:
             raise RouteError('Field-combat capability belongs to another process.')
         return heartbeat.get('fieldCombatWorldEntry') is True
 
+    def supports_fighting_on_contact(self, source):
+        """Only the idle pilot on this exact input frame may take a fight into a walk."""
+        heartbeat = self.command.require_live_controller(self.root, self.session, source['frameId'], self.wts)
+        if heartbeat['processId'] != self.pid:
+            raise RouteError('Combat-on-contact capability belongs to another process.')
+        return heartbeat.get('fightOnContact') is True and heartbeat.get('fieldCombatWorldEntry') is True
+
     def supports_continuous_navigation(self, source, *, guild=False):
         """Capability is tied to the idle pilot owning the exact current observation."""
         heartbeat = self.command.require_live_controller(self.root, self.session, source['frameId'], self.wts)
@@ -582,6 +601,10 @@ class GuardedPilot:
                     or not re.fullmatch(r'[0-9]{9,10}', fields['expectedUid'])):
                 raise RouteError('A measured exploration waypoint and expected account are required.')
             expected_fields[mission].update(('objective', 'expectedUid', 'deadlineMs'))
+            if 'lowerReturnView' in fields:
+                if fields['lowerReturnView'] is not True:
+                    raise RouteError('Invalid return camera option.')
+                expected_fields[mission].add('lowerReturnView')
         if relook or grid_relook:
             points = fields.get('waypoints')
             if (not isinstance(points, list) or len(points) != 1 or not isinstance(points[0], dict)
@@ -616,6 +639,12 @@ class GuardedPilot:
                         or not self.supports_continuous_navigation(source, guild='talkTo' in fields)):
                     raise RouteError('Continuous navigation requires a supported same-account measured field.')
                 expected_fields['navigation'].update(('groundHandoff','expectedUid'))
+            if 'fightOnContact' in fields:
+                if (fields['fightOnContact'] is not True or fields.get('groundHandoff') != 'world'
+                        or 'talkTo' in fields or not ENCOUNTERS.tower_destination(fields.get('waypoints'))
+                        or not self.supports_fighting_on_contact(source)):
+                    raise RouteError('Combat on contact requires a supported walk to the watchtower.')
+                expected_fields['navigation'].add('fightOnContact')
             if fields.get('requireMeasuredGround', True) is not True:
                 raise RouteError('Exploration requires a measured ground scan.')
             fields = dict(fields, requireMeasuredGround=True)
@@ -644,7 +673,10 @@ class GuardedPilot:
                 if field_direction_side(source) is None:
                     raise RouteError('A measured single hostile direction arrow is required.')
             elif grid_relook:
-                if not grid_relook_ready(source, self.session, fields['expectedUid'], fields['waypoints'][0], int(time.time()*1000)):
+                scene = (source, self.session, fields['expectedUid'], fields['waypoints'][0], int(time.time()*1000))
+                ready = (clear_route_departure(*scene, interrupted_return=True) if fields.get('lowerReturnView')
+                         else grid_relook_ready(*scene))
+                if not ready:
                     raise RouteError('The exploration waypoint camera source is no longer eligible.')
             elif relook:
                 if not named_relook_ready(source, self.session, fields['expectedUid'], fields['waypoints'][0], int(time.time()*1000)):
@@ -891,11 +923,10 @@ def ground_scan_has_combat_pack(source, now_ms):
     # The tower respawns as three melee enemies plus the platform archer.
     # Native camp combat handles four bars on this firing lane.
     if len(bars) == 4:
-        lane = [(-1181.3418,2194.7031),(-1186.1875,2206.2676)]
         p = source.get('map') or {}
         if (not isinstance(diagnostic.get('fieldCandidates'), list)
                 or not all(type(p.get(k)) in (int,float) and math.isfinite(p[k]) for k in ('x','y'))
-                or path_distance(p, lane) > 9 or not any(close_camp_target(b) for b in bars)):
+                or path_distance(p, CAMP_LANE) > 9 or not any(close_camp_target(b) for b in bars)):
             return False
     # The full-width detector records its candidates before level/shape rejection. When that
     # list is absent, retain the old exact-count contract for older observations.
@@ -1270,12 +1301,46 @@ def route_phase(source, expected_uid, objectives, *, allow_dialogue, journal_res
     return 'navigation', objective
 
 
+def confirmed_camp_contact(record, expected_uid, frame_at):
+    """Check the original sighting and the independent combat-entry capture before resuming."""
+    request, receipt = record['request'], record['receipt']
+    if request.get('expectedUid') != expected_uid or not ENCOUNTERS.camp_interruption(request, receipt):
+        return False
+    result = receipt['details']['result']
+    contact = result['interruptedWalk']['fieldFrameId']
+    entry = result['entryFrameId']
+    try:
+        captures = []
+        for number in (contact, entry):
+            field = frame_at(number)
+            h, p = field['hud'], field['map']
+            if (field['session'] != request['session'] or field['frameId'] != number
+                    or not source_account_matches(field, expected_uid)
+                    or not all(type(p[k]) in (int, float) and math.isfinite(p[k]) for k in ('x', 'y'))
+                    or p['map'] != 'Teyvat' or path_distance(p, CAMP_LANE) > 9
+                    or h['world'] is not True or h.get('groundControls') is not True
+                    or any(h.get(k) for k in ('loading','unknownHud','journal','bigMap','auto','choice','dialogueReady'))
+                    or field.get('fastSample') or field.get('mapPositionInherited')
+                    or not ground_scan_has_combat_pack(field, field['timestamp'])):
+                return False
+            captures.append((p, h['captureStamp']['capturedAt']))
+        (seen, first), (combat, second) = captures
+        return (request['createdAt'] <= first < second < request['createdAt'] + request['deadlineMs']
+                and math.hypot(combat['x']-seen['x'], combat['y']-seen['y']) <= 3)
+    except (KeyError, TypeError, ValueError, OSError):
+        return False
+
+
 def field_combat_feedback(record, expected_uid, frame_at, *, retained_clear_frame=None):
     """Join a new character EXP award to a returned attack, then independently check the routing field."""
     request, receipt = record['request'], record['receipt']
     result = receipt['details']['result']
     chunks, events = result.get('chunks'), receipt['details'].get('inputEvents', [])
     timed = type(request.get('deadlineMs')) is int and 6000 <= request['deadlineMs'] <= 35000
+    if request.get('mission') == 'navigation':
+        if not confirmed_camp_contact(record, expected_uid, frame_at):
+            return None
+        timed = True
     if not isinstance(chunks, list) or not chunks or len(chunks) > (6 if timed else 3):
         return None
 
@@ -1299,7 +1364,7 @@ def field_combat_feedback(record, expected_uid, frame_at, *, retained_clear_fram
     try:
         session, first = request['session'], chunks[0]
         proof = result['pauseProof']
-        if (request['mission'] != 'questStep' or request['step'] != 'actTwoFieldCombat' or receipt['status'] != 'stopped'
+        if (not ENCOUNTERS.field_combat(request, receipt) or receipt['status'] != 'stopped'
                 or request['id'] != receipt['id'] or receipt['session'] != session or proof['session'] != session
                 or proof.get('kind') != 'inventory' or proof.get('verified') is not True
                 or result.get('nativeReturned') is not True or result.get('pauseVerified') is not True):
@@ -1546,6 +1611,49 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 and type(result.get('beforeFrameId')) is int and type(result.get('afterFrameId')) is int
                 and result['beforeFrameId'] < result['afterFrameId'])
 
+    def record_rotation(rotation):
+        """Apply the same reward and resume rules to a standalone or locally triggered fight."""
+        nonlocal inspect_after_encounter, interrupted_navigation, unresolved_field_threat, inventory_navigation
+        if (isinstance(rotation,dict) and rotation.get('partyPrepared') is True and protected_inventory(rotation)
+                and not rotation.get('nativeAttempted') and rotation.get('closePartySwitch',{}).get('selectedFrameId')):
+            state['gatePartyPrepared'] = state['records'][-1]['request']['id']
+            inspect_after_encounter = True
+            save()
+            return True
+        if not returned_rotation(rotation):
+            raise RouteError('Native field rotation and its inventory pause were not established.')
+        state['fieldRotations'] += 1
+        tower = rotation.get('gateTower')
+        evidence = None
+        if rotation.get('chunks'):
+            evidence = field_combat_feedback(state['records'][-1], expected_uid, pilot.archived_frame)
+        if tower is not None:
+            clear_defeat = tower.get('assessment') == 'defeat' and evidence and evidence['measuredClear']
+            if not clear_defeat and (tower.get('restored') is not True or tower.get('assessment') not in ('damage', 'defeat')):
+                state.update(status='waiting', reason='Gate tower arrow or return to Kaeya was not confirmed')
+                save()
+                return False
+            if clear_defeat:
+                state['towerHandoff'] = dict(rewardFrameId=evidence['rewardFrameId'],
+                    kaeyaRestored=tower.get('restored') is True, requestId=state['records'][-1]['request']['id'])
+        if evidence:
+            state.setdefault('fieldCombatRewards', []).append(evidence)
+            # A settled interruption followed by new EXP can earn one extra
+            # navigation request. Several kills at that stop earn only one.
+            if (interrupted_navigation and len(state.get('encounterResumes', [])) < 2
+                    and type(evidence.get('rewardFrameId')) is int and evidence.get('minimumDefeated') == 1):
+                state.setdefault('encounterResumes', []).append(dict(
+                    navigationId=interrupted_navigation, combatId=state['records'][-1]['request']['id'],
+                    rewardFrameId=evidence['rewardFrameId']))
+                interrupted_navigation = None
+        unresolved_field_threat = not (evidence and evidence['measuredClear'])
+        if evidence and evidence['measuredClear']:
+            inventory_navigation = EXPLORATION_OBJECTIVE
+        else:
+            inspect_after_encounter = True
+        save()
+        return True
+
     def dispatch(mission, source, fields, **options):
         """Return to observation when a direct walk expires before publication."""
         settled_count = len(state['records'])
@@ -1619,6 +1727,13 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                            and 0 <= result['nextWaypointIndex'] < len(fields['waypoints']))
         rotation = (mission == 'questStep' and fields['step'] == 'actTwoFieldCombat' and status == 'stopped'
                     and returned_rotation(result))
+        if mission == 'navigation' and isinstance(result, dict) and 'interruptedWalk' in result:
+            rotation = (allow_field_combat and fields.get('fightOnContact') is True and protected_inventory(result)
+                        and confirmed_camp_contact(state['records'][-1], expected_uid, pilot.archived_frame)
+                        and returned_rotation(result) and result['entryFrameId'] <= result['beforeFrameId']
+                        and result['afterFrameId'] <= receipt['frameId'])
+            if not rotation:
+                raise RouteError('Walk interrupted without a confirmed, parked camp encounter.')
         if outcome.get('cancelled') or not (status == 'completed' or deadline_checkpoint or measured_threat or rotation):
             raise RouteError('Mission did not complete; original result retained without retry.')
         return result
@@ -2288,6 +2403,10 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                         break
                     if gate_reset:
                         look['resetAtGate'] = True
+                    # A look at a sunset fragment may already have performed
+                    # the return camera turn. Do not pitch twice for that walk.
+                    if interrupted_navigation and turn.get('loweredCityView') is True:
+                        look['interruptedWalk'] = interrupted_navigation
                     look.update(awaitingObservation=True, postFrameId=post['frameId'],
                                 postScan=turn['postScan'], postCapturedAt=turn['capturedAt'])
                     save()
@@ -2333,44 +2452,8 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 if fields['deadlineMs'] < 6000:
                     raise RouteError('Insufficient route time for another field encounter.')
                 rotation = dispatch('questStep', combat_source, fields)
-                if (isinstance(rotation,dict) and rotation.get('partyPrepared') is True and protected_inventory(rotation)
-                        and not rotation.get('nativeAttempted') and rotation.get('closePartySwitch',{}).get('selectedFrameId')):
-                    state['gatePartyPrepared'] = state['records'][-1]['request']['id']
-                    inspect_after_encounter = True
-                    save()
-                    continue
-                if not returned_rotation(rotation):
-                    raise RouteError('Native field rotation and its inventory pause were not established.')
-                state['fieldRotations'] += 1
-                tower = rotation.get('gateTower')
-                evidence = None
-                if rotation.get('chunks'):
-                    evidence = field_combat_feedback(state['records'][-1], expected_uid, pilot.archived_frame)
-                if tower is not None:
-                    clear_defeat = tower.get('assessment') == 'defeat' and evidence and evidence['measuredClear']
-                    if not clear_defeat and (tower.get('restored') is not True or tower.get('assessment') not in ('damage', 'defeat')):
-                        state.update(status='waiting', reason='Gate tower arrow or return to Kaeya was not confirmed')
-                        save()
-                        break
-                    if clear_defeat:
-                        state['towerHandoff'] = dict(rewardFrameId=evidence['rewardFrameId'],
-                            kaeyaRestored=tower.get('restored') is True, requestId=state['records'][-1]['request']['id'])
-                if evidence:
-                    state.setdefault('fieldCombatRewards', []).append(evidence)
-                    # A settled interruption followed by new EXP can earn one extra
-                    # navigation request. Several kills at that stop earn only one.
-                    if (interrupted_navigation and len(state.get('encounterResumes', [])) < 2
-                            and type(evidence.get('rewardFrameId')) is int and evidence.get('minimumDefeated') == 1):
-                        state.setdefault('encounterResumes', []).append(dict(
-                            navigationId=interrupted_navigation, combatId=state['records'][-1]['request']['id'],
-                            rewardFrameId=evidence['rewardFrameId']))
-                        interrupted_navigation = None
-                unresolved_field_threat = not (evidence and evidence['measuredClear'])
-                if evidence and evidence['measuredClear']:
-                    inventory_navigation = EXPLORATION_OBJECTIVE
-                else:
-                    inspect_after_encounter = True
-                save()
+                if not record_rotation(rotation):
+                    break
                 continue
             if phase == 'closeJournal':
                 # Existing native combat protects with J. This exact guarded
@@ -2433,6 +2516,12 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             fields = dict(objective=value, waypoints=suffix, deadlineMs=min(45000, remaining - reserve))
             if direct_ground:
                 fields.update(groundHandoff=continuous_ground,expectedUid=expected_uid)
+                if (allow_field_combat and continuous_ground == 'world' and not talk_to
+                        and state['fieldRotations'] < max_segments * 2 and fields['deadlineMs'] >= 31000
+                        and ENCOUNTERS.tower_destination(suffix)):
+                    supports = getattr(pilot, 'supports_fighting_on_contact', None)
+                    if supports and supports(source):
+                        fields['fightOnContact'] = True
             if talk_to:
                 # Every resumed suffix still ends at the original named waypoint.
                 fields.update(talkTo=talk_to, expectedUid=expected_uid)
@@ -2450,6 +2539,13 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 continue
             interrupted_navigation = None
             terminal = state['records'][-1]
+            if isinstance(result, dict) and 'interruptedWalk' in result:
+                # submit validated the contact frames and cursor against this suffix.
+                state['nextWaypointIndex'] += result['interruptedWalk']['nextWaypointIndex']
+                interrupted_navigation = terminal['request']['id']
+                if not record_rotation(result):
+                    break
+                continue
             if direct_ground and terminal['receipt']['status']=='completed':
                 proof = result.get('worldArrival') if isinstance(result,dict) else None
                 if proof is not None:

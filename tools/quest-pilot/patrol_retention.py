@@ -25,7 +25,9 @@ def trim_empty_batch(output, number, launcher):
     for ordinal in range(1, sum(patrol_paths.lap_sizes(config)[:len(laps)])+1):
         leg = read(run/f'leg-{ordinal:03d}'/'progress.json')
         require(leg['session'] == session, 'Mixed batch.')
-        if any(r['request'].get('step') == 'actTwoFieldCombat' for r in leg['records']):
+        if any(r['request'].get('step') == 'actTwoFieldCombat' or
+               'interruptedWalk' in ((r.get('receipt') or {}).get('details', {}).get('result') or {})
+               for r in leg['records']):
             return
     if any(lap['defeat'] for lap in laps):
         return

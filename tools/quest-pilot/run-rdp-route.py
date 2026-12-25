@@ -34,6 +34,7 @@ def load(name, path):
 
 PATHS = load('_patrol_paths', Path(__file__).with_name('patrol_paths.py'))
 FILE_PROTOCOL = load('_rdp_route_files', Path(__file__).with_name('act-one-command.py'))
+ENCOUNTERS = load('_rdp_encounters', Path(__file__).with_name('encounter_evidence.py'))
 
 
 def helpers():
@@ -611,10 +612,10 @@ def run_worker(config, *, control, rdp, execute=execute_route, game_probe=foregr
         if patrol_laps:
             state['completedLaps'] = []
             route_cli = load('_patrol_route', Path(__file__).with_name('act-one-route.py'))
-            evidence = load('_patrol_evidence', Path(__file__).with_name('encounter_evidence.py'))
+            evidence = ENCOUNTERS
         elif config.get('saveEncounterFrames'):
             try:
-                evidence = load('_rdp_encounter_evidence', Path(__file__).with_name('encounter_evidence.py'))
+                evidence = ENCOUNTERS
                 archive = evidence.EncounterArchive(pilot, output, FILE_PROTOCOL, save,
                     gate_circuit=config.get('gateCircuit') is True)
                 state['encounterEvidence'] = archive.summary
@@ -942,6 +943,8 @@ def archived_tower_defeat(directory, row, expected_uid, route_cli, receipt_bytes
     end = result['pauseProof']['sourceFrameId']
     clear = end if end in available else result['afterFrameId']
     needed = {chunks[0]['beforeFrameId'],chunks[0]['afterFrameId'],clear}
+    if ENCOUNTERS.camp_interruption(req, row['receipt']):
+        needed.update((result['interruptedWalk']['fieldFrameId'], result['entryFrameId']))
     if not needed.issubset(available):
         return None
     frames = {number:archived_frame(directory, req['session'], available[number]) for number in needed}
@@ -1023,8 +1026,9 @@ def verify_gate_circuit(config, state, output, pilot, route_cli, *, require_arch
 
     # Patrols record a visit without a defeat when the population has yet to respawn.
     # An attempted tower fight still needs a fresh reward and clear-ground evidence.
-    attempts = [r for p in legs[:2] for r in p['records']
-                if r['request'].get('step') == 'actTwoFieldCombat' and result(r).get('gateTower')]
+    attempts = [r for p in legs[:2] for r in p['records'] if result(r).get('gateTower')]
+    require(all(ENCOUNTERS.field_combat(r['request'], r['receipt']) for r in attempts),
+            'Tower encounter outside an authorized approach or field combat request.')
     fights = [r for r in attempts if result(r)['gateTower'].get('assessment') == 'defeat']
     defeat, releases, restored, captures = None, [], None, []
     if require_archer or attempts:

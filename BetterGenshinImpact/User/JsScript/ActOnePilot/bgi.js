@@ -2776,6 +2776,56 @@ function createActOneAdapter(sessionId,options) {
         }
         return {guard:guard,reports:reports,handoff:handoff,entry:function(frame){return guard.entry(reports,request.session,frame,handoff);}};
     }
+    // Navigation can see the enemy long before the external controller reads
+    // its receipt. Once explicitly authorized, take combat's fresh entry
+    // frame here. Do not park first, reset the clock, or issue a new mission.
+    async function fightIfReady(api,walk,seen,observe){
+        if(!request.fightOnContact||request.mission!=='navigation'||request.groundHandoff!=='world'||
+            !walk||walk.status!=='stopped'||walk.reason!=='Enemy observed during exploration'||
+            !Number.isInteger(walk.nextWaypointIndex)||walk.nextWaypointIndex<0||
+            walk.nextWaypointIndex>=request.waypoints.length||!seen||seen.session!==request.session||
+            !Number.isInteger(seen.frameId)||seen.frameId<=request.expectedFrameId)return null;
+
+        release();
+        checkStop();
+        var now=Date.now(),budget=Math.min(35000,request.createdAt+request.deadlineMs-now-6000);
+        // On the patrol, melee took 11 s and an aimed kill 17 s including
+        // protection. Fall back to the regular pause and separate request
+        // when this walk has too little time left to finish a fight.
+        if(budget<25000)return null;
+        var tower=eval(file.readTextSync('gate-tower-combat.js')+'\nGateTowerCombat;');
+        if(!tower.firingLane(seen.map,9)||seen.fastSample||seen.mapPositionInherited||
+            !seen.hud||!Array.isArray(seen.hud.enemyBars)||!seen.hud.enemyBars.length)return null;
+        var travel=request;
+        try{
+            // Keep Stop checks tied to the start of the original walk,
+            // including a Stop that arrives between the two Stop checks.
+            request={id:travel.id,session:travel.session,createdAt:travel.createdAt,mission:'questStep',step:'actTwoFieldCombat',
+                entryScene:'world',expectedUid:travel.expectedUid,expectedFrameId:seen.frameId,deadlineMs:now+budget-travel.createdAt};
+            adviserTarget=null;
+            var entry=await observe();
+            checkStop();
+
+            // Declining this fast path is input-free. The normal protected
+            // interruption can still handle a warning, changed HUD, low HP,
+            // or an archer that has not exposed a health bar yet.
+            var native=eval(file.readTextSync('act-two-native-combat.js')+'\nActTwoNativeCombat;');
+            var original=o=>actTwoOriginalAccount(o.ocr||[]);
+            var apiContext={now:Date.now,session:travel.session,original:original,aimed:true};
+            var atTower=tower.candidate(entry,apiContext);
+            var campEnemy=o=>atTower||tower.closeTargets(o,apiContext,'Kaeya').length>0;
+            if(!native.worldEntry(entry,request,Date.now(),original,campEnemy)||
+                !tower.firingLane(entry.map,9)||Math.hypot(entry.map.x-seen.map.x,entry.map.y-seen.map.y)>3||
+                entry.hud.interact&&!atTower||entry.hud.aerialBossVisible||entry.hud.swimming||
+                entry.fastSample||entry.mapPositionInherited||entry.hud.health.current<entry.hud.health.max*.85||
+                entry.hud.captureStamp.capturedAt<now||Date.now()-now>2000)return null;
+
+            var result=await api.runActTwoNativeCombat(entry,observe);
+            result.interruptedWalk=Object.assign({},walk,{fieldFrameId:seen.frameId});
+            return result;
+        }finally{request=travel;}
+    }
+
     async function finishWithLocalPause(protector,api,initial,observe,afterFrame,result,operationError,pauseSeed){
         if(api&&typeof api.actTwoHideoutTutorialReady==='function'&&api.actTwoHideoutTutorialReady(lastObservation)){release();result=result||{status:'stopped',reason:operationError};result.menuHeld='Recognized Raptor aerial tutorial; inspect before continuing';result.pauseVerified=false;result.frameId=lastObservation.frameId;return result;}
         pauseProtectionActive=true;pauseProtectionObserver=observe;
@@ -4734,6 +4784,9 @@ function createActOneAdapter(sessionId,options) {
         heartbeat: function (_,force) {if(heartbeat)heartbeat(force===true);},
         now: function () { return Date.now(); }, sleep: function (ms) { return sleep(ms); }, checkStop: checkStop,
         beginMission: function (value,inventoryUiBefore) {
+            // On stream-driven patrols distinguish the cost of admitting
+            // a request from image-to-input latency inside the request.
+            var prepare=adviser?{beginAt:Date.now(),files:{}}:null;
             if(inventoryUiOnly&&!(value&&(value.mission==='observe'||value.mission==='stop'||
                value.mission==='questStep'&&['worldInventory','worldInventoryClose'].indexOf(value.step)>=0)))
                 throw new Error('Inventory UI-only mode rejects unrelated commands');
@@ -4789,8 +4842,8 @@ function createActOneAdapter(sessionId,options) {
             if(value.mission==='questStep'&&value.step==='actTwoWallStaminaTiming')names.push('act-two-wall-stamina-timing.js','climb-stamina.js','world-inventory.js','local-pause.js');
             if(value.mission==='questStep'&&value.step==='actTwoWallAttachmentTiming')names.push('act-two-wall-attachment-timing.js','climb-stamina.js','world-inventory.js','local-pause.js');
             if(value.mission==='questStep'&&value.step==='actTwoWallMicroAscent')names.push('act-two-wall-micro-ascent.js','climb-stamina.js','world-inventory.js','local-pause.js');
-            if(value.mission==='questStep'&&['actTwoNativeCombat','actTwoFieldCombat','actTwoNativeGroup','actTwoNativeFinish','actTwoNativeDeadlineProbe'].indexOf(value.step)>=0)names.push('act-two-native-combat.js','world-inventory.js','local-pause.js');
-            if(value.mission==='questStep'&&['actTwoFieldCombat','actTwoFaceFieldEnemy','actTwoFaceRemainingEnemy'].includes(value.step))names.push('gate-tower-combat.js');
+            if(value.fightOnContact||value.mission==='questStep'&&['actTwoNativeCombat','actTwoFieldCombat','actTwoNativeGroup','actTwoNativeFinish','actTwoNativeDeadlineProbe'].indexOf(value.step)>=0)names.push('act-two-native-combat.js','world-inventory.js','local-pause.js');
+            if(value.fightOnContact||value.mission==='questStep'&&['actTwoFieldCombat','actTwoFaceFieldEnemy','actTwoFaceRemainingEnemy'].includes(value.step))names.push('gate-tower-combat.js');
             if(value.mission==='questStep'&&value.step==='actTwoInformantCombat')names.push('act-two-informant-combat.js','world-inventory.js','local-pause.js');
             if(value.mission==='navigation'&&value.objective==='Meet Lisa at the temple')names.push('world-inventory.js','local-pause.js');
             if(value.mission==='questStep'&&value.step==='windriseReveal')names.push('windrise-reveal.js','world-inventory.js','local-pause.js','statue-dialogue.js','paused-navigation-anchor.js');
@@ -4805,15 +4858,21 @@ function createActOneAdapter(sessionId,options) {
             if(value.mission==='questStep'&&value.step==='wolfSpikeCrossSecond')names.push('wolf-second-spike.js');
             if(value.mission==='questStep'&&value.step==='wolfWitnessAction')names.push('wolf-witness-action.js');
             for(var i=0;i<names.length;i++) {
+                var readAt=prepare&&Date.now();
                 var source=file.readTextSync(names[i]), hash=2166136261;
+                var hashAt=prepare&&Date.now();
                 if(inventoryUiOnly)hash=actOneInventoryUiRevisionHash(source);
                 else for(var c=0;c<source.length;c++) hash=Math.imul(hash^source.charCodeAt(c),16777619)>>>0;
                 revision[names[i]]=hash.toString(16);
                 var path='revisions/'+revision[names[i]]+'/'+names[i]+'.txt';
+                var archiveAt=prepare&&Date.now();
                 if(!file.isExists(path) && !file.writeTextSync(path,source)) throw new Error('Cannot preserve controller revision');
+                if(prepare)prepare.files[names[i]]={readMs:hashAt-readAt,hashMs:archiveAt-hashAt,archiveMs:Date.now()-archiveAt};
             }
             var admittedAt=Date.now();
-            events.push({type:'controllerRevision',files:revision,startedAt:admittedAt});
+            var event={type:'controllerRevision',files:revision,startedAt:admittedAt};
+            if(prepare)event.preparation=prepare;
+            events.push(event);
             var pauseBefore=inventoryUiBefore;
             if(inventoryUiOnly&&value.mission==='questStep'&&value.step==='worldInventory'&&pauseBefore&&
                pauseBefore.frameId===value.expectedFrameId&&actOneInventoryUiInputFresh(pauseBefore,admittedAt,value.session)&&
@@ -6511,6 +6570,16 @@ function createActOneAdapter(sessionId,options) {
         },
         runActTwoNavigationWithPause: async function(initial,observe,navigate,continuousGround,needsLook,lateEntry){
             var protector=loadLocalPause(),attempted=false,current=initial,result=null,error=null;
+            var navigationSafety=null,navigationWitness=null,navigationGuard=null;
+            // The first capture of an approved walk may already show a hostile.
+            // Both walking and combat on contact consume the same one-use plan.
+            function consumeNavigationPlan(){
+                navigationGuard=eval(file.readTextSync('navigation-safety.js')+'\nNavigationSafety;');
+                navigationSafety=JSON.parse(file.readTextSync('navigation-safety-request.json'));
+                navigationWitness=JSON.parse(file.readTextSync('observations/'+request.session+'/frame-'+String(navigationSafety.witnessFrameId).padStart(4,'0')+'.json'));
+                if(!navigationGuard.plan(navigationSafety,request,navigationWitness,Date.now()))throw Error('Navigation safety refused before unpause');
+                navigationSafety.usedAt=Date.now();if(!file.writeTextSync('navigation-safety-request.json',JSON.stringify(navigationSafety)))throw Error('Navigation safety consumption failed');
+            }
             try{
                 var gate=eval(file.readTextSync('world-inventory.js')+'\nactOneWorldInventoryClosePermission;');
                 var direct=request.mission==='navigation' && request.objective==='Explore for Adventure Rank' &&
@@ -6525,6 +6594,11 @@ function createActOneAdapter(sessionId,options) {
                             actTwoOriginalAccount(current.ocr) && actOneExplorationEntryThreat(request,current);
                         if(initialContact){
                             result=initialContact;result.navigationStatus=result.status;
+                            if(request.fightOnContact){
+                                consumeNavigationPlan();
+                                var fight=await fightIfReady(this,result,current,observe);
+                                if(fight)return fight;
+                            }
                             return finishWithLocalPause(protector,this,current,observe,current.frameId,result,null);
                         }
                         // Retry a late image or a fragment that flickers between captures.
@@ -6557,14 +6631,8 @@ function createActOneAdapter(sessionId,options) {
                 if(!(guildTalk||oreWork||request.mission==='navigation'&&["Go to the exam point","Talk to Amber","Check the suspicious location and eliminate any threats","Explore for Adventure Rank","Purchase Fisherman's Toast",'Offer the Anemoculus to the Statue','Give the Chicken-Mushroom Skewer to Lynn','Speak to Lynn','Talk to Katheryne for more details','Talk to Wagner the blacksmith','Collect three Iron Chunks and give them to Wagner','Talk to Kaeya','Talk to Kaeya at the meeting spot','Report to Kaeya','Meet with the informant at the designated location','Talk to the informant','Solve the mystery (Go to Kaeya at the Knights of Favonius HQ for a hint)',"Go to the Adventurers' Guild and listen to their report"].indexOf(request.objective)>=0)||
                     typeof navigate!=='function'||!direct&&!gate(initial,Date.now(),request.session))
                     throw new Error('Fresh inventory and bounded Guild navigation required');
-                var navigationSafety=null,navigationWitness=null,navigationGuard=null;
-                if(request.mission==='navigation'&&request.objective==='Explore for Adventure Rank'){
-                    navigationGuard=eval(file.readTextSync('navigation-safety.js')+'\nNavigationSafety;');
-                    navigationSafety=JSON.parse(file.readTextSync('navigation-safety-request.json'));
-                    navigationWitness=JSON.parse(file.readTextSync('observations/'+request.session+'/frame-'+String(navigationSafety.witnessFrameId).padStart(4,'0')+'.json'));
-                    if(!navigationGuard.plan(navigationSafety,request,navigationWitness,Date.now()))throw Error('Navigation safety refused before unpause');
-                    navigationSafety.usedAt=Date.now();if(!file.writeTextSync('navigation-safety-request.json',JSON.stringify(navigationSafety)))throw Error('Navigation safety consumption failed');
-                }
+                if(request.mission==='navigation'&&request.objective==='Explore for Adventure Rank'&&!navigationGuard)
+                    consumeNavigationPlan();
                 checkStop();attempted=true;
                 if(!direct) await boundedKey('VK_ESCAPE',60,initial.frameId);
                 for(var poll=0;!direct&&poll<5;poll++){
@@ -6582,6 +6650,10 @@ function createActOneAdapter(sessionId,options) {
                 }
                 navLastAcceptedPosition={x:current.map.x,y:current.map.y};
                 result=await navigate(current);
+                if(direct&&request.fightOnContact&&result.status==='stopped'){
+                    var fought=await fightIfReady(this,result,lastObservation,observe);
+                    if(fought)return fought;
+                }
                 if(navigationGuard&&result.status==='arrived'){
                     var separationFailure=navigationGuard.arrival(navigationSafety,navigationWitness,lastObservation,result.movements);
                     if(separationFailure){result.status='stopped';result.reason=separationFailure;result.destinationReached=false;}
@@ -6614,7 +6686,10 @@ function createActOneAdapter(sessionId,options) {
                 if(!direct&&lastObservation&&(lastObservation.hud.dialogueReady||lastObservation.hud.choice)){
                     result.pauseVerified=false;result.conversationActive=true;return result;
                 }
-            }catch(e){error=String(e&&e.message||e);}
+            }catch(e){
+                if(e&&e.code==='PAUSE_PROTECTION_EXHAUSTED')throw e;
+                error=String(e&&e.message||e);
+            }
             if(attempted){
                 result=result||{status:'stopped',reason:error};result.navigationStatus=result.status;result.questComplete=false;
                 return await finishWithLocalPause(protector,this,initial,observe,initial.frameId,result,error);

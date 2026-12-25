@@ -64,6 +64,35 @@ function gridRun(before,stationary,after,req=grid){
     return {inputs,result:mission.runQuestStep(req.step,before,api,async()=>{
         const next=updates.shift();t=Math.max(t,next.timestamp);return next;},req)};
 }
+test('coming off the bridge, wait for an empty tracker after a letter flickers',async()=>{
+    const req={...grid,waypoints:[{map:'Teyvat',x:-925.9,y:2233.1}]};
+    function crossing(change){
+        const [start,...frames]=[1000,1240,1480,1850].map((t,i)=>{
+            const o=gridFrame(58+i,t,220.5,'clear');
+            Object.assign(o.map,{x:-938.3,y:2226.8});
+            return o;
+        });
+        start.hud.objectives=['A'];
+        if(change)change(start,...frames);
+        return gridRun(start,frames,null,req);
+    }
+
+    const run=crossing();
+    assert.equal((await run.result).sourceFrameId,60);
+    assert.deepEqual(run.inputs,['lower']);
+    for(const change of [
+        start=>start.hud.objectives=['Talk to Katheryne'],
+        (_,reread)=>reread.hud.objectives=['A'],
+        (_,reread)=>reread.map.x+=1.5,
+        (_,reread)=>reread.hud.captureStamp.capturedAt=1000,
+        (_,reread,second)=>second.hud.objectives=['A'],
+        (_,reread,second)=>second.hud.hostileDirectionArrow={}
+    ]){
+        const attempt=crossing(change);
+        await assert.rejects(attempt.result);
+        assert.deepEqual(attempt.inputs,[]);
+    }
+});
 test('take a lower view on the way out of camp even if the skyline flickers clear',async()=>{
     const req={...grid,lowerReturnView:true,waypoints:[{map:'Teyvat',x:-1162,y:2195}]};
     const validate=r=>engine.validate(r,'street',57,{},1000);

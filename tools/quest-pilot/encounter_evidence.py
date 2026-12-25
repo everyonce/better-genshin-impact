@@ -1,6 +1,7 @@
 """Archive receipt-selected native encounter captures while an owned route leg is current."""
 import hashlib
 import json
+import math
 from pathlib import Path
 import tempfile
 import zlib
@@ -47,10 +48,51 @@ def _is_png(picture):
     return False
 
 
+def tower_destination(points):
+    """Recognize the surveyed endpoint on the patrol's watchtower approach."""
+    if not isinstance(points, list) or not 1 <= len(points) <= 4 or not isinstance(points[-1], dict):
+        return False
+    p = points[-1]
+    return (p.get('map') == 'Teyvat' and all(type(p.get(k)) in (float, int) for k in ('x', 'y'))
+            and math.hypot(p['x'] + 1178.748, p['y'] - 2208.9365) <= 0.1)
+
+
+def camp_interruption(request, receipt):
+    """Require one scoped walk with a hostile contact followed by combat's own entry image."""
+    result = (receipt.get('details') or {}).get('result')
+    walk = result.get('interruptedWalk') if isinstance(result, dict) else None
+    return (isinstance(walk, dict)
+            and request.get('mission') == receipt.get('mission') == 'navigation'
+            and request.get('fightOnContact') is True and request.get('groundHandoff') == 'world'
+            and request.get('objective') == 'Explore for Adventure Rank' and 'talkTo' not in request
+            and request.get('requireMeasuredGround') is True and tower_destination(request.get('waypoints'))
+            and request.get('id') == receipt.get('id') and request.get('session') == receipt.get('session')
+            and result.get('status') == receipt.get('status') == walk.get('status') == 'stopped'
+            and type(request.get('deadlineMs')) is int and 31000 <= request['deadlineMs'] <= 45000
+            and type(walk.get('nextWaypointIndex')) is int
+            and 0 <= walk['nextWaypointIndex'] < len(request['waypoints'])
+            and walk.get('reason') == 'Enemy observed during exploration'
+            and result.get('entryScene') == 'world'
+            and all(type(n) is int for n in (request.get('expectedFrameId'), walk.get('fieldFrameId'),
+                                               result.get('entryFrameId'), receipt.get('frameId')))
+            and request['expectedFrameId'] < walk['fieldFrameId'] == result['entryFrameId'] - 1
+            and result['entryFrameId'] < receipt['frameId'])
+
+
+def field_combat(request, receipt):
+    """Recognize the two ways the route asks BetterGI to fight a field encounter."""
+    if request.get('mission') == 'questStep':
+        return request.get('step') == 'actTwoFieldCombat'
+    return camp_interruption(request, receipt)
+
+
 def _selected(request, receipt, rewards):
     """Select bounded combat action pairs, verified reward evidence and named dialogue transitions."""
     result = receipt['details']['result']
-    if request['mission'] == 'navigation':
+    if camp_interruption(request, receipt):
+        yield 'camp-contact', result['interruptedWalk']['fieldFrameId']
+        yield 'camp-entry', result['entryFrameId']
+    elif request['mission'] == 'navigation':
         if receipt['status'] == 'completed' and result.get('status') == 'arrived':
             arrival, pause = result.get('worldArrival'), result.get('pauseProof')
             if arrival:
@@ -159,7 +201,8 @@ class EncounterArchive:
                 req = record['request']
                 if not (req.get('mission') == 'navigation' and leg in self.crossing_legs
                         or req.get('mission') == 'dialogue' and req.get('talkTo')
-                        or req.get('mission') == 'questStep' and req.get('step') in ('actTwoFieldCombat', 'actTwoNativeCombat')):
+                        or field_combat(req, record.get('receipt') or {})
+                        or req.get('mission') == 'questStep' and req.get('step') == 'actTwoNativeCombat'):
                     continue
                 if req.get('session') != session:
                     raise ValueError('request session differs from route session')

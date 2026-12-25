@@ -444,7 +444,31 @@ var ActOneMission = (function () {
                 !groundScanStopReason(o,t)&&!resetGate&&!lowerReturn&&!atCityDeparture(o,target)&&o.hud.health.current>=o.hud.health.max*.85&&
                 trackerPermitsLook(o.hud.objectives,false));
         }
+        function sameYaw(a,b){
+            return Math.abs((a.map.cameraAngle-b.map.cameraAngle+540)%360-180)<=4;
+        }
+        function requireStationary(start,previous){
+            if(o.frameId<=previous.frameId||o.hud.captureStamp.capturedAt<=previous.hud.captureStamp.capturedAt||
+                o.hud.health.current!==start.hud.health.current||o.hud.health.max!==start.hud.health.max||
+                Math.hypot(o.map.x-start.map.x,o.map.y-start.map.y)>1||
+                Math.hypot(o.map.x-previous.map.x,o.map.y-previous.map.y)>1)
+                throw new Error('Exploration waypoint relook requires a stationary pair');
+        }
+
         if(o.frameId!==r.expectedFrameId+1)throw new Error('Waypoint relook frame changed');
+        // A floating NPC symbol on the guild street can briefly read as a letter.
+        // Wait once. We still need two consecutive empty tracker readings
+        // before we move the camera.
+        if(grid&&atCityDeparture(o,target)&&relookField(o,r,api.now(),false)&&
+            !groundScanStopReason(o,api.now())&&!trackerPermitsLook(o.hud.objectives,false)&&
+            trackerPermitsLook(o.hud.objectives,true)&&api.now()+1200<r.createdAt+r.deadlineMs){
+            var unclear=o;
+            o=await observe();
+            checkSource();
+            requireStationary(unclear,unclear);
+            if(!atCityDeparture(o,target)||groundScanStopReason(o,api.now())||!sameYaw(o,unclear))
+                throw new Error('The street changed while rechecking quest text');
+        }
         var wasClear=clearOnCapture();
         if(!wasClear)checkSource();
         if(grid){
@@ -452,20 +476,13 @@ var ActOneMission = (function () {
             // A changing minimap icon can disturb the heading while the scene
             // itself is still. Before pitching the camera, the heading must
             // settle back to the original view for two consecutive captures.
-            function sameYaw(a,b){
-                return Math.abs((a.map.cameraAngle-b.map.cameraAngle+540)%360-180)<=4;
-            }
             var waitForYaw=!wasClear&&needsPaving(start);
             for(var sample=1;;sample++){
                 var previous=o;
                 o=await observe();
                 nowClear=clearOnCapture();
                 if(!nowClear)checkSource();
-                if(o.frameId<=previous.frameId||o.hud.captureStamp.capturedAt<=previous.hud.captureStamp.capturedAt||
-                    o.hud.health.current!==start.hud.health.current||o.hud.health.max!==start.hud.health.max||
-                    Math.hypot(o.map.x-start.map.x,o.map.y-start.map.y)>1||
-                    Math.hypot(o.map.x-previous.map.x,o.map.y-previous.map.y)>1)
-                    throw new Error('Exploration waypoint relook requires a stationary pair');
+                requireStationary(start,previous);
                 if(sameYaw(previous,start)&&sameYaw(o,start)&&sameYaw(o,previous))break;
                 if(!waitForYaw||!needsPaving(o)||sample>=3||api.now()+1200>=r.createdAt+r.deadlineMs)
                     throw new Error('Exploration waypoint relook requires a stationary pair');

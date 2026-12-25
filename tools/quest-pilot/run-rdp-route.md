@@ -77,14 +77,20 @@ Open the game world or inventory in the 1920 × 1080 English client inside Bette
 
 ```powershell
 python -B tools/quest-pilot/run-rdp-patrol.py --allow-field-combat --allow-dialogue `
-  --keep-session-private --expected-uid (Read-Host "Genshin UID") `
+  --expected-uid (Read-Host "Genshin UID") `
   --travel bridge-and-windmill --laps-per-load 9 `
   --output "artifacts/patrol-$(Get-Date -Format yyyyMMdd-HHmmss)"
 ```
 
+**You can unlock and use the main desktop during this patrol.** The command above keeps BetterGI RDP minimized and leaves the console's lock state alone. Your usual Windows lock settings still apply.
+
 BetterGI owns the route, combat inputs and dialogue choices. The resident GPU model reads live images and can shorten a forward key hold. BetterGI checks the current image again before moving.
 
 Every lap visits the tower, talks to Katheryne, selects Goodbye, and returns to the gate. BetterGI fights if the archer is present. Only a witnessed experience award followed by clear ground counts as a defeat.
+
+With field combat enabled, BetterGI can attack directly from the last walk to the watchtower. It releases movement and takes a new image to confirm the enemy and Kaeya's position. If the walk has too little time left to fight, BetterGI parks in inventory and lets the controller request combat separately. Both paths use the same targeting and defeat checks.
+
+To inspect a direct handoff, open the leg's progress file and find a navigation result with `interruptedWalk`. It gives the first unfinished waypoint and the frame where the enemy appeared. The lap archive labels that image `camp-contact` and the confirmation image `camp-entry`.
 
 | Travel option | Tower to guild and back | Checkpoints per lap |
 | --- | --- | --- |
@@ -112,7 +118,7 @@ This reads the current patrol's status twice, six seconds apart. It reports whet
 
 Use `--process-id PID` if more than one BetterGI RDP child is connected. Between jobs or after a stop, use `--output RUN_DIRECTORY` to inspect that patrol. The command prints the path to `status.json` for more detail. Individual input receipts record when each key was released.
 
-With `--keep-session-private`, Windows will **lock again within a few seconds if you unlock the console during a patrol**. The supervisor enforces the lock and minimizes the BetterGI RDP window every three seconds. To use the console, park the patrol at the gate first. Wait for `status` to read `parked` before unlocking.
+Pass `--keep-session-private` **only if you want the patrol to re-lock the main desktop after you unlock it**. If you used this option and need the desktop, park the patrol. Wait for `status` to read `parked`, then unlock.
 
 ### Pause or stop
 

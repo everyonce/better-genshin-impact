@@ -1668,6 +1668,59 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 if case == 'roof':
                     self.assertGreater(report['worldArrival']['arrivalFrameId'], report['obscuredCounter']['interruptedAt'])
 
+    def test_combat_on_contact_resumes_at_the_first_unfinished_waypoint(self):
+        goal = dict(map='Teyvat', x=-1178.748, y=2208.9365)
+        points = [dict(goal, x=-1176, y=2200), goal]
+        self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE, waypoints=points)
+        inv, clear = controller_scene('inventory'), controller_scene(objective='')
+        for case in ('contact', 'unknown_peer', 'missing_frame', 'bad_cursor', 'field_combat_off'):
+            with self.subTest(case=case):
+                self.progress = Path(self.temp.name)/f'{case}.json'
+                encounter = dict(mission='navigation', status='stopped', source=inv, frames=7)
+                finish = dict(self.arrival(1, inv))
+                finish['result'].update(pauseVerified=True, pauseProof=dict(
+                    session='route-session', kind='inventory', verified=True))
+                close = dict(mission='questStep', source=clear, result=dict(worldVisible=True))
+                pilot = ReplayPilot(self.clock, [encounter, close, finish], source=clear)
+                scenes = {}
+                pilot.archived_frame = scenes.__getitem__
+                pilot.supports_continuous_navigation = lambda _: True
+                pilot.supports_fighting_on_contact = lambda _: case != 'unknown_peer'
+                original = pilot.execute
+
+                def execute(mission, source, *args):
+                    result = original(mission, source, *args)
+                    if mission == 'navigation' and result['receipt']['status'] == 'stopped':
+                        contact = source['frameId'] + 2
+                        for i in (contact, contact+1):
+                            field = controller_scene(objective='', enemies=True)
+                            field.update(frameId=i, timestamp=result['request']['createdAt'] + i-contact)
+                            field['map'].update(points[0])
+                            record_ground_scan(field)
+                            scenes[i] = field
+                        if case == 'missing_frame':
+                            del scenes[contact]
+                        result['receipt']['details']['result'] = dict(
+                            status='stopped', nativeGroup=False, nativeAttempted=True, nativeReturned=True,
+                            entryScene='world', entryFrameId=contact+1, beforeFrameId=contact+1, afterFrameId=contact+2,
+                            pauseProof=finish['result']['pauseProof'], pauseVerified=True,
+                            interruptedWalk=dict(status='stopped', reason='Enemy observed during exploration',
+                                fieldFrameId=contact, nextWaypointIndex=2 if case == 'bad_cursor' else 1))
+                    return result
+
+                pilot.execute = execute
+                state = self.run_controller(pilot, allow_field_combat=case != 'field_combat_off', continuous_ground='world')
+                walks = [r for r in pilot.calls if r['mission'] == 'navigation']
+                self.assertEqual(walks[0].get('fightOnContact') is True, case not in ('unknown_peer', 'field_combat_off'))
+                if case == 'contact':
+                    self.assertEqual(state['status'], 'arrived', state.get('reason'))
+                    self.assertEqual([r['waypoints'] for r in walks], [points, [goal]])
+                    self.assertEqual(state['fieldRotations'], 1)
+                    self.assertFalse(state.get('fieldCombatRewards'))
+                else:
+                    self.assertEqual(state['status'], 'stopped')
+                    self.assertEqual((len(walks), state['nextWaypointIndex']), (1, 0))
+
     def test_continuous_navigation_uses_normal_waypoints_and_requires_the_independent_terminal_scene(self):
         self.route['objective']=route_tool.EXPLORATION_OBJECTIVE
         for case in ('world','park','foreign','unsupported'):
@@ -2241,6 +2294,31 @@ class GuardedPilotProtocolTests(unittest.TestCase):
         path.write_text(json.dumps(source), encoding='utf-8')
         (self.root / 'observation.json').write_text(json.dumps(source), encoding='utf-8')
         self.source = source
+
+    def test_publish_return_camera_option_only_for_a_clear_return_walk(self):
+        uid = '1' * 9
+        target = dict(map='Teyvat', x=-1162, y=2195)
+        args = dict(step='explorationWaypointRelook', waypoints=[target], expectedUid=uid,
+                    objective=route_tool.EXPLORATION_OBJECTIVE, deadlineMs=5000, lowerReturnView=True)
+        self.source['ocr'][0]['text'] = 'UID: ' + uid
+        self.source['hud']['objectives'] = []
+        self.source['map'].update(x=-1174.8, y=2197.1, cameraAngle=161)
+        record_ground_scan(self.source)
+        self.save_frame(self.source)
+
+        def send(**fields):
+            return self.pilot.execute('questStep', self.source, dict(args, **fields),
+                                      self.clock.monotonic()+10, lambda _: None)
+
+        with self.assertRaisesRegex(route_tool.RouteError, 'Invalid return camera'):
+            send(lowerReturnView=1)
+        with self.assertRaisesRegex(route_tool.RouteError, 'no longer eligible'):
+            send(waypoints=[dict(target, x=-1178.7, y=2208.9)])
+        self.assertFalse(self.writes)
+        result = send()
+        self.assertEqual(result['receipt']['status'], 'completed')
+        request, = [q for name, q in self.writes if name=='request.json']
+        self.assertIs(request['lowerReturnView'], True)
 
     def test_world_entry_capability_belongs_to_this_idle_session_and_frame(self):
         path = self.root / 'controller-status.json'

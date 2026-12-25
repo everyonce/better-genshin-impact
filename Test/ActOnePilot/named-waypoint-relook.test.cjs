@@ -131,7 +131,9 @@ test('recenter before approaching the camp from the gate',async()=>{
     for(const tracker of [[],['F'],['Talk to Kaeya'],undefined]){
         const after=scene(60,2300);
         after.hud.objectives=tracker;
-        const run=gridRun(start,fragment,after,req);
+        const still=scene(61,2520);
+        still.hud.objectives=tracker;
+        const run=gridRun(start,[fragment,after,still],null,req);
         assert.equal((await run.result).gateVerifiedAfterReset,tracker?.length===0);
         assert.deepEqual(run.inputs,['reset']);
     }
@@ -141,6 +143,27 @@ test('recenter before approaching the camp from the gate',async()=>{
         await assert.rejects(run.result);
         assert.deepEqual(run.inputs,[]);
     }
+    // After recentering, the first level view still printed a small "2".
+    fragment.hud.objectives=['D'];
+    const level=scene(60,2300);
+    level.hud.objectives=['2'];
+    for(const change of [null,
+            o=>o.map.x+=1.1, o=>o.map.cameraAngle+=6, o=>o.hud.health.current--,
+            o=>o.session='unrelated',o=>o.hud.captureStamp.capturedAt-=500,o=>o.hud.objectives=['D']]){
+        const again=scene(61,2540);
+        change?.(again);
+        const reread=gridRun(start,[fragment,level,again],null,req);
+        const result=await reread.result;
+        assert.deepEqual(reread.inputs,['reset']);
+        assert.equal(result.gateVerifiedAfterReset,!change);
+        assert.equal(result.trackerRecheckFrame,60);
+        assert.equal(result.frameId,61);
+    }
+    level.ocr.push({text:'2',x:100,y:245,height:12});
+    const realCounter=await gridRun(start,[fragment,level],null,req).result;
+    assert.equal(realCounter.gateVerifiedAfterReset,false);
+    assert.equal(realCounter.trackerRecheckFrame,undefined);
+
     // In a low view of the same platform it read "2", then "27".
     start.hud.objectives=['2'];
     fragment.hud.objectives=['27'];

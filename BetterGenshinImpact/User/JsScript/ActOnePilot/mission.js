@@ -548,7 +548,25 @@ var ActOneMission = (function () {
         if(lowerView)stationary=stationary&&Math.abs((after.map.cameraAngle-o.map.cameraAngle+540)%360-180)<=4&&
             (Math.hypot(o.map.x-target.x,o.map.y-target.y)<=2||
                 Math.abs(waypointHeadingError(after.map,target))<=Math.max(8,Math.abs(lastError)+4));
-        if(resetGate)stationary=stationary&&trackerPermitsLook(after,false);
+        var trackerRecheckFrame;
+        if(resetGate){
+            // A label on the platform may still overlap the first level view.
+            // Don't reset the camera twice. Give the clear tracker one more
+            // chance to appear while the character is standing still.
+            if(stationary&&!trackerPermitsLook(after,false)&&trackerPermitsLook(after,true,true)&&
+                    !groundScanStopReason(after,api.now())&&api.now()+1200<r.createdAt+r.deadlineMs){
+                let first=after;
+                trackerRecheckFrame=first.frameId;
+                if(typeof api.checkStop==='function')api.checkStop();
+                after=await observe();
+                fresh=relookField(after,r,api.now(),false)&&after.frameId>first.frameId&&
+                    after.hud.captureStamp.capturedAt>first.hud.captureStamp.capturedAt;
+                stationary=fresh&&sameYaw(after,first)&&atGateDeparture(after,target)&&
+                    after.hud.health.current===first.hud.health.current&&after.hud.health.max===first.hud.health.max&&
+                    [first,o].every(f=>Math.hypot(f.map.x-after.map.x,f.map.y-after.map.y)<=1);
+            }
+            stationary=stationary&&trackerPermitsLook(after,false);
+        }
         var verified=lowerView||resetGate?stationary&&['clear','threat'].includes(after.hud.enemyBarObservation.state):
             fresh&&Math.abs(waypointHeadingError(after.map,target))<=Math.abs(lastError)-3;
         var result={status:'completed',step:r.step,talkTo:r.talkTo,waypoint:target,turnSent:true,dx:dx,
@@ -559,6 +577,7 @@ var ActOneMission = (function () {
             // the controller's independent observation of the settled view.
             if(lowerView&&stationary&&fieldNeedsRelook(r,after,api.now())&&api.now()<=r.createdAt+r.deadlineMs)
                 result.awaitSettledView=true;
+            if(trackerRecheckFrame)result.trackerRecheckFrame=trackerRecheckFrame;
             if(resetGate)result.gateVerifiedAfterReset=!!verified&&api.now()<=r.createdAt+r.deadlineMs;
             else result.viewChanged=!!verified&&api.now()<=r.createdAt+r.deadlineMs;
             result.capturedAt=fresh?after.hud.captureStamp.capturedAt:null;

@@ -253,18 +253,26 @@ var ActOneMission = (function () {
                 throw new Error('Road input needs a current ground scan');
         }
 
-        var err=difference(current.map.cameraAngle,nextYaw);
-        while(Math.abs(err)>12){
-            if(proof.turns>=3)return finish('Could not turn away from the scenery');
-            var t=api.now();
-            await api.rotate(navigationTurnPixels(err),()=>requireInput(false));
-            proof.inputMs+=api.now()-t;
-            proof.turns++;
-            if(!await read(1)||gap(image.map,current.map)>1)return finish('Field changed during camera turn');
-            var angle=difference(current.map.cameraAngle,nextYaw);
-            if(Math.abs(angle)>=Math.abs(err))return finish('Road turn was not visible');
-            err=angle;
+        // Face perpendicular to the road. Once walking, Genshin can turn
+        // the camera with the character. Correct that drift on clear ground.
+        async function align(yaw,station,midStride){
+            var err=difference(current.map.cameraAngle,yaw);
+            var tolerance=midStride?8:12;
+            while(Math.abs(err)>tolerance){
+                if(proof.turns>=(midStride?6:3))return 'Could not stay aligned with the road';
+                var t=api.now();
+                await api.rotate(navigationTurnPixels(err),()=>requireInput(midStride));
+                proof.inputMs+=api.now()-t;
+                proof.turns++;
+                if(!await read(1)||gap(station,current.map)>1)return 'Field changed during camera turn';
+                if(midStride&&(!clear()||!pathToGoal(current.map)))return 'Lost clear path during camera turn';
+                var angle=difference(current.map.cameraAngle,yaw);
+                if(Math.abs(angle)>=Math.abs(err))return 'Road turn was not visible';
+                err=angle;
+            }
         }
+        var turnError=await align(nextYaw,image.map,false);
+        if(turnError)return finish(turnError);
         // The canopy at the guild can stay below Kaeya's feet after a sideways
         // turn. Raise the camera once to get it out of view before trying D or A.
         if(!clear()&&!atTower&&api.raiseMarketView&&fieldNeedsRelook(request,current,api.now())&&
@@ -288,6 +296,19 @@ var ActOneMission = (function () {
             if(!clear()||!pathToGoal(current.map))return finish('Lost clear path after turning');
             var start=current, distance=gap(start.map,target);
             if(distance<=1.7||proof.steps.length>=4)return finish();
+            if(proof.steps.length){
+                var from=current;
+                nextYaw=normalize(bearing(from.map,target)+(lookLeft?-90:90));
+                if(atTower&&Math.abs(difference(nextYaw,292.5))>25)return finish('Sideways view would miss the tower');
+                turnError=await align(nextYaw,from.map,true);
+                if(turnError)return finish(turnError);
+                if(from!==current){
+                    proof.steps[proof.steps.length-1].realignedFrameId=current.frameId;
+                    start=current;
+                    distance=gap(start.map,target);
+                    if(distance<=1.7)return finish();
+                }
+            }
             if(Math.abs(waypointHeadingError(start.map,target)+(lookLeft?90:-90))>20)
                 return finish('Side step is no longer aligned with the road');
             if(atTower&&Math.abs(difference(start.map.cameraAngle,292.5))>25)

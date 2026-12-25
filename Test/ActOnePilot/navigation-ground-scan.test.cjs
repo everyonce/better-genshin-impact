@@ -107,6 +107,10 @@ async function byTent(scene, tent='right', road='tent'){
             if(scene==='off road')f.map.y-=20;
         }
         if(turned&&scene==='account')f.ocr=[];
+        if(sideKeys.length&&turns.length>1){
+            if(scene==='drift fog')f.hud.enemyBarObservation.state='ambiguous';
+            if(scene==='drift enemy')f.hud.enemyBars=[{x:800}];
+        }
         if(turned&&(scene==='archer'||raises&&scene==='canopy enemy')){
             f.hud.enemyBars=[{x:800}];
             Object.assign(f.hud.enemyBarObservation,{state:'threat',acceptedCount:1,candidateCount:1});
@@ -122,6 +126,10 @@ async function byTent(scene, tent='right', road='tent'){
         forward(){walk(yaw,scene==='across block' ? .5:6);},
         rotate(dx,guard){
             guard();turns.push(dx);
+            if(sideKeys.length){
+                if(scene==='drift reverse')dx=-dx;
+                if(scene==='drift moved')y+=2;
+            }
             if(scene!=='turn lost')yaw=(yaw+dx/8+360)%360;
             turned=true;
         },
@@ -135,6 +143,7 @@ async function byTent(scene, tent='right', road='tent'){
             guard();assert.equal(f.frameId,id);
             sideKeys.push(side);
             if(scene!=='blocked')walk(yaw+(side==='right'?90:-90),ms/125);
+            if(scene.startsWith('drift')) yaw+=side==='left'?-11:11;
         }
     },plan);
     return {result,sideKeys,turns,raises};
@@ -148,6 +157,22 @@ test('look up once if the canopy is at the bottom of the sideways view',async()=
         const check=await byTent('canopy '+change,'right',change==='tower'?'tower':undefined);
         assert.equal(check.raises,change==='high'||change==='tower'?0:1);
         assert.deepEqual(check.sideKeys,[]);
+    }
+});
+
+test('stay on the road while Genshin swings the camera behind the character',async()=>{
+    // At the tower the camera followed a side step by eleven degrees.
+    for(const [side,road] of [['left','tower'],['left','market'],['right','market']]){
+        const walk=await byTent('drift',side,road);
+        assert.equal(walk.result.status,'arrived',JSON.stringify(walk.result.sideSteps));
+        const steps=walk.result.sideSteps[0].steps;
+        assert(steps.some(s=>s.realignedFrameId>s.to));
+        assert(steps.every(s=>s.progress>=.5));
+        for(const fault of ['reverse','moved','fog','enemy']){
+            const stopped=await byTent('drift '+fault,side,road);
+            assert.equal(stopped.result.status,'stopped');
+            assert.equal(stopped.sideKeys.length,1);
+        }
     }
 });
 

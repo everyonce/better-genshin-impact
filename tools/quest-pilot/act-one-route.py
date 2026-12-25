@@ -381,6 +381,11 @@ class GuardedPilot:
         stamp = source.get('timestamp')
         if type(stamp) not in (int,float) or not 0 <= now-stamp <= 1000:
             return False
+        h = source.get('hud') or {}
+        if 'inventoryCheck' in h and at_ms is None:
+            # This is advice from this capture. BetterGI checks a fresh image
+            # again at input time. Re-run the predicate for historical audits.
+            return inventory_capture(source, self.session, now)
         document = json.dumps(source)
         cached = getattr(self,'inventory_gate_cache',None)
         if cached and cached[0] == document:
@@ -801,6 +806,20 @@ class GuardedPilot:
                 child.communicate()
         if self.pending is None and self.lock.read_bytes() == self.lock_bytes:
             self.lock.unlink()
+
+
+def inventory_capture(source, session, now, max_age_ms=1000):
+    """Match BetterGI's inventory reading to the source frame, including its capture time."""
+    h, stamp = source['hud'], source['timestamp']
+    check, capture = h.get('inventoryCheck'), h.get('captureStamp')
+    return (isinstance(check, dict) and isinstance(capture, dict)
+            and type(check.get('version')) is int and check['version'] == 1
+            and check.get('canClose') is True and h.get('world') is False and source.get('map') is None
+            and capture.get('source') == 'game-capture-start'
+            and check.get('session') == capture.get('session') == source.get('session') == session
+            and type(check.get('frameId')) is int and check['frameId'] == capture.get('frameId') == source.get('frameId')
+            and type(check.get('capturedAt')) is int and check['capturedAt'] == capture.get('capturedAt')
+            and check['capturedAt'] <= stamp <= now and now-check['capturedAt'] <= max_age_ms)
 
 
 def require_fresh_source(source, session, now_ms):
@@ -1692,7 +1711,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                     or monotonic() >= active_deadline):
                 raise
             dispatch('observe',pilot.current(),{},observation_deadline=active_deadline)
-            source = pilot.current()
+            source, _ = refresh_late_image(pilot.current(), cutoff=active_deadline)
             require_fresh_source(source,pilot.session,clock_ms())
             if not source_account_matches(source,expected_uid):
                 raise RouteError('Refreshed inventory belongs to another account.')
@@ -1745,7 +1764,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             raise RouteError('Mission did not complete; original result retained without retry.')
         return result
 
-    def current_ground_image(image):
+    def refresh_late_image(image, cutoff=deadline):
         """When only the scan's age prevents use, stay still and ask for up to two new captures."""
         now = clock_ms()
         if objective != EXPLORATION_OBJECTIVE:
@@ -1753,22 +1772,27 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
         for attempt in (1, 2):
             stamp = image.get('timestamp')
             require_fresh_source(image, pilot.session, stamp)
-            if (monotonic() >= deadline or pilot.stopped() or ground_scan_is_clear(image, now)
-                    or not positive_parking_field(image, pilot.session, expected_uid)
-                    or not ground_scan_matches(image, now, 'clear', 0, max_age_ms=5000)):
+            late_inventory = (inventory_capture(image, pilot.session, now, max_age_ms=5000)
+                              and not inventory_capture(image, pilot.session, now)
+                              and source_account_matches(image, expected_uid))
+            late_ground = (not ground_scan_is_clear(image, now)
+                           and positive_parking_field(image, pilot.session, expected_uid)
+                           and ground_scan_matches(image, now, 'clear', 0, max_age_ms=5000))
+            if monotonic() >= cutoff or pilot.stopped() or not (late_inventory or late_ground):
                 break
             # The longer window only qualifies the image for replacement. Input eligibility
             # still uses the original one-second capture age at every decision.
             previous = image['frameId']
-            dispatch('observe', image, {}, observation_deadline=deadline)
+            dispatch('observe', image, {}, observation_deadline=cutoff)
             image, now = pilot.current(), clock_ms()
             require_fresh_source(image, pilot.session, image.get('timestamp'))
             capture = image['hud'].get('captureStamp') or {}
             if (image['frameId'] <= previous or capture.get('frameId') != image['frameId']
                     or capture.get('session') != pilot.session or capture.get('source') != 'game-capture-start'
                     or type(capture.get('capturedAt')) is not int or not stamp < capture['capturedAt'] <= now):
-                raise RouteError('Independent image after late ground scan is unavailable.')
-            state.setdefault('lateGroundScans', []).append(dict(previousFrameId=previous, attempt=attempt,
+                raise RouteError('Independent image after a late scan is unavailable.')
+            label = 'lateInventoryScans' if late_inventory else 'lateGroundScans'
+            state.setdefault(label, []).append(dict(previousFrameId=previous, attempt=attempt,
                 newFrameId=image['frameId'], capturedAt=capture['capturedAt']))
         return image, now
 
@@ -2122,7 +2146,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             dispatch('observe', source, {}, expected_previous=continuation['requestBytes'] if continuation else None)
             source = pilot.current()
             entry_records = len(state['records'])
-            source, now_ms = current_ground_image(source)
+            source, now_ms = refresh_late_image(source)
             require_fresh_source(source, pilot.session, now_ms)
             entry_camera = state.get('fieldEntryCamera')
             if entry_camera and 'verifiedFrameId' in entry_camera and 'independentFrameId' not in entry_camera:
@@ -2171,7 +2195,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             # Native travel ends in inventory. Open it once for a fresh field measurement before
             # navigation; a delayed transition must never turn into a second Escape.
             if (inventory_navigation is None and (objective == EXPLORATION_OBJECTIVE or talk_to)
-                    and (len(state['records']) == 1 or inspect_after_encounter)
+                    and (entry_records == 1 or inspect_after_encounter)
                     and source['hud'].get('world') is False and source.get('map') is None
                     and source_account_matches(source, expected_uid) and pilot.inventory_ready(source)):
                 dispatch('questStep', source, dict(step='worldInventoryClose'))

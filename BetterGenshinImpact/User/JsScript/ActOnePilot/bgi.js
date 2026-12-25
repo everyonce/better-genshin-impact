@@ -11290,6 +11290,15 @@ function createActOneAdapter(sessionId,options) {
                     // Wall-clock OCR duration is diagnostic; the unchanged freshness gate uses t0.
                     lastObservation.timings.partyNameOcrMs=inventoryPartyOcrMs;
                 }
+                // The native inventory check can read this very frame. Do
+                // not make the route worker start Node to ask it again.
+                // Executing an inventory step still requires its own fresh check.
+                if(adviser&&hud.world===false&&lastObservation.map===null){
+                    var inventoryGate=eval(file.readTextSync('world-inventory.js')+'\nactOneWorldInventoryClosePermission;');
+                    var close=inventoryGate(lastObservation,Date.now(),session);
+                    hud.inventoryCheck={version:1,session:session,frameId:frame,capturedAt:t0,
+                        canClose:!!(close&&close.frameId===frame&&close.session===session&&close.key==='VK_ESCAPE')};
+                }
                 keepMinimap(img.srcMat,lastObservation);
                 if(combatRetreatObservation)combatRetreatState.seal=combatRetreatSeal(lastObservation);
                 if(combatHealObservation)combatHealState.seal=combatRetreatSeal(lastObservation);

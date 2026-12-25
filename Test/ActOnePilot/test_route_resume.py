@@ -894,6 +894,38 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         scene['ocr'].append(dict(text='27', x=100, y=224, height=10))
         self.assertFalse(route_tool.clear_route_departure(*args))
 
+    def test_late_gate_inventory_is_replaced_before_sending_any_keys(self):
+        self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
+        inv = controller_scene('inventory')
+        for case in ('delayed', 'delayed_again', 'mismatched'):
+            with self.subTest(case=case):
+                self.progress = Path(self.temp.name)/f'{case}.json'
+                pilot = ReplayPilot(self.clock, [dict(mission='questStep', pending=True)], source=inv)
+                original = pilot.execute
+
+                def execute(*args, **kwargs):
+                    out = original(*args, **kwargs)
+                    o = pilot.source
+                    stamp = dict(session=pilot.session, frameId=o['frameId'], capturedAt=o['timestamp'])
+                    o['hud']['captureStamp'] = dict(source='game-capture-start', **stamp)
+                    o['hud']['inventoryCheck'] = dict(version=1, canClose=True, **stamp)
+                    if case == 'mismatched':
+                        o['hud']['inventoryCheck']['frameId'] -= 1
+                    if len(pilot.calls) == 1 or case == 'delayed_again':
+                        self.clock.advance(1.3)
+                    out['observation'] = copy.deepcopy(o)
+                    return out
+
+                pilot.execute = execute
+                report = self.run_controller(pilot)
+                calls = [q.get('step', q['mission']) for q in pilot.calls]
+                expected = {
+                    'delayed': ['observe', 'observe', 'worldInventoryClose'],
+                    'delayed_again': ['observe'] * 3,
+                    'mismatched': ['observe'],
+                }
+                self.assertEqual(calls, expected[case], report.get('reason'))
+
     def test_gate_reset_requires_a_verified_view_before_walking(self):
         target = dict(map='Teyvat', x=-1148, y=2193)
         self.route.update(waypoints=[target], objective=route_tool.EXPLORATION_OBJECTIVE)

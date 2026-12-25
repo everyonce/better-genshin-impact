@@ -51,8 +51,11 @@ def parse_args(argv=None):
     parser.add_argument('--walk-from-gate', action='store_true', help='Require a measured start at the gate.')
     parser.add_argument('--keep-session-private', action='store_true',
                         help='Also lock the physical console during patrol. By default, only RDP is kept minimized.')
-    parser.add_argument('--measure-moving-frames', action='store_true',
+    timing = parser.add_mutually_exclusive_group()
+    timing.add_argument('--measure-moving-frames', action='store_true',
                         help='Sample the HUD and position during forward movement. Does not change steering.')
+    timing.add_argument('--measure-release-frames', action='store_true',
+                        help='Compare early and settled minimap positions after key release. Does not change steering.')
     args = parser.parse_args(argv)
     if args.laps < 0:
         parser.error('--laps cannot be negative')
@@ -68,6 +71,7 @@ def batch_args(args, output, progress, game, laps, *, after_return=False, return
     batch.route[0] = batch.route[0].with_name('mondstadt-tower-road.json')
     batch.patrol_path = travel
     batch.measure_moving_frames = getattr(args, 'measure_moving_frames', False)
+    batch.measure_release_frames = getattr(args, 'measure_release_frames', False)
     if travel == 'bridge':
         # The longer walk fits one lap within the same broker and model budgets.
         require(laps == 1, 'Run bridge laps individually.')

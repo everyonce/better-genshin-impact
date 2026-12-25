@@ -763,6 +763,60 @@ test('measured navigation prearms its first capture and preserves it only for th
   }
 });
 
+test('an early minimap measurement leaves the key release and ordinary observation times unchanged',async()=>{
+  for(const sample of ['disabled','stale','ready','missing','error','stop']){
+    const scene=groundOptions(),files={},inputs=[],target={...scene.map,x:scene.map.x+25,map:'Teyvat'};
+    const expectedUid=scene.rows.find(r=>r.text.startsWith('UID')).text.match(/\d+/)[0];
+    const identity={session:'test',processId:1234,windowsSessionId:7,gameProcessId:5432,
+      expectedUid,measureReleaseFrames:sample!=='disabled'};
+    const epoch='a'.repeat(32),deadline=2000800;
+    const request={id:'measure',objective:'Explore for Adventure Rank',requireMeasuredGround:true,waypoints:[target]};
+    let reads=0,positions=0,releases=0;
+
+    function tick(now,_,game){
+      files.latest=JSON.stringify({...identity,protocolVersion:1,type:'steeringSuggestion',sourceEpoch:epoch,
+        frameId:now,capturedAtUnixMs:now-8,publishedAtUnixMs:now-1,validUntilUnixMs:now+150,context:files.context,
+        steering:{forward:true,holdMs:50}});
+      game.questFrames={walking:{captureAfter(session,source,earliest){
+        assert.equal(session,'test');assert.equal(source,epoch);assert.equal(earliest,deadline+40);
+        assert.deepEqual(inputs[1],['VK_W','up',deadline]);
+        assert.ok(now>=earliest);
+        if(++reads===1||sample==='missing')return null;
+        if(sample==='error')throw Error('camera stopped');
+        return {epoch,source:'3',image:4,capturedAt:sample==='stale'?deadline:now,dispose(){releases++;}};
+      }}};
+      game.genshin.measureNearbyPosition=image=>{assert.equal(image,4);positions++;return {x:42,y:16};};
+      game.genshin.getCameraOrientationFromImage=()=>180;
+      if(sample==='stop'&&now>deadline){
+        game.file.isExists=p=>p==='stop.json';
+        game.file.readTextSync=()=>JSON.stringify({session:'test',createdAt:now});
+      }
+    }
+
+    async function inspect(api,frame){
+      const stream={frame,target,nativeMs:800,routeDeadline:deadline};
+      await api.forward(api.gpuAdvisedForwardMs(frame,target,800,stream),stream);
+      if(sample==='stop'){
+        await assert.rejects(api.settleAfterForward(stream,150),/Stop requested/);
+        assert.ok(api.now()<deadline+150);
+      }else{
+        await api.settleAfterForward(stream,150);
+        assert.equal(api.now(),deadline+150);
+      }
+      const result=api.events().find(e=>e.type==='key').gpuSteering;
+      assert.equal(result.keyUpAtUnixMs,deadline);
+      assert.equal(positions,Number(sample==='ready'));
+      assert.equal(releases,Number(['stale','ready'].includes(sample)));
+      if(sample==='ready')assert.equal(result.releaseFrame.position.cameraAngle,180);
+      if(sample==='error')assert.match(result.releaseFrame.unavailable,/camera stopped/);
+      if(sample==='disabled')assert.equal(result.releaseFrame,undefined);
+      if(['disabled','stop'].includes(sample))assert.equal(reads,0);
+      assert.equal(inputs.filter(x=>x[1]==='down').length,1);
+    }
+    await observeStep(undefined,'navigation',{...scene,request,adviser:{identity,files,clock:{inputs,tick},inspect}});
+  }
+});
+
 test('the in-flight GPU pulse releases or renews only the existing native W',async()=>{
   const identity={session:'test',processId:1234,windowsSessionId:7,gameProcessId:5432,expectedUid:'123456789'};
   const target={map:'Teyvat',x:25,y:10},req={id:'pulse-test',objective:'Explore for Adventure Rank',requireMeasuredGround:true,waypoints:[target]};

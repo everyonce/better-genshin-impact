@@ -248,6 +248,9 @@ public class Genshin
     
     public Lazy<NavigationInstance> LazyNavigationInstance { get; }
 
+    /// <summary>A measurement of walking latency must not change the script's navigation history.</summary>
+    private NavigationInstance? _measurementNavigation;
+
     /// <summary>
     /// 传送到指定位置
     /// </summary>
@@ -501,7 +504,16 @@ public class Genshin
     }
 
     /// <summary>Search only near the given coordinates on the supplied image, with no global fallback.</summary>
-    public Point2f? GetPositionFromImage(ImageRegion imageRegion, string mapName, float x, float y)
+    public Point2f? GetPositionFromImage(ImageRegion imageRegion, string mapName, float x, float y) =>
+        ReadNearbyPosition(imageRegion, mapName, x, y);
+
+    /// <summary>Locate a sample from an active walk without changing the script's previous position.</summary>
+    public Point2f? MeasureNearbyPosition(ImageRegion imageRegion, string mapName, float x, float y) =>
+        ReadNearbyPosition(imageRegion, mapName, x, y, _measurementNavigation ??= new NavigationInstance());
+
+    /// <summary>Both kinds of local read use the same UI validation, anchor and map matcher.</summary>
+    private Point2f? ReadNearbyPosition(ImageRegion imageRegion, string mapName, float x, float y,
+        NavigationInstance? navigationInstance = null)
     {
         if (!Bv.IsInMainUi(imageRegion))
         {
@@ -509,7 +521,7 @@ public class Genshin
         }
         var matchingMethod = _config.PathingConditionConfig.MapMatchingMethod;
         var sceneMap = MapManager.GetMap(mapName, matchingMethod);
-        var navigationInstance = LazyNavigationInstance.Value;
+        navigationInstance ??= LazyNavigationInstance.Value;
         var pos = sceneMap.ConvertGenshinMapCoordinatesToImageCoordinates(new Point2f(x, y));
         navigationInstance.SetPrevPosition(pos.X, pos.Y);
         return sceneMap.ConvertImageCoordinatesToGenshinMapCoordinates(navigationInstance.GetPosition(imageRegion, mapName, matchingMethod));

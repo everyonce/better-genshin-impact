@@ -13,6 +13,9 @@ public sealed class WalkingFrameReader
     /// <summary>Capture and read the HUD in the already pinned game process.</summary>
     private readonly Func<int, CancellationToken, WalkingFrame?> _capture;
 
+    /// <summary>Same source, without OCR, so the caller can promptly check the image itself.</summary>
+    private readonly Func<int, CancellationToken, WalkingFrame?>? _capturePixels;
+
     /// <summary>Protects the binding and the single image slot.</summary>
     private readonly object _gate = new();
 
@@ -35,9 +38,11 @@ public sealed class WalkingFrameReader
     private WalkingFrame? _ready;
 
     /// <summary>Use the session's capture source. Tests can substitute a delayed source.</summary>
-    internal WalkingFrameReader(Func<int, CancellationToken, WalkingFrame?> capture)
+    internal WalkingFrameReader(Func<int, CancellationToken, WalkingFrame?> capture,
+        Func<int, CancellationToken, WalkingFrame?>? capturePixels = null)
     {
         _capture = capture;
+        _capturePixels = capturePixels;
     }
 
     /// <summary>Only observer startup can authorize reads from a game.</summary>
@@ -71,6 +76,36 @@ public sealed class WalkingFrameReader
             _ready?.Dispose();
             _ready = null;
         }
+    }
+
+    /// <summary>
+    /// Copy one image after key release. Return it only if the same game has
+    /// rendered it at or after the requested time. The script owns the result.
+    /// </summary>
+    public WalkingFrame? CaptureAfter(string session, string epoch, long earliestRenderMs)
+    {
+        if (_capturePixels == null || earliestRenderMs <= 0 || string.IsNullOrWhiteSpace(epoch)) return null;
+
+        int pid;
+        CancellationToken token;
+        lock (_gate)
+        {
+            if (_session == null || _session != session || _token.IsCancellationRequested) return null;
+            (pid, token) = (_gameProcessId, _token);
+        }
+
+        // Capture outside the lock so Stop can cancel a slow provider.
+        var sample = _capturePixels(pid, token);
+        if (sample == null) return null;
+
+        lock (_gate)
+        {
+            if (_session == session && _gameProcessId == pid && _token == token && !token.IsCancellationRequested &&
+                sample.Epoch == epoch && sample.CapturedAt >= earliestRenderMs)
+                return sample;
+        }
+        sample.Dispose();
+        return null;
     }
 
     /// <summary>Try once. A busy reader never queues game frames.</summary>

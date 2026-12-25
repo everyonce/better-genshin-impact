@@ -47,7 +47,7 @@ public sealed class WalkingFrame : IDisposable
         runtime.Window.IsForeground && !runtime.Window.IsMinimized && runtime.Capture.IsCapturing;
 
     /// <summary>Capture once without retrying or starting a different capture session.</summary>
-    internal static WalkingFrame? Read(GameRuntime runtime, int pid, CancellationToken token)
+    internal static WalkingFrame? Capture(GameRuntime runtime, int pid, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!Available(runtime, pid)) return null;
@@ -71,6 +71,25 @@ public sealed class WalkingFrame : IDisposable
         catch { owned.Dispose(); throw; }
 
         var result = new WalkingFrame(region, utc - (long)Math.Ceiling(timing.Value.AgeMs), source.Epoch, source.Id);
+        try
+        {
+            if (!token.IsCancellationRequested && Available(runtime, pid))
+                return result;
+        }
+        catch
+        {
+            result.Dispose();
+            throw;
+        }
+        result.Dispose();
+        return null;
+    }
+
+    /// <summary>Background experiment that also reads the text regions before offering the image.</summary>
+    internal static WalkingFrame? Read(GameRuntime runtime, int pid, CancellationToken token)
+    {
+        var result = Capture(runtime, pid, token);
+        if (result == null) return null;
         try
         {
             result.ReadHud(token);

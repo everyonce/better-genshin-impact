@@ -56,6 +56,49 @@ public sealed class WalkingFrameReaderTests
         Assert.Null(reader.TryTake("s", "walk", 1));
     }
 
+    /// <summary>A frame acquired after release may still contain a render from before key release.</summary>
+    [Theory]
+    [InlineData("fresh")]
+    [InlineData("old")]
+    [InlineData("restart")]
+    [InlineData("stopped")]
+    public void ReadEarlyRenderFromScript(string situation)
+    {
+        const long afterRelease = 1_900_000_000_040L;
+        var epoch = Guid.NewGuid();
+        using var js = new V8ScriptEngine(V8ScriptEngineFlags.UseCaseInsensitiveMemberBinding);
+        using var pixels = new Mat(1, 1, MatType.CV_8UC3);
+        using var stop = new CancellationTokenSource();
+
+        var reads = 0;
+        var reader = new WalkingFrameReader((_, _) => throw new Exception("Should not run OCR."),
+            (pid, _) =>
+            {
+                Assert.Equal(42, pid);
+                reads++;
+                if (situation == "stopped") stop.Cancel();
+                return new WalkingFrame(new ImageRegion(pixels, 0, 0),
+                    situation == "old" ? afterRelease - 1 : afterRelease,
+                    situation == "restart" ? Guid.NewGuid() : epoch, 42);
+            });
+        reader.Bind("session", 42, stop.Token);
+        Assert.Null(reader.CaptureAfter("other", epoch.ToString("N"), afterRelease));
+        Assert.Equal(0, reads);
+
+        js.AddHostObject("walking", reader);
+        js.Execute($"var sample = walking.captureAfter('session','{epoch:N}',{afterRelease});");
+        reader.Close();
+        Assert.Equal(1, reads);
+        Assert.Equal(situation == "fresh", js.Evaluate("!!sample"));
+
+        if (situation == "fresh")
+        {
+            Assert.False(pixels.IsDisposed);
+            js.Execute("sample.dispose()");
+        }
+        Assert.True(pixels.IsDisposed);
+    }
+
     /// <summary>The script gets one consumable result and owns it past reader shutdown.</summary>
     [Fact]
     public void ScriptCanBorrowTheExactCapture()

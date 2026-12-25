@@ -2680,6 +2680,44 @@ function actOneGpuSteeringDecision(s,c,identity,frame,now,nativeMs,lastConsumed)
         s.steering.holdMs<40 || s.steering.holdMs>250) return 'no_forward_agreement';
     return Math.min(nativeMs,s.steering.holdMs);
 }
+// Measure when the minimap settles after a long, straight forward step.
+// Use a separate position reader and finish inside the ordinary settle interval.
+async function actOneMeasureReleasedStep(stream,receipt,pause,watch) {
+    var up=receipt.keyUpAtUnixMs,now=watch.now;
+    var result=receipt.releaseFrame={};
+    var sample=null,image;
+    watch.checkStop();
+    // Allow the game to render its response to key release.
+    var delay=up+40-now();
+    if(delay>0)await watch.sleep(delay);
+    while(now()<up+pause-40){
+        watch.checkStop();
+        try {
+            sample=watch.capture(stream.frame.session,stream.sourceEpoch,up+40);
+        } catch(error) {
+            result.unavailable=String(error).slice(0,200);
+            return;
+        }
+        if(sample)break;
+        await watch.sleep(8);
+    }
+    if(!sample)return;
+    try {
+        result.capturedAt=Number(sample.capturedAt);
+        result.epoch=String(sample.epoch);
+        result.source=String(sample.source);
+        if(!Number.isSafeInteger(result.capturedAt)||result.capturedAt<up+40||
+                result.capturedAt>now()||result.epoch!==stream.sourceEpoch)return;
+        image=sample.image;
+        result.position=watch.position(image,stream.frame.map);
+    } catch(error) {
+        result.unavailable=String(error).slice(0,200);
+    } finally {
+        sample.dispose();
+        result.finishedAt=now();
+    }
+}
+
 function createActOneAdapter(sessionId,options) {
     // The startup setting is retained across every request refresh.
     var inventoryUiOnly=!!options&&options.inventoryUiOnlyV1===true;
@@ -3850,7 +3888,7 @@ function createActOneAdapter(sessionId,options) {
             result.trackerOcrMs=hud.tracker.elapsedMs;
             result.accountMatched=actTwoOriginalAccount(actOneCanonicalUidRows(hud.full.rows));
             var p=stream.frame.map;
-            var pos=genshin.getPositionFromImage(image,'Teyvat',host.toSingle(p.x),host.toSingle(p.y));
+            var pos=genshin.measureNearbyPosition(image,'Teyvat',host.toSingle(p.x),host.toSingle(p.y));
             if(pos)result.position={x:Number(pos.x),y:Number(pos.y),
                 cameraAngle:Number(genshin.getCameraOrientationFromImage(image))};
             result.localizedAt=Date.now();
@@ -3914,6 +3952,10 @@ function createActOneAdapter(sessionId,options) {
             }
         }
         if(receipt){
+            if(adviser&&adviser.measureReleaseFrames===true&&stream.sourceEpoch&&receipt.actualHoldMs>=200){
+                var p=stream.frame.map;
+                if(p&&Math.hypot(p.x-stream.target.x,p.y-stream.target.y)>=12)stream.settleReceipt=receipt;
+            }
             finishForwardSample(stream,receipt);
             return receipt.actualHoldMs;
         }
@@ -10666,6 +10708,22 @@ function createActOneAdapter(sessionId,options) {
                !(ms===250||ms===400)||!(side==='left'||side==='right'))
                 throw new Error('Current ground navigation request required for a sideways step');
             await boundedKey(side==='left'?'VK_A':'VK_D',ms,o.frameId,guard);
+        },
+        settleAfterForward: async function(stream,ms){
+            var receipt=stream&&stream.settleReceipt;
+            if(!receipt)return sleep(ms);
+            await actOneMeasureReleasedStep(stream,receipt,ms,{
+                checkStop:checkStop, now:Date.now, sleep:sleep,
+                capture:(session,epoch,time)=>questFrames.walking.captureAfter(session,epoch,time),
+                position:function(image,p){
+                    var pos=genshin.measureNearbyPosition(image,'Teyvat',host.toSingle(p.x),host.toSingle(p.y));
+                    return pos&&{x:Number(pos.x),y:Number(pos.y),
+                        cameraAngle:Number(genshin.getCameraOrientationFromImage(image))};
+                }
+            });
+            checkStop();
+            var left=receipt.keyUpAtUnixMs+ms-Date.now();
+            if(left>0)await sleep(left);
         },
         forward: async function (ms,stream,sourceGuard) {
             if (!Number.isInteger(ms) || ms < 1 || ms > 800) throw new Error('Invalid movement duration');

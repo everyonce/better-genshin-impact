@@ -1292,7 +1292,9 @@ var ActOneMission = (function () {
                     totalInputMs+=actualHeld;
                 } else totalInputMs+=api.now()-inputStarted;
                 movements++;
-                await api.sleep(150); current = await observe();
+                if(stream && typeof api.settleAfterForward==='function')await api.settleAfterForward(stream,150);
+                else await api.sleep(150);
+                current = await observe();
             }
         }
         var arrival={ status: 'arrived', nextWaypointIndex: request.waypoints.length, inputMs: totalInputMs, turns: turns, movements: movements, jumpRecoveries: jumpRecoveries, climbSteps:climbSteps, climbReleases:climbReleases };

@@ -27,7 +27,9 @@ public sealed class QuestFrameObserver(GameRuntime runtime, CancellationToken sc
     private CancellationTokenSource? _stop;
 
     /// <summary>Optional single-image HUD reader sharing this observer's game and cancellation scope.</summary>
-    public WalkingFrameReader Walking { get; } = new((pid, token) => WalkingFrame.Read(runtime, pid, token));
+    public WalkingFrameReader Walking { get; } = new(
+        (pid, token) => WalkingFrame.Read(runtime, pid, token),
+        (pid, token) => WalkingFrame.Capture(runtime, pid, token));
 
     /// <summary>Open a same-user pipe only for the verified RDP process and the game owned by this script.</summary>
     public void Start(string session, int processId, int windowsSessionId, int gameProcessId)

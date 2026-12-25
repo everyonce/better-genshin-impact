@@ -56,6 +56,10 @@ def parse_args(argv=None):
                         help='Sample the HUD and position during forward movement. Does not change steering.')
     timing.add_argument('--measure-release-frames', action='store_true',
                         help='Compare early and settled minimap positions after key release. Does not change steering.')
+    timing.add_argument('--read-after-release', action='store_true',
+                        help='Shorten pauses on straight roads using a verified render after key release.')
+    timing.add_argument('--compare-step-timing', action='store_true',
+                        help='Randomly use early or regular observations on eligible road steps for benchmarking.')
     args = parser.parse_args(argv)
     if args.laps < 0:
         parser.error('--laps cannot be negative')
@@ -72,6 +76,8 @@ def batch_args(args, output, progress, game, laps, *, after_return=False, return
     batch.patrol_path = travel
     batch.measure_moving_frames = getattr(args, 'measure_moving_frames', False)
     batch.measure_release_frames = getattr(args, 'measure_release_frames', False)
+    batch.read_after_release = getattr(args, 'read_after_release', False)
+    batch.compare_step_timing = getattr(args, 'compare_step_timing', False)
     if travel == 'bridge':
         # The longer walk fits one lap within the same broker and model budgets.
         require(laps == 1, 'Run bridge laps individually.')

@@ -31,6 +31,78 @@ async function run(first, next, extensions = {}, plan = request) {
     return {result, moves};
 }
 
+test('only a clear straight advance can spend less time between steps',async()=>{
+    const uid='1'.repeat(9);
+    const plan={...request,expectedUid:uid,groundHandoff:'world',waypoints:[target]};
+    for(const scene of ['straight','turn','blocked','displaced','climb','missing UID','near',
+            'interaction','threat','damage','stopped',...Array(10).fill('compare'),'regular','combat request']){
+        let time=8000,id=2,step,firstUp,secondDown,waiting=false;
+        const looks=[];
+        function field(y,state='clear'){
+            const image=frame(id++,time,y,state);
+            image.ocr=[{text:uid,x:1700,y:1050}];
+            return image;
+        }
+        const initial=field(target.y-20);
+        const end=Error('second input');
+        const stopped=Error('interrupted');
+        const api={
+            now:()=>time,sleep:async ms=>{time+=ms;},checkStop(){
+                if(waiting&&scene==='stopped')throw stopped;
+            },
+            gpuAdviserUid:uid,gpuAdviserStopped(){},setGpuAdviserWaypoint(){},gpuAdvisedForwardMs:(_,__,ms)=>ms,
+            rotate:()=>assert.fail('turned before checking stationary position'),
+            forward(ms,stream){
+                if(firstUp){
+                    secondDown=time;
+                    throw end;
+                }
+                firstUp=time+=ms;
+                if(scene!=='regular')step=stream.earlyRead={compare:scene==='compare',keyUpAt:firstUp};
+                return ms;
+            },
+        };
+        async function observe(stream){
+            assert.ok(looks.length<2);
+            looks.push(stream?'early':'settled');
+            if(!stream){
+                assert.ok(time-firstUp>=150);
+                return field(initial.map.y+4);
+            }
+            time+=65;
+            waiting=true;
+            const o=field(initial.map.y+4,scene==='threat'?'threat':'clear');
+            o.timings={afterRelease:{capturedAt:time}};
+            switch(scene){
+                case 'turn':o.map.cameraAngle+=12;break;
+                case 'blocked':o.map.y=initial.map.y;break;
+                case 'displaced':o.map.x+=10;break;
+                case 'climb':o.hud.climbing=true;break;
+                case 'missing UID':o.ocr=[];break;
+                case 'near':o.map.y=target.y;break;
+                case 'interaction':o.hud.interact=true;break;
+                case 'damage':o.hud.health.current-=10;break;
+            }
+            return o;
+        }
+        const route=scene==='combat request'?{...plan,fightOnContact:true}:plan;
+        const trip=mission.runNavigation(route,initial,api,observe,true);
+        if(['threat','damage'].includes(scene)){
+            assert.equal((await trip).status,'stopped');
+            assert.deepEqual(looks,['early']);
+        }else if(scene==='stopped'){
+            await assert.rejects(trip,e=>e===stopped);
+        }else{
+            await assert.rejects(trip,e=>e===end);
+            const fast=scene==='straight'||step?.assigned==='early';
+            if(scene==='compare')assert.ok(['regular','early'].includes(step.assigned));
+            assert.equal(secondDown-firstUp,fast?65:150);
+            const regular=['regular','combat request'].includes(scene)||step?.assigned==='regular';
+            assert.deepEqual(looks,regular?['settled']:fast?['early']:['early','settled']);
+        }
+    }
+});
+
 // The bridge road meets the city wall at an angle. The measured collision with
 // the left post was at (-946.9,2225.6), 2.55 units left of center.
 async function crossGate(intoTown,bias,hostile=false){

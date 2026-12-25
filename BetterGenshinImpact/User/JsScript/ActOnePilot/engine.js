@@ -201,9 +201,9 @@ var ActOnePilot = (function () {
             } else if(state!=='rejected'&&scoped&&seen[req.id])api.write('receipts/'+session+'/'+req.id+'.json',JSON.stringify(row));
             api.write('receipt.json', JSON.stringify(row, null, 2));pulse();return row;
         }
-        async function observe() {
+        async function observe(afterWalk) {
             requireUiMode();
-            var data = await api.observe(session, frame + 1, published); frame++;
+            var data = await api.observe(session, frame + 1, published, afterWalk); frame++;
             lastObservedFrame=frame;lastObservedAt=Number(data.timestamp);
             var snapshot = { session: session, frameId: frame, timestamp: data.timestamp, screenshotPath: data.screenshotPath, ocr: data.ocr || [], map: data.map || null, hud: data.hud || null, timings: data.timings || {} };
             if(inventoryUiOnly) {

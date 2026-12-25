@@ -38,6 +38,22 @@ var ActOneMission = (function () {
     function waypointHeadingError(from,to){return (from.cameraAngle-bearing(from,to)+540)%360-180;}
     function navigationTurnPixels(error){return Math.max(-750,Math.min(750,Math.round(-8*error)));}
 
+    // The first render after key-up can precede the last bit of forward motion.
+    // Use it only for continuing on the same heading with room for another full
+    // step. Anything that could call for different input gets a settled look.
+    function stillStraight(o,stream,request,now){
+        if(!relookField(o,request,now,false)||groundScanStopReason(o,now)||
+            o.hud.interact||o.hud.objectiveChanged||!safeTransientFrame(o))return false;
+        var p=stream.frame.map,m=o.map,target=stream.target;
+        var health=o.hud.health,before=stream.frame.hud.health;
+        if(health.current!==before.current||health.max!==before.max)return false;
+        var remaining=Math.hypot(target.x-m.x,target.y-m.y);
+        var moved=Math.hypot(m.x-p.x,m.y-p.y);
+        var progress=Math.hypot(target.x-p.x,target.y-p.y)-remaining;
+        return remaining>=12&&moved>=1&&moved<=7&&progress/moved>=.97&&
+            Math.abs(waypointHeadingError(m,target))<=6&&!archCenterAhead(m,target);
+    }
+
     function relookField(o,r,now,allowBars){
         return freshGroundScanIdentity(o,now) && healthyGroundScene(o,r,allowBars);
     }
@@ -1316,9 +1332,48 @@ var ActOneMission = (function () {
                     totalInputMs+=actualHeld;
                 } else totalInputMs+=api.now()-inputStarted;
                 movements++;
-                if(stream && typeof api.settleAfterForward==='function')await api.settleAfterForward(stream,150);
-                else await api.sleep(150);
-                current = await observe();
+                if(stream&&stream.earlyRead&&distance>=17&&!guide&&!request.talkTo&&!request.fightOnContact&&
+                    request.expectedUid===api.gpuAdviserUid){
+                    var step=stream.earlyRead;
+                    if(step.compare){
+                        // Assign only eligible steps so both arms walk the same kinds of road.
+                        step.assigned=Math.random()<.5?'early':'regular';
+                        if(step.assigned==='regular'){
+                            await api.sleep(150);
+                            current=await observe();
+                            step.controlFrame=current.frameId;
+                            continue;
+                        }
+                    }
+                    current=await observe(stream);
+                    if(current.timings&&current.timings.afterRelease){
+                        step.observedFrame=current.frameId;
+                        if(!stillStraight(current,stream,request,api.now())||!navigationObjective(current)){
+                            // Stop on a threat or changed game state. Never mask it
+                            // by waiting for a more favorable image.
+                            var hud=current.hud||{};
+                            if((hud.enemyBars||[]).length||hud.hostileDirectionArrow||
+                                hud.enemyBarObservation&&hud.enemyBarObservation.state==='threat')
+                                return stop(groundScanStopReason(current,api.now())||'Threat after key release');
+                            if(current.session!==request.session||hud.lowHealth||hud.objectiveChanged||
+                                hud.health&&hud.health.current<stream.frame.hud.health.current)
+                                return stop('Game state changed during forward step');
+
+                            api.checkStop();
+                            var wait=step.keyUpAt+150-api.now();
+                            if(wait>0)await api.sleep(wait);
+                            api.checkStop();
+                            current=await observe();
+                            step.settledFrame=current.frameId;
+                            if(!namedDialogueAccount(current,request.expectedUid))
+                                return stop('Account not confirmed after forward step');
+                        }
+                    }
+                }else{
+                    if(stream && typeof api.settleAfterForward==='function')await api.settleAfterForward(stream,150);
+                    else await api.sleep(150);
+                    current=await observe();
+                }
             }
         }
         var arrival={ status: 'arrived', nextWaypointIndex: request.waypoints.length, inputMs: totalInputMs, turns: turns, movements: movements, jumpRecoveries: jumpRecoveries, climbSteps:climbSteps, climbReleases:climbReleases };

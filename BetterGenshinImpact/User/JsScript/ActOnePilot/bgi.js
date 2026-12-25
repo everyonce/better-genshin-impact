@@ -2680,45 +2680,58 @@ function actOneGpuSteeringDecision(s,c,identity,frame,now,nativeMs,lastConsumed)
         s.steering.holdMs<40 || s.steering.holdMs>250) return 'no_forward_agreement';
     return Math.min(nativeMs,s.steering.holdMs);
 }
-// Measure when the minimap settles after a long, straight forward step.
-// Use a separate position reader and finish inside the ordinary settle interval.
-async function actOneMeasureReleasedStep(stream,receipt,pause,watch) {
-    var up=receipt.keyUpAtUnixMs,now=watch.now;
-    var result=receipt.releaseFrame={};
-    var sample=null,image;
+// Wait for an actual post-release render during the ordinary settling interval.
+// The caller owns a returned frame. Never fall back to pixels from an older epoch.
+async function actOneRenderAfterRelease(stream,step,minDelay,windowMs,watch) {
+    var up=step.keyUpAt;
     watch.checkStop();
-    // Allow the game to render its response to key release.
-    var delay=up+40-now();
+    var delay=up+minDelay-watch.now();
     if(delay>0)await watch.sleep(delay);
-    while(now()<up+pause-40){
+    while(watch.now()<up+windowMs){
         watch.checkStop();
+        var sample=null,accepted=false;
         try {
-            sample=watch.capture(stream.frame.session,stream.sourceEpoch,up+40);
+            sample=watch.capture(stream.frame.session,stream.sourceEpoch,up+minDelay);
+            if(sample){
+                var captured=Number(sample.capturedAt);
+                if(Number.isSafeInteger(captured)&&captured>=up+minDelay&&captured<=watch.now()&&
+                        String(sample.epoch)===stream.sourceEpoch){
+                    step.capturedAt=captured;
+                    step.source=String(sample.source);
+                    step.epoch=String(sample.epoch);
+                    accepted=true;
+                    return sample;
+                }
+                return null;
+            }
         } catch(error) {
-            result.unavailable=String(error).slice(0,200);
-            return;
+            step.unavailable=String(error).slice(0,200);
+            return null;
+        } finally {
+            if(sample&&!accepted)sample.dispose();
         }
-        if(sample)break;
         await watch.sleep(8);
     }
+    return null;
+}
+
+// Compare an early position with the usual settled one without steering from it.
+async function actOneMeasureReleasedStep(stream,receipt,pause,watch){
+    var result=receipt.releaseFrame={keyUpAt:receipt.keyUpAtUnixMs};
+    var sample=await actOneRenderAfterRelease(stream,result,40,pause-40,watch);
     if(!sample)return;
     try {
-        result.capturedAt=Number(sample.capturedAt);
-        result.epoch=String(sample.epoch);
-        result.source=String(sample.source);
-        if(!Number.isSafeInteger(result.capturedAt)||result.capturedAt<up+40||
-                result.capturedAt>now()||result.epoch!==stream.sourceEpoch)return;
-        image=sample.image;
-        result.position=watch.position(image,stream.frame.map);
+        result.position=watch.position(sample.image,stream.frame.map);
     } catch(error) {
         result.unavailable=String(error).slice(0,200);
     } finally {
         sample.dispose();
-        result.finishedAt=now();
+        result.finishedAt=watch.now();
     }
 }
 
 function createActOneAdapter(sessionId,options) {
+    function captureNow(){return captureGameRegion();}
     // The startup setting is retained across every request refresh.
     var inventoryUiOnly=!!options&&options.inventoryUiOnlyV1===true;
     var adviser=options&&options.gpuAdviserIdentity, adviserTarget=null, adviserContext=null, lastAdviserEpoch=null, lastAdvisedFrame=0;
@@ -3956,6 +3969,8 @@ function createActOneAdapter(sessionId,options) {
                 var p=stream.frame.map;
                 if(p&&Math.hypot(p.x-stream.target.x,p.y-stream.target.y)>=12)stream.settleReceipt=receipt;
             }
+            if(adviser&&adviser.readAfterRelease===true&&stream.sourceEpoch&&receipt.actualHoldMs>=200)
+                receipt.afterRelease=stream.earlyRead={requestId:request.id,compare:adviser.compareStepTiming===true,keyUpAt:receipt.keyUpAtUnixMs};
             finishForwardSample(stream,receipt);
             return receipt.actualHoldMs;
         }
@@ -10746,7 +10761,7 @@ function createActOneAdapter(sessionId,options) {
         write: function (p, t) { if (!file.writeTextSync(p, t)) {var e=new Error('Cannot write ' + p);e.code='CAPTURE_STORAGE_BLOCKED';throw e;} },
         append: function (p,t) {if(!file.writeTextSync(p,t,true)){var e=new Error('Cannot append '+p);e.code='CAPTURE_STORAGE_BLOCKED';throw e;}},
         wasSeen: function (session,id) {return file.isExists('receipts/'+session+'/'+id+'.json');},
-        observe: async function (session, frame, published) {
+        observe: async function (session, frame, published, afterWalk) {
             var focusRecovery = request && request.mission === 'questStep' && request.step === 'focusGame' &&
                 request.session === session && Number.isInteger(frame) && frame > 0;
             if (focusRecovery && !focusRecoveryAttempted) {
@@ -10778,7 +10793,35 @@ function createActOneAdapter(sessionId,options) {
             } else ready();
             enemyBarDiagnostic=null;ocrPrimitiveMs=0;ocrReadCount=0;
             var groundEnemyRequested=actOneRequestsGroundObservation(request,inventoryUiOnly,pauseProtectionActive||towerGroundRequested,frame);
+            var released=null,sourceWaitMs;
+            if(afterWalk&&afterWalk.earlyRead){
+                var step=afterWalk.earlyRead;
+                if(!adviser||adviser.readAfterRelease!==true||request.mission!=='navigation'||
+                    request.session!==session||step.requestId!==request.id||
+                    afterWalk.frame.session!==session||afterWalk.frame.frameId+1!==frame)
+                    throw new Error('Wrong walk for post-release image');
+                if(!adviser.exactFieldShadow){
+                    var started=Date.now();
+                    released=await actOneRenderAfterRelease(afterWalk,step,60,140,{
+                        now:Date.now,sleep:sleep,checkStop:checkStop,
+                        capture:(s,e,t)=>questFrames.walking.captureAfter(s,e,t)
+                    });
+                    sourceWaitMs=Date.now()-started;
+                }
+                if(!released){
+                    var remaining=step.keyUpAt+150-Date.now();
+                    if(remaining>0)await sleep(remaining);
+                    checkStop();
+                    step.fallback='stationary';
+                }
+            }
+            // The recognizers below borrow the same pixels in either mode.
+            var captureGameRegion = released ? ()=>released.image : captureNow;
             var t0 = Date.now(), img = captureGameRegion(), captureMs = Date.now() - t0;
+            if(released){
+                t0=step.capturedAt;
+                captureMs=Date.now()-t0;
+            }
             var sameFrame=false,heading,templateMapSource=null;
             try { sameFrame=genshin.supportsCapturedMiniMap===true; }
             catch(olderHost) { /* Hosts without this property capture each measurement separately. */ }
@@ -11400,6 +11443,10 @@ function createActOneAdapter(sessionId,options) {
                     // not background encoding time hidden behind recognition.
                     timings: { mapDiagnostic:mapDiagnostic, captureMs: captureMs, ocrMs: ocrMs, ocrFindMultiMs:ocrPrimitiveMs, ocrReadCount:ocrReadCount, fullOcrMs: fullOcrMs, reviveStockOcrMs:reviveStockOcrMs, healthOcrMs: healthOcrMs, objectiveOcrMs: objectiveOcrMs, controlOcrMs:controlOcrMs, cooldownOcrMs:cooldownOcrMs, spikeSurfaceMs:spikeSurfaceMs, levelPanelOcrMs:levelPanelOcrMs, interactionOcrMs:interactionOcrMs, objectiveSource: reusedObjectiveRows ? 'fullFrame' : 'crop', pngWriteMs: pngMs, pngWriteMode:pngWriteMode, pngScheduleMs:pngScheduleMs, pngWaitMs:pngWaitMs, mapMs: mapMs, templateMapSource: templateMapSource, totalMs: Date.now() - t0 } };
                 if(pngResult&&pngResult.elapsedMs)lastObservation.timings.screenshotMs=pngResult.elapsedMs;
+                if(released){
+                    step.sourceWaitMs=sourceWaitMs;
+                    lastObservation.timings.afterRelease=Object.assign({},step);
+                }
                 if(inventoryUiOnly) {
                     lastObservation.uiObservation={version:1,kind:'inventory-ui-only-v1',
                         mapOmitted:true,orientationOmitted:true,observationStartedAtUnixMs:t0};
@@ -11421,7 +11468,8 @@ function createActOneAdapter(sessionId,options) {
                 if(lisaNavigationRequest()&&lisaNavigationInputReady(lastObservation))lisaNavigationState.lastField=lastObservation;
                 return lastObservation;
             } finally {
-                dispose(img);
+                if(released)released.dispose();
+                else dispose(img);
                 // Drain the bounded write on recognition failure too; no worker outlives
                 // this observation or depends on the disposed JS-owned image.
                 if(pngPending) await pngPending;

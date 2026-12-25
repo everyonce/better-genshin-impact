@@ -774,6 +774,63 @@ test('measured navigation prearms its first capture and preserves it only for th
   }
 });
 
+test('use the verified post-release image for all observation checks',async()=>{
+  for(const sample of ['stale','ready','missing','error','stop','recognition failure']){
+    const scene=groundOptions(),files={},inputs=[],target={...scene.map,x:scene.map.x+25,map:'Teyvat'};
+    const expectedUid=scene.rows.find(r=>r.text.startsWith('UID')).text.match(/\d+/)[0];
+    const identity={session:'test',processId:1234,windowsSessionId:7,gameProcessId:5432,
+      expectedUid,readAfterRelease:true};
+    const epoch='a'.repeat(32),deadline=2000800;
+    const request={id:'measure',objective:'Explore for Adventure Rank',requireMeasuredGround:true,waypoints:[target]};
+    let reads=0,releases=0;
+
+    function tick(now,_,game){
+      files.latest=JSON.stringify({...identity,protocolVersion:1,type:'steeringSuggestion',sourceEpoch:epoch,
+        frameId:now,capturedAtUnixMs:now-8,publishedAtUnixMs:now-1,validUntilUnixMs:now+150,context:files.context,
+        steering:{forward:true,holdMs:50}});
+      game.questFrames={walking:{captureAfter(session,source,earliest){
+        assert.equal(session,'test');assert.equal(source,epoch);assert.equal(earliest,deadline+60);
+        assert.deepEqual(inputs[1],['VK_W','up',deadline]);
+        assert.ok(now>=earliest);
+        if(++reads===1||sample==='missing')return null;
+        if(sample==='error')throw Error('camera stopped');
+        return {epoch,source:'3',image:sample==='recognition failure'?{width:0}:game.captureGameRegion(),capturedAt:sample==='stale'?deadline:now,dispose(){releases++;}};
+      }}};
+      if(sample==='stop'&&now>deadline){
+        game.file.isExists=p=>p==='stop.json';
+        game.file.readTextSync=()=>JSON.stringify({session:'test',createdAt:now});
+      }
+    }
+
+    async function inspect(api,frame){
+      const stream={frame,target,nativeMs:800,routeDeadline:deadline};
+      await api.forward(api.gpuAdvisedForwardMs(frame,target,800,stream),stream);
+      assert.equal(stream.earlyRead.keyUpAt,deadline);
+
+      const look=api.observe('test',frame.frameId+1,frame,stream);
+      if(sample==='stop'||sample==='recognition failure'){
+        await assert.rejects(look,/Stop requested|1920x1080 capture required/);
+      }else{
+        const o=await look;
+        const expected=deadline+(sample==='ready'?68:150);
+        assert.equal(o.hud.captureStamp.capturedAt,expected);
+        assert.equal(o.hud.enemyBarObservation.capturedAt,expected);
+        assert.deepEqual(o.hud.health,frame.hud.health);
+        if(sample==='ready'){
+          assert.equal(o.timings.afterRelease.capturedAt,expected);
+          assert.equal(o.timings.afterRelease.source,'3');
+        }else{
+          assert.equal(stream.earlyRead.fallback,'stationary');
+          assert.equal(o.timings.afterRelease,undefined);
+        }
+      }
+      assert.equal(releases,Number(['ready','stale','recognition failure'].includes(sample)));
+      assert.equal(inputs.filter(e=>e[1]==='down').length,1);
+    }
+    await observeStep(undefined,'navigation',{...scene,request,adviser:{identity,files,clock:{inputs,tick},inspect}});
+  }
+});
+
 test('an early minimap measurement leaves the key release and ordinary observation times unchanged',async()=>{
   for(const sample of ['disabled','stale','ready','missing','error','stop']){
     const scene=groundOptions(),files={},inputs=[],target={...scene.map,x:scene.map.x+25,map:'Teyvat'};

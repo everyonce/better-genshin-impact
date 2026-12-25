@@ -27,6 +27,12 @@ To investigate pauses between forward steps, add one of these options to either 
 
 Both experiments leave steering to the ordinary observations. Each pilot reads diagnostic positions separately from its navigation history. Use a current native build and leave both options off for a normal patrol.
 
+To **use** an early observation on straight roads, pass `--read-after-release` instead. This is off by default. After releasing W, BetterGI looks for a render at least 60 ms newer than that release and runs its ordinary HUD, enemy, health, position and heading checks on the same image. If a step fails to advance along the expected heading, BetterGI gets a settled image before choosing its next input. It keeps the full settling time for NPC and fight requests and near waypoints.
+
+To audit an early step, find `timings.afterRelease` in its observation. The previous W event’s `gpuSteering.afterRelease` identifies both the observation and any settled recheck. A `stationary` fallback means no early image was used. When diagnosing a long pause, `timings.screenshotMs` separates PNG encoding, evidence rotation and disk access from game recognition.
+
+For a comparison under changing GPU load, use `--compare-step-timing`. Each eligible step has an equal chance of using either timing. `gpuSteering.afterRelease.assigned` records which. Count fallbacks and settled rechecks as part of the cost of the timing originally assigned.
+
 An optional `teleportTo` field in a route JSON selects `temple-of-the-lion`, `mondstadt-gate`, `mondstadt-city`, or `starfell-lake`. BetterGI opens the map when needed and verifies arrival before walking the waypoints. Travel uses the same route deadline. Each controller leg defaults to 90 seconds. Set `--deadline-ms 150000` for a 150-second leg, up to 300 seconds. The controller shares this time across teleport, combat, and navigation. Each native request keeps its own limit, and the combined plan must fit the one-hour RDP job including setup and cleanup. A route with `startNear` checks its starting position after teleporting.
 
 The launcher discovers the connected child and verifies the running game against BetterGI’s configured executable, Windows session, window, and process start time. Use `--process-id PID` to select a child when several are connected. It uses Node from the console PATH. Use `--node PATH` to select an installed `node.exe`.

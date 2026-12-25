@@ -63,7 +63,7 @@ function gridRun(before,stationary,after,req=grid){
     return {inputs,result:mission.runQuestStep(req.step,before,api,async()=>{
         const next=updates.shift();t=Math.max(t,next.timestamp);return next;},req)};
 }
-for(const [name,x,y,angle,tx,ty,selected] of [
+for(const [name,x,y,angle,tx,ty,selected,fragment] of [
     ['Katheryne under the canopy',-913.6,2233.7,64,-913.51,2232.67,'Katheryne'],
     ['leaving the guild',-914.1875,2233.36,328,-920,2237,'Katheryne'],
     ['NPC by the oven',-872.8,2275.2,54,-882.15,2262.4,'Mikhail'],
@@ -73,12 +73,15 @@ for(const [name,x,y,angle,tx,ty,selected] of [
     ['guild stairs',-918,2235,326,-920,2237],
     ['sunset over the city walls',-1121.9,2190.8,176,-1120.64,2190.83],
     ['skyline on returning from the tower',-1126,2190.5,180.5,-1120.64,2190.83],
+    ['the ridge beside the camp',-1180.1,2201.4,137,-1174,2196.8,null,
+        {x:1883.5,y:221.5,width:33,height:5,rectangularity:.57421875}],
     ['standing on the waypoint',-1120.64,2190.83,176,-1120.64,2190.83]
 ])test('get a clear view of the ground at '+name,async()=>{
     const req = {...grid,waypoints:[{map:'Teyvat',x:tx,y:ty}]};
     function desk(id,time,state){
         const f = gridFrame(id,time,angle,state);
         Object.assign(f.map,{x,y});
+        if(fragment) f.hud.enemyBarDiagnostic.fieldCandidates=[{...fragment}];
         if(selected) {
             f.hud.interact=true;
             f.ocr.push({text:'F',x:1094,y:518,height:42},{text:selected,x:1211,y:519,height:43});

@@ -953,7 +953,7 @@ def on_market_walk(position):
         math.hypot(position['x']+902, position['y']-2246) < 16 or near_path(position, MARKET_WALK))
 
 
-RETURN_ROAD = [[-1162,2195],[-1148,2193],[-1120.64,2190.83]]
+RETURN_ROAD = [[-1187,2207],[-1174,2196.8],[-1162,2195],[-1148,2193],[-1120.64,2190.83]]
 
 
 def returning_to_gate(position, target):

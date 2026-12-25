@@ -89,11 +89,12 @@ async function byTent(scene, tent='right', road='tent'){
         Object.assign(goal,{x:-1178.748,y:2208.937});
         x=-1188.8;y=2205.6;
     }
-    let yaw=mission.bearing({x,y},goal),id=1,turned=false;
+    let yaw=mission.bearing({x,y},goal),id=1,turned=false,raises=0;
+    const canopy=scene.startsWith('canopy');
     const sideKeys=[],turns=[];
     function see(now){
         const crossed=id>1;
-        const f=frame(++id,now,y,crossed&&!turned?'ambiguous':'clear');
+        const f=frame(++id,now,y,crossed&&(!turned||canopy&&(!raises||scene==='canopy remains'))?'ambiguous':'clear');
         f.ocr.push({text:plan.expectedUid,x:1710,y:1050});
         Object.assign(f.map,{x,y,cameraAngle:yaw});
         if(f.hud.enemyBarObservation.state==='ambiguous'){
@@ -102,10 +103,11 @@ async function byTent(scene, tent='right', road='tent'){
             f.hud.enemyBarDiagnostic={fieldCandidates:[c]};
             if(scene==='warning')Object.assign(c,{x:1454,y:540});
             if(scene==='bar')Object.assign(c,{width:30,rectangularity:.8});
+            if(canopy&&turned&&scene!=='canopy high')Object.assign(c,{x:955,y:760,width:10,height:7});
             if(scene==='off road')f.map.y-=20;
         }
         if(turned&&scene==='account')f.ocr=[];
-        if(turned&&scene==='archer'){
+        if(turned&&(scene==='archer'||raises&&scene==='canopy enemy')){
             f.hud.enemyBars=[{x:800}];
             Object.assign(f.hud.enemyBarObservation,{state:'threat',acceptedCount:1,candidateCount:1});
         }
@@ -123,14 +125,31 @@ async function byTent(scene, tent='right', road='tent'){
             if(scene!=='turn lost')yaw=(yaw+dx/8+360)%360;
             turned=true;
         },
+        raiseMarketView(f,guard){
+            guard(); assert.equal(f.frameId,id);
+            raises++;
+            if(scene==='canopy yaw')yaw+=16;
+            if(scene==='canopy moved')x-=2;
+        },
         stepSideways(f,side,ms,guard){
             guard();assert.equal(f.frameId,id);
             sideKeys.push(side);
             if(scene!=='blocked')walk(yaw+(side==='right'?90:-90),ms/125);
         }
     },plan);
-    return {result,sideKeys,turns};
+    return {result,sideKeys,turns,raises};
 }
+
+test('look up once if the canopy is at the bottom of the sideways view',async()=>{
+    const pass=await byTent('canopy','right');
+    assert.equal(pass.result.status,'arrived');assert(pass.sideKeys.length>0);
+    assert.equal(pass.raises,1);
+    for(const change of ['high','remains','moved','yaw','enemy','tower']){
+        const check=await byTent('canopy '+change,'right',change==='tower'?'tower':undefined);
+        assert.equal(check.raises,change==='high'||change==='tower'?0:1);
+        assert.deepEqual(check.sideKeys,[]);
+    }
+});
 
 test('look toward the tower platform, even with red fragments to the right',async()=>{
     const clear=await byTent('clear','right','tower');

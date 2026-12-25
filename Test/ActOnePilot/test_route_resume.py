@@ -730,9 +730,16 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         uid = field['ocr'][0]['text'].split()[-1]
         args = (field, field['session'], uid, target, field['timestamp'])
         self.assertTrue(route_tool.grid_relook_ready(*args))
+
+        # Sunset above the ridge just outside the camp.
+        field['map'].update(x=-1180.1, y=2201.4, cameraAngle=137)
+        target.update(x=-1174, y=2196.8)
+        skyline.update(x=1883.5, y=221.5, width=33, height=5, rectangularity=.57421875)
+        self.assertTrue(route_tool.grid_relook_ready(*args))
         hud['hostileDirectionArrow'] = True
         self.assertFalse(route_tool.grid_relook_ready(*args))
         hud['hostileDirectionArrow'] = False
+        field['map'].update(x=-1126, y=2190.5, cameraAngle=180.5)
         for x, y in ((-1148,2193), (-1187,2207), (-1120,2197)):
             target.update(x=x, y=y)
             self.assertFalse(route_tool.returning_to_gate(field['map'], target))

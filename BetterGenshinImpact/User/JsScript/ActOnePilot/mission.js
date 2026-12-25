@@ -95,7 +95,7 @@ var ActOneMission = (function () {
     }
     // Check the sunset skyline while walking back to the waypoint. Leave the
     // camera height alone on the way to the tower so the archer stays in view.
-    var returnRoad=[[-1162,2195],[-1148,2193],[-1120.64,2190.83]];
+    var returnRoad=[[-1187,2207],[-1174,2196.8],[-1162,2195],[-1148,2193],[-1120.64,2190.83]];
     function returningToGate(p,target){
         return target.x>p.x-2 && nearPath(p,returnRoad) && nearPath(target,returnRoad);
     }
@@ -264,6 +264,19 @@ var ActOneMission = (function () {
             var angle=difference(current.map.cameraAngle,nextYaw);
             if(Math.abs(angle)>=Math.abs(err))return finish('Road turn was not visible');
             err=angle;
+        }
+        // The canopy at the guild can stay below Kaeya's feet after a sideways
+        // turn. Raise the camera once to get it out of view before trying D or A.
+        if(!clear()&&!atTower&&api.raiseMarketView&&fieldNeedsRelook(request,current,api.now())&&
+           current.hud.enemyBarDiagnostic.fieldCandidates.every(c=>c.y>=720)){
+            var from=current;
+            var began=api.now();
+            await api.raiseMarketView(from,()=>requireInput(false));
+            proof.inputMs+=api.now()-began;
+            proof.raiseFromFrameId=from.frameId;
+            if(!await read(1)||gap(image.map,current.map)>1||
+               Math.abs(difference(from.map.cameraAngle,current.map.cameraAngle))>4)
+                return finish('Field changed while raising the camera');
         }
         if(!clear())return finish('No clear view after turning');
         proof.clearViewId=current.frameId;

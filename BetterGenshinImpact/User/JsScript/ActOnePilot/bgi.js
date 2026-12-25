@@ -10416,6 +10416,17 @@ function createActOneAdapter(sessionId,options) {
             events.push({type:'lowerCityView',dy:dy,frameId:o.frameId,startedAt:Date.now()});
             moveMouseBy(0,dy);
         },
+        raiseMarketView: function(o,sourceGuard) {
+            checkStop();ready();
+            if(!request||request.mission!=='navigation'||!request.groundHandoff||
+               typeof sourceGuard!=='function'||!lastObservation||request.session!==o.session||
+               lastObservation.frameId!==o.frameId)throw new Error('Current market capture required');
+            sourceGuard();
+            // Reverse the measured downward look (about 317 pixels of vertical travel).
+            var dy=-1100;
+            events.push({type:'raiseMarketView',dy:dy,frameId:o.frameId,startedAt:Date.now()});
+            moveMouseBy(0,dy);
+        },
         headingAfterTurn: headingAfterTurn,
         rotate: function (dx,sourceGuard) {
             checkStop(); if (!Number.isInteger(dx) || Math.abs(dx) > 750) throw new Error('Invalid rotation');

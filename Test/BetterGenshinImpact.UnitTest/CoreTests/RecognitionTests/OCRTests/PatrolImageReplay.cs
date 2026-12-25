@@ -23,6 +23,7 @@ public sealed class PatrolImageReplay
         var frames = Directory.GetFiles(input, "*.png").Order(StringComparer.Ordinal).ToArray();
         Assert.NotEmpty(frames);
         var region = ParseCrop(Environment.GetEnvironmentVariable("BETTERGI_PATROL_CROP"));
+        var scale = ParseCropScale(Environment.GetEnvironmentVariable("BETTERGI_PATROL_CROP_SCALE"));
         var engine = Environment.GetEnvironmentVariable("BETTERGI_REPLAY_ENGINE") ?? "cpu";
         var runtime = SelectRuntime(engine);
         var timer = Stopwatch.StartNew();
@@ -41,15 +42,23 @@ public sealed class PatrolImageReplay
             using var image = Cv2.ImDecode(bytes, ImreadModes.Unchanged);
             Assert.Equal(new Size(1920, 1080), image.Size());
             using var crop = image[region];
-            using var control = crop.Resize(new Size(region.Width * 3, region.Height * 3));
+            using var control = scale == 1 ? crop.Clone() : crop.Resize(new Size(region.Width * scale, region.Height * scale));
             samples.Add(new { pass, name = Path.GetFileName(path), sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)),
                 screen = Measure(reader, image), crop = Measure(reader, control) });
         }
         // OCR rows can contain account details. Save them only in the local fixture directory.
         using var output = File.Open(Path.Combine(input, $"{engine}.json"), FileMode.CreateNew, FileAccess.Write);
         JsonSerializer.Serialize(output, new { engine, device = runtime.Device.Name, warmupMs,
-            rectangle = new { region.X, region.Y, region.Width, region.Height }, samples });
+            scale, rectangle = new { region.X, region.Y, region.Width, region.Height }, samples });
     }
+
+    /// <summary>Match the 1:1 quest tracker crop or the enlarged inventory and account crops.</summary>
+    internal static int ParseCropScale(string? setting) => setting switch
+    {
+        "1" => 1,
+        "3" or null => 3,
+        _ => throw new ArgumentException("BETTERGI_PATROL_CROP_SCALE must be 1 or 3.")
+    };
 
     /// <summary>Accept a rectangle wholly inside a 1080p frame. An unset option replays the account check.</summary>
     internal static Rect ParseCrop(string? setting)
@@ -145,6 +154,17 @@ public sealed class PatrolImageReplay
     [InlineData("-1,0,10,10")]
     [InlineData("0,0,0,10")]
     public void RejectsInvalidCrop(string value) => Assert.Throws<ArgumentException>(() => ParseCrop(value));
+
+    /// <summary>Replay at one of the scales used by the pilot without changing the default.</summary>
+    [Fact]
+    public void UsesPilotCropScales()
+    {
+        Assert.Equal(3, ParseCropScale(null));
+        Assert.Equal(3, ParseCropScale("3"));
+        Assert.Equal(1, ParseCropScale("1"));
+        Assert.Throws<ArgumentException>(() => ParseCropScale("0"));
+        Assert.Throws<ArgumentException>(() => ParseCropScale("auto"));
+    }
 
     /// <summary>Read a required local replay setting without falling back to the live app.</summary>
     private static string Setting(string name) => Environment.GetEnvironmentVariable(name)

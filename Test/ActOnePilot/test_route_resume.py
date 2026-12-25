@@ -876,6 +876,25 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                     expected.extend(['worldInventory', 'observe', 'navigation'])
                 self.assertEqual(actions, expected)
 
+    def test_resume_on_foot_with_a_clear_view_of_the_street(self):
+        # Recorded poses after reopening inventory in the sunset light.
+        for name, pose, target in (
+            ('teleport', (-867.68, 2281.37, 65.5), (-869, 2278)),
+            ('bridge', (-937.7, 2227.4, 228.5), (-925.9, 2233.1)),
+        ):
+            self.route.update(waypoints=[dict(map='Teyvat', x=target[0], y=target[1])],
+                              objective=route_tool.EXPLORATION_OBJECTIVE)
+            for scan in ('clear', 'ambiguous'):
+                with self.subTest(name=name, scan=scan):
+                    self.progress = Path(self.temp.name)/f'{name}-{scan}.json'
+                    pilot = self.reacquisition_pilot([scan]*4, [dict(mission='questStep', pending=True)])
+                    pilot.source['map'].update(zip(('x','y','cameraAngle'), pose))
+                    roof = dict(x=1035, y=461.5, width=20, height=19, rectangularity=.41)
+                    pilot.source['hud']['enemyBarDiagnostic'] = dict(fieldCandidates=[roof])
+                    self.run_controller(pilot)
+                    actions = [q.get('step', q['mission']) for q in pilot.calls if q['mission'] != 'observe']
+                    self.assertEqual(actions, ['explorationWaypointRelook'])
+
     def test_leave_the_counter_with_a_view_of_the_street(self):
         target = dict(map='Teyvat', x=-920, y=2237)
         self.route.update(waypoints=[target], objective=route_tool.EXPLORATION_OBJECTIVE)
@@ -1525,6 +1544,70 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             self.assertEqual(nav, [self.points] if not authorized else [self.points, self.points[cursor:]])
             self.assertEqual('positionRecheck' in report, authorized)
             self.assertEqual(report['status'], 'arrived' if succeeds else 'stopped')
+
+    def test_canopy_enters_the_view_after_both_arrival_frames(self):
+        counter = dict(map='Teyvat', x=-913.51, y=2232.67)
+        stairs = dict(map='Teyvat', x=-920, y=2237)
+        self.route.update(waypoints=[stairs, counter], objective=route_tool.EXPLORATION_OBJECTIVE, talkTo='Katheryne')
+        desk = controller_scene(objective='')
+        desk['map'].update(x=-914.6, y=2233, cameraAngle=156)
+        desk['hud']['interact'] = True
+        for case in ('roof', 'arrow', 'away', 'still obscured'):
+            with self.subTest(case=case):
+                self.progress = Path(self.temp.name)/f'counter-{case}.json'
+                steps = [
+                    dict(self.arrival(2, desk), frames=6),
+                    dict(mission='questStep', source=desk, frames=4, result={}),
+                    dict(self.arrival(1, desk), frames=4),
+                    dict(mission='dialogue', source=desk, frames=4, result={}),
+                ]
+                pilot = ReplayPilot(self.clock, steps, source=controller_scene(objective=''))
+                pilot.supports_continuous_navigation = lambda _, guild=False: guild
+                native = pilot.execute
+                obscured = False
+
+                def capture(mission, source, fields, *args):
+                    nonlocal obscured
+                    response = native(mission, source, fields, *args)
+                    image, result = response['observation'], response['receipt']['details']['result']
+                    record_ground_scan(image)
+                    n, hud = image['frameId'], image['hud']
+                    if mission == 'navigation':
+                        obscured = len(fields['waypoints']) > 1 or case == 'still obscured'
+                        result.update(worldArrival=dict(session=pilot.session, arrivalFrameId=n-2,
+                                                        confirmedFrameId=n-1, waypoint=counter))
+                    if fields.get('step') == 'explorationWaypointRelook':
+                        obscured = False
+                        result.update(step=fields['step'], waypoint=counter, turnSent=True, viewChanged=True,
+                                      loweredCityView=True, measuredClear=True, sourceFrameId=n-2,
+                                      frameId=n-1, postScan='clear', capturedAt=image['timestamp']-1)
+                    if obscured:
+                        hud['enemyBarObservation'].update(state='ambiguous', reason='unanchored_bar_shaped_components',
+                                                          candidateCount=1, acceptedCount=0)
+                        canopy = dict(x=452.5, y=440.5, width=5, height=5, rectangularity=.0625)
+                        hud['enemyBarDiagnostic'] = dict(fieldCandidates=[canopy])
+                        if case == 'arrow':
+                            hud['hostileDirectionArrow'] = True
+                        if case == 'away':
+                            image['map']['x'] -= 5
+                    if mission == 'dialogue':
+                        result.update(status='completed', reason='world_returned', talkTo='Katheryne',
+                                      interactionFrameId=n-2, greetingFrameId=n-1, worldFrameId=n)
+                    pilot.source = copy.deepcopy(image)
+                    return response
+
+                pilot.execute = capture
+                report = self.run_controller(pilot, allow_dialogue=True, continuous_ground='world')
+                path = [q['waypoints'] for q in pilot.calls if q['mission'] == 'navigation']
+                actions = [q.get('step', q['mission']) for q in pilot.calls]
+
+                retried = case in ('roof', 'still obscured')
+                self.assertEqual(path, [[stairs, counter], [counter]] if retried else [[stairs, counter]])
+                self.assertEqual(actions.count('explorationWaypointRelook'), int(retried))
+                self.assertEqual(actions.count('dialogue'), int(case == 'roof'))
+                self.assertEqual(report['status'] == 'arrived', case == 'roof', report['reason'])
+                if case == 'roof':
+                    self.assertGreater(report['worldArrival']['arrivalFrameId'], report['obscuredCounter']['interruptedAt'])
 
     def test_continuous_navigation_uses_normal_waypoints_and_requires_the_independent_terminal_scene(self):
         self.route['objective']=route_tool.EXPLORATION_OBJECTIVE

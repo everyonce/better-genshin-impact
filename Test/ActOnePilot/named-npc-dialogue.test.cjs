@@ -29,6 +29,31 @@ test('when approaching an NPC, locate the field key on the same row as their nam
         assert.equal(key([label],q,scene,()=>rows),null);
 });
 
+test('recognize Miles from the full frame when the tracker crop clips his name',()=>{
+    const walk={mission:'navigation',requireMeasuredGround:true,objective:'Explore for Adventure Rank'};
+    const name={text:'Miles',x:346,y:206,width:87,height:37};
+    const title={text:'<Knight of Favonius>',x:273,y:244,width:232,height:27};
+    const labels=[name,title];
+    const crop=[{text:'ITLTECS',x:350,y:231,width:79,height:10},
+        {...title,x:274,width:233,height:28}];
+    const quest={text:'Prologue',x:88,y:240,width:145,height:23};
+    function check(rows,screen,request=walk,path={map:'Teyvat',x:-918.32,y:2217.25}){
+        return sensor.actOneTrackerRows(rows,request,false,screen,path);
+    }
+    assert.equal(check(crop,labels).length,0);
+    assert.equal(check(crop,labels,{mission:'observe'}).length,0);
+    assert.equal(check(crop,labels,{...walk,objective:'Talk to Miles'}),crop);
+    assert.equal(check(crop,labels,walk,null),crop);
+    for(const screen of [undefined,[name],[title],[...labels,quest],[...labels,title],
+            [name,{...title,text:'Knight of Favonius'}],[{...name,y:185},title]]){
+        assert.equal(check(crop,screen),crop);
+    }
+    for(const rows of [[...crop,quest],[{...quest,y:258,x:312},title],
+            [{...crop[0],height:25},title],[crop[0],{...crop[1],text:'<Knight>'}]]){
+        assert.equal(check(rows,labels),rows);
+    }
+});
+
 test('keep the overhead shop name out of the quest tracker',()=>{
     const labels=[{text:'Marjorie',x:470,y:246,width:106,height:33},
         {text:'With Wind Comes Glory>',x:450,y:274,width:217,height:24}];

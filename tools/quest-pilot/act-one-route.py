@@ -992,6 +992,24 @@ def away_from_warning_ring(items):
         for p in items)
 
 
+# Keep the first view consistent whether the street ahead is already clear
+# or the native pilot needs a different angle to resolve a sunset roofline.
+CITY_DEPARTURES = {
+    'teleport': ((-867.68, 2281.37), (-869, 2278)),
+    'city gate': ((-937.3, 2227.9), (-925.9, 2233.1)),
+    'guild': ((-913.51, 2232.67), (-920, 2237)),
+}
+
+
+def city_departure(p, target):
+    """Name the street from the measured position and the next waypoint."""
+    if p.get('map') == target.get('map') == 'Teyvat':
+        for name, (start, end) in CITY_DEPARTURES.items():
+            if math.dist((p['x'], p['y']), start) <= 2 and math.dist((target['x'], target['y']), end) < 1:
+                return name
+    return None
+
+
 def near_city_resident(p,target):
     """Let the native controller verify the selected name before looking away."""
     return inside_city(p) and inside_city(target) and any(
@@ -1032,9 +1050,10 @@ def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_lo
             and math.hypot(target['x']+920, target['y']-2237) <= 1 and isinstance(items, list)
             and items and all(isinstance(c, dict) and type(c.get('y')) in (int, float) and 30 <= c['y'] <= 540 for c in items)):
         return True
-    return (city_look and (near_path(position, FOUNTAIN_DESCENT)
-                           or math.hypot(position['x'] + 867.68, position['y'] - 2281.37) <= 5)
-            and target.get('map') == 'Teyvat' and math.hypot(target['x'] + 882.15, target['y'] - 2262.4) <= 1
+    heading_to_fountain = (
+        target.get('map') == 'Teyvat' and math.hypot(target['x']+882.15, target['y']-2262.4) <= 1
+        and (near_path(position, FOUNTAIN_DESCENT) or math.hypot(position['x']+867.68, position['y']-2281.37) <= 5))
+    return (city_look and (heading_to_fountain or city_departure(position, target) is not None)
             and isinstance(items, list) and bool(items) and all(isinstance(c, dict)
                 and all(type(c.get(k)) in (int, float) for k in ('x', 'y', 'width', 'height', 'rectangularity'))
                 and 30 <= c['y'] < 900 and 0 < c['width'] <= 40 and 0 < c['height'] <= 20
@@ -1061,11 +1080,9 @@ def tracker_permits_look(hud, *, allow_fragment=False):
     return allow_fragment and len(rows) == 1 and re.fullmatch('[A-Z]{1,2}', rows[0].strip()) is not None
 
 
-def clear_route_departure(source, session, uid, target, now, *, include_city_stairs=True):
+def clear_route_departure(source, session, uid, target, now):
     """Look down city streets or raise the view before heading back to the tower."""
-    west = math.hypot(target['x']+869,target['y']-2278) < 1
     fountain = math.hypot(target['x']+882.15,target['y']-2262.4) < 1
-    guild = math.hypot(target['x']+920,target['y']-2237) < 1
     if target.get('map') != 'Teyvat' or not continuous_ground_ready(source, session, uid, now):
         return False
     h, p = source['hud'], source['map']
@@ -1078,15 +1095,16 @@ def clear_route_departure(source, session, uid, target, now, *, include_city_sta
 
     if gate:
         return not h.get('interact')
-    if guild:
-        # The native camera command also requires Katheryne's exact talk prompt
-        # on both images if F is available.
-        return math.hypot(p['x']+913.51, p['y']-2232.67) <= 2
-    if not include_city_stairs or h.get('interact') or math.hypot(p['x']+867.68, p['y']-2281.37) >= 2:
+    street = city_departure(p, target)
+    if street:
+        # At the Guild the native pilot can also look with Katheryne's exact
+        # talk prompt visible on both images.
+        return street == 'guild' or not h.get('interact')
+    if h.get('interact') or math.hypot(p['x']+867.68, p['y']-2281.37) >= 2:
         return False
 
     bearing = math.degrees(math.atan2(p['y']-target['y'], p['x']-target['x']))
-    return west or (fountain and abs((yaw-bearing+180)%360-180) <= 8)
+    return (fountain and abs((yaw-bearing+180)%360-180) <= 8)
 
 
 def grid_relook_ready(source, session, expected_uid, target, now_ms):
@@ -2073,7 +2091,8 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             # When the city stalls already fill an eligible view, the guarded look
             # below checks two stationary images. Avoid queuing more copies of that view.
             cursor = state['nextWaypointIndex']
-            guild_view = (phase == 'wait' and (not talk_to or cursor < len(points)-1) and objective == EXPLORATION_OBJECTIVE
+            guild_view = (phase == 'wait' and objective == EXPLORATION_OBJECTIVE
+                          and (not talk_to or cursor < len(points)-1 or guild_walk and at_guild_counter(source, points[-1]))
                           and not unresolved_field_threat and cursor < len(points)
                           and math.hypot(points[cursor]['x']+920, points[cursor]['y']-2237) <= 1
                           and grid_relook_ready(source, pilot.session, expected_uid, points[cursor], now_ms))
@@ -2191,10 +2210,9 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 continue
             # The NPC interaction belongs to the final waypoint. On the way there,
             # each turn still looks toward the same committed intermediate point.
-            set_departure_view = (phase == 'navigation' and cursor == 0
-                              and not grid_looks and clear_route_departure(
-                                  source, pilot.session, expected_uid, points[0], now_ms,
-                                  include_city_stairs=destination == 'mondstadt-city'))
+            # Use the same view when starting on foot at the teleport after an interruption.
+            set_departure_view = (phase == 'navigation' and cursor == 0 and not grid_looks
+                                  and clear_route_departure(source, pilot.session, expected_uid, points[0], now_ms))
             if ((phase == 'wait' or set_departure_view) and objective == EXPLORATION_OBJECTIVE and not reward
                     and (not talk_to or state['nextWaypointIndex'] < len(points)-1
                          or talk_to == 'Katheryne' and at_guild_counter(source, points[-1]))
@@ -2408,6 +2426,18 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                             or type(proof.get('confirmedFrameId')) is not int or not terminal['request']['expectedFrameId']
                             < proof['arrivalFrameId'] < proof['confirmedFrameId'] < field['frameId']):
                         raise RouteError('Independent terminal capture did not verify the continuous world arrival.')
+                    # An awning can enter the last image after the native arrival pair.
+                    # Keep only the approach progress. The ordinary loop can then
+                    # look down and verify the last waypoint before requesting F.
+                    now_ms = clock_ms()
+                    if (guild_walk and not state.get('obscuredCounter') and monotonic() + 14 < deadline
+                            and at_guild_counter(field, last)
+                            and not continuous_ground_ready(field, pilot.session, expected_uid, now_ms)
+                            and grid_relook_ready(field, pilot.session, expected_uid, last, now_ms)):
+                        state.update(nextWaypointIndex=len(points)-1,
+                                     obscuredCounter=dict(proof, interruptedAt=field['frameId']))
+                        save()
+                        continue
                     field = confirm_arrival_field(field, last, state, terminal['receipt'])
                     state['worldArrival']=dict(proof, terminalFrameId=field['frameId'])
                 elif not protected_inventory(result):

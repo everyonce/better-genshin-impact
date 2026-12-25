@@ -84,8 +84,8 @@ var ActOneMission = (function () {
     var guildLowerStreet=[
         [-830.4,2207.31],[-835.07,2203.09],[-836.26,2198.39],[-843.68,2197.63],
         [-849.25,2197.87],[-855.3,2200],[-864.2,2201.8],[-874.7,2204.7],
-        [-877.8,2209],[-886.2,2210.3],[-894.7,2209.5],[-902.8,2206.3],
-        [-908.2,2208],[-912.3,2212.8],[-919,2216.5],[-922.5,2225.7],
+        [-877.8,2209],[-886.2,2210.3],[-894.7,2209.5],[-902.8,2209],
+        [-908.2,2210.5],[-912.3,2212.8],[-919,2216.5],[-922.5,2225.7],
         [-925.9,2233.1]];
     function onSurveyedStreet(p) {
         return withinMarketWalk(p)||nearPath(p,guildLowerStreet);
@@ -107,22 +107,20 @@ var ActOneMission = (function () {
             Math.hypot(o.map.x+1120.63,o.map.y-2190.83)<=2&&Math.hypot(target.x+1148,target.y-2193)<1);
     }
     var fountainDescent=[[-867.68,2281.37],[-882.15,2262.4]];
-    // At the city teleport the player already faces the fountain. Roof tiles can
-    // obscure that view at sunset, so check a lower view of the same street.
-    // Pitch toward the fountain before the descent puts red awnings behind the warning ring.
+    // Set the pitch before the first turn on these streets. Looking at the
+    // paving keeps red roofs and awnings out of the HUD warning area.
+    var cityLegs=[
+        {start:[-867.68,2281.37], next:[-869,2278]},      // Teleport stairs.
+        {start:[-937.3,2227.9], next:[-925.9,2233.1]},    // City gate to Guild.
+        {start:[-913.51,2232.67], next:[-920,2237]}        // Guild back to the gate.
+    ];
     function atCityDeparture(o,target) {
         if(!o||!o.map||o.map.map!=='Teyvat'||target.map!=='Teyvat')return false;
-
-        // The dialogue camera ends under the awning. Look down the street
-        // before turning away from Katheryne so we can keep the paving in view.
-        if(Math.hypot(target.x+920,target.y-2237)<1)
-            return Math.hypot(o.map.x+913.51,o.map.y-2232.67)<=2;
-
-        if(!(Math.hypot(o.map.x+867.68,o.map.y-2281.37)<2))return false;
-        // The west path starts behind us. Set the pitch to see the steps
-        // before turning around. Yaw is still measured at each waypoint.
-        return Math.hypot(target.x+869,target.y-2278)<1||
-            Math.hypot(target.x+882.15,target.y-2262.4)<1&&Math.abs(waypointHeadingError(o.map,target))<=8;
+        function distance(p,point){return Math.hypot(p.x-point[0],p.y-point[1]);}
+        var onStreet=cityLegs.some(leg=>distance(o.map,leg.start)<=2&&distance(target,leg.next)<1);
+        // Older itineraries walk directly from the teleport toward the fountain.
+        return onStreet||distance(o.map,fountainDescent[0])<2&&distance(target,fountainDescent[1])<1&&
+            Math.abs(waypointHeadingError(o.map,target))<=8;
     }
     // Inner district measured on City_102. These bounds permit a stationary
     // camera look only. A new ground scan still has to authorize movement.
@@ -146,13 +144,12 @@ var ActOneMission = (function () {
             Array.isArray(items)&&items.length>0&&items.every(c=>c&&Number.isFinite(c.y)&&c.y>=30&&c.y<=540))return true;
         // At the guild stairs, two turns can leave the sunset stalls centered.
         // The same stationary-pair and threat checks also apply to this downward look.
-        if(Math.hypot(p.x+918,p.y-2235)<=7 && Math.hypot(target.x+920,target.y-2237)<=1) {
-            return p.map==='Teyvat' && target.map==='Teyvat' && Math.abs(waypointHeadingError(p,target))<=12 &&
-                Array.isArray(items) && items.length>0 && items.every(c=>c.y>=30 && c.y<=540);
-        }
-        return p.map==='Teyvat'&&(Math.hypot(p.x+867.68,p.y-2281.37)<=5||nearPath(p,fountainDescent))&&
-            target.map==='Teyvat'&&Math.hypot(target.x+882.15,target.y-2262.4)<=1&&
-            Math.abs(waypointHeadingError(p,target))<=8&&Array.isArray(items)&&items.length>0&&
+        if(Math.hypot(p.x+918,p.y-2235)<=7 && Math.hypot(target.x+920,target.y-2237)<=1 &&
+                p.map==='Teyvat' && target.map==='Teyvat' && Math.abs(waypointHeadingError(p,target))<=12 &&
+                Array.isArray(items) && items.length>0 && items.every(c=>c&&c.y>=30 && c.y<=540))return true;
+        var facingFountain=p.map==='Teyvat'&&(Math.hypot(p.x+867.68,p.y-2281.37)<=5||nearPath(p,fountainDescent))&&
+            target.map==='Teyvat'&&Math.hypot(target.x+882.15,target.y-2262.4)<=1&&Math.abs(waypointHeadingError(p,target))<=8;
+        return (atCityDeparture(o,target)||facingFountain)&&Array.isArray(items)&&items.length>0&&
             items.every(c=>c.y>=30&&c.y<900&&(c.y<400&&c.width<=24&&c.height<=10||
                 c.width<=8&&c.height<=7||c.width<=40&&c.height<=20&&c.rectangularity<=.5&&
                 Math.abs(Math.hypot(c.x-960,c.y-540)-495)>55));

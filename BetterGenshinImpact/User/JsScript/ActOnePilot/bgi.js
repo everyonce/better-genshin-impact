@@ -16,14 +16,47 @@ function actTwoCampLevelLabel(rows,pos,scan,arrow,candidates){
             r.width>=15&&r.width<=100&&r.x+r.width<=695&&r.height>=8&&r.height<=38&&r.y>=230&&r.y<315));
 }
 function actTwoGroundObjectiveRows(rows){return rows.length&&rows.every(r=>Number.isFinite(r.x)&&Number.isFinite(r.y)&&Number.isFinite(r.width)&&r.x>=350&&r.x+r.width<=695&&r.y>=230&&r.y<315)?[]:rows;}
+// The tracker crop can cut through a floating name. Identify the name and
+// its centered <title> in the full capture before excluding any crop rows.
+// A separate quest, overlapping text or a second NPC leaves the tracker intact.
+function overheadLabelOnly(rows,screen) {
+    if(!Array.isArray(screen)||!rows.length||rows.length>2)return false;
+    function valid(r){
+        return r&&[r.x,r.y,r.width,r.height].every(Number.isFinite)&&r.width>0&&r.height>0&&typeof r.text==='string';
+    }
+    if(!screen.every(valid)||!rows.every(valid))return false;
+    var labels=screen.filter(r=>r.x+r.width>65&&r.x<695&&r.y+r.height>=230&&r.y<315);
+    if(labels.length!==2)return false;
+    var titles=labels.filter(r=>/^<[^<>]+>$/.test(r.text)&&r.x>=250&&r.x+r.width<=695&&
+        r.y>=230&&r.y+r.height<=315);
+    if(titles.length!==1)return false;
+    var title=titles[0];
+    var names=labels.filter(r=>r.y<title.y&&Math.abs(r.y+r.height-title.y)<=8&&
+        r.x>=250&&r.y>=175&&Math.abs(r.x+r.width/2-title.x-title.width/2)<=4);
+    if(names.length!==1)return false;
+
+    // Compare the visible edges of each box in screen pixels. Only a name
+    // clipped at the top of the crop can disagree with the full-screen text.
+    function sameBox(r,label){
+        return Math.abs(r.x-label.x)<=5&&Math.abs(r.x+r.width-label.x-label.width)<=5&&
+            Math.abs(r.y-Math.max(230,label.y))<=3&&Math.abs(r.y+r.height-label.y-label.height)<=3;
+    }
+    var matches=rows.filter(r=>r.text===title.text&&sameBox(r,title));
+    if(matches.length!==1)return false;
+    var name=names[0];
+    return rows.every(r=>r===matches[0]||sameBox(r,name)&&(name.y<230||r.text===name.text));
+}
 // Marjorie's overhead title can fall inside the wide OCR crop to the right of
 // the quest tracker. Observing, looking and walking must use the same bounds.
-function actOneTrackerRows(rows,request,regionalAction) {
+function actOneTrackerRows(rows,request,regionalAction,screen,pos) {
     var patrol=request&&request.objective==='Explore for Adventure Rank'&&
         (request.mission==='navigation'&&request.requireMeasuredGround===true||
          request.mission==='questStep'&&request.step==='explorationWaypointRelook');
-    if(regionalAction||patrol||request&&(request.mission==='observe'||request.step==='actTwoWorldMap'))
+    if(regionalAction||patrol||request&&(request.mission==='observe'||request.step==='actTwoWorldMap')) {
+        if(pos&&pos.map==='Teyvat'&&Number.isFinite(pos.x)&&Number.isFinite(pos.y)&&overheadLabelOnly(rows,screen))
+            return [];
         return actTwoGroundObjectiveRows(rows);
+    }
     return rows;
 }
 function actTwoWindSealAmberGround(rows,h){const p=h&&h.health;return !!(h&&h.groundControls&&!h.climbing&&!h.auto&&!h.journal&&!h.bigMap&&!h.dialogueReady&&!h.choice&&p&&p.max===1733&&p.current>=1733*.85&&p.current<=1733&&rows.some(r=>String(r.text).replace(/\s/g,'')==='EyeoftheStorm'&&r.x>=800&&r.x<=900&&r.y<=45)&&rows.some(r=>r.text.trim()==='Restless Pure Elemental'&&r.x>=800&&r.x<=900&&r.y>=40&&r.y<=75)&&rows.some(r=>/^Lv\.?\s*9$/.test(r.text.trim())&&r.x>=680&&r.x<=730&&r.y>=65&&r.y<=100)&&actTwoOriginalAccount(rows));}
@@ -164,7 +197,7 @@ function actOneCanonicalUidRows(rows) {
     // labels, the same complete digits, nearly identical edges and the two distinct OCR heights.
     var labels=ids.map(r=>/^UID: *([0-9]{9,10})$/.exec(r.text.trim()));
     if(!labels[0]||!labels[1]||labels[0][1]!==labels[1][1]||
-        Math.abs(a.x-b.x)>5||Math.min(a.height,b.height)>18||Math.max(a.height,b.height)<1.5*Math.min(a.height,b.height))return rows;
+        Math.abs(Math.round(a.x)-Math.round(b.x))>5||Math.min(a.height,b.height)>18||Math.max(a.height,b.height)<1.5*Math.min(a.height,b.height))return rows;
     var shorter=a.height<b.height?a:b;
     return rows.filter(r=>r!==shorter);
 }
@@ -10915,7 +10948,7 @@ function createActOneAdapter(sessionId,options) {
                     if(skewerDigits.length===1&&String(skewerDigits[0].text).trim()==='1'&&skewerDigits[0].x/3+1105>1125&&skewerDigits[0].x/3+1105<1165&&skewerDigits[0].y/3+590>605&&skewerDigits[0].y/3+590<655)foodQuantity={value:1,source:'scaled-same-frame',frameId:frame};
                 }
                 var regionalAction=regionalObservation&&JSON.parse(file.readTextSync('act-two-field-request.json')).mode==='actions';
-                var trackerRows=actOneTrackerRows(objectiveRows,request,regionalAction);
+                var trackerRows=actOneTrackerRows(objectiveRows,request,regionalAction,rows,pos);
                 var groundObjectiveIgnored=trackerRows.length!==objectiveRows.length?objectiveRows:[];
                 objectiveRows=trackerRows;
                 var hud = { foodQuantity:foodQuantity, auto:auto, climbing:climbing, groundControls:actOneGroundControlEvidence(rows), enemyBars: groundEnemyRequested ? [] : (combatRetreatObservation||combatHealObservation) ? readEnemyBars(img,rows,'any',true) : combatObjective ? readEnemyBars(img, rows) : request&&/^falcon(Combat|AmberCombat|Ranged|Engage)$/.test(request.step) ? readEnemyBars(img,rows,4) : request&&request.mission==='questStep'&&/^wolf(Combat|RecoveryCombat|CryoWait|CharactersOpen|WitnessAction|SpikeCrossFirst|SpikeCrossSecond|PlatformObserve|DefensiveCryo|Forward|ForwardFine|Advance|Right|Left|LookRight|LookLeft|LookDown|LookUp|Pause|Continue|Info|OpeningDialogue|KaeyaSkill|TurretPass|ChestInteract|LootInteract|ConsoleInteract|ApproachEnemy)$/.test(request.step)&&hp&&!auto&&!journal&&!bigMap ? readEnemyBars(img,rows,5) : [], aerialBossVisible:aerialBossVisible, aerialBoss:aerialBoss, slimeTarget: tutorialStep === 'aimSlime' ? readSlime(img) : null, tutorialStep: tutorialStep, characterAcquired: acquired.length === 1 ? acquired[0].text.trim() : null, dialogueReady: dialogueReady, choice: auto && choice, journal: journal, bigMap: bigMap,

@@ -116,6 +116,9 @@ test('recenter before approaching the camp from the gate',async()=>{
 for(const [name,x,y,angle,tx,ty,selected,fragment] of [
     ['Katheryne under the canopy',-913.6,2233.7,64,-913.51,2232.67,'Katheryne'],
     ['leaving the guild',-914.1875,2233.36,328,-920,2237,'Katheryne'],
+    ['a second look under the canopy',-914.6,2232.8,154,-920,2237,'Katheryne',
+        {x:495.5,y:424,width:5,height:6,rectangularity:0}],
+    ['arriving from the bridge',-937.7,2227.4,228.5,-925.9,2233.1],
     ['NPC by the oven',-872.8,2275.2,54,-882.15,2262.4,'Mikhail'],
     ['Alfry',-844.9,2224.4,48.5,-852,2225,'Alfry'],
     ['the banner by the windmill',-832.1,2215.7,105,-830.4,2207.31],
@@ -137,6 +140,12 @@ for(const [name,x,y,angle,tx,ty,selected,fragment] of [
             f.ocr.push({text:'F',x:1094,y:518,height:42},{text:selected,x:1211,y:519,height:43});
         }
         return f;
+    }
+    if(name==='arriving from the bridge'){
+        const sun=(i,t)=>desk(i,t,'clear');
+        const approach=gridRun(sun(58,1000),sun(59,1160),sun(60,1500),req);
+        assert.equal((await approach.result).measuredClear,true);
+        assert.deepEqual(approach.inputs,['lower']);
     }
     if(name==='leaving the guild'){
         // The camera faced Katheryne at 228 degrees after saying goodbye.
@@ -178,10 +187,15 @@ for(const [name,x,y,angle,tx,ty,selected,fragment] of [
         }
     }
 });
-test('stationary sunset at the city teleport can lower the view but never walk from roof fragments',async()=>{
-    const req={...grid,waypoints:[{map:'Teyvat',x:-882.15,y:2262.4}]};
+for(const [name,x,y] of [['fountain',-882.15,2262.4],['curb',-869,2278]])
+test('get a clear view after the city teleport before walking toward the '+name,async()=>{
+    const req={...grid,waypoints:[{map:'Teyvat',x,y}]};
     function city(id,time,state){
-        const f=gridFrame(id,time,53,state);Object.assign(f.map,{x:-867.68,y:2281.37});return f;
+        const f=gridFrame(id,time,53,state);
+        Object.assign(f.map,{x:-867.68,y:2281.37});
+        // Red roof above the two Fatui at sunset.
+        f.hud.enemyBarDiagnostic.fieldCandidates=[{x:1121,y:232,width:6,height:4,rectangularity:.75}];
+        return f;
     }
     for(const state of ['clear','threat','ambiguous']){
         const x=gridRun(city(58,1000),city(59,1160),city(60,1400,state),req);
@@ -207,7 +221,9 @@ test('stationary sunset at the city teleport can lower the view but never walk f
     const moved=gridRun(start,city(59,1160),city(60,1400,'clear'),req);
     assert.equal((await moved.result).measuredClear,true);
     diagonal.x=1448; // A possible warning on the HUD ring still vetoes the look.
-    const stopped=gridRun(start,city(59,1160),null,req);
+    const pair=city(59,1160);
+    if(name==='curb')start.map.cameraAngle=pair.map.cameraAngle=69;
+    const stopped=gridRun(start,pair,null,req);
     assert.equal((await stopped.result).turnSent,false);assert.deepEqual(stopped.inputs,[]);
 });
 test('wait for the idle heading to settle beside the fruit stand',async()=>{

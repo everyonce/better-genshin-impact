@@ -38,16 +38,20 @@ class TeleportRouteTests(unittest.TestCase):
         path = Path(route_tool.__file__).with_name('routes') / 'mondstadt-underpass-to-katheryne.json'
         return json.loads(path.read_text(encoding='utf8'))
 
-    def test_windmill_route_clears_the_banner_post(self):
+    def test_windmill_route_clears_both_banner_posts(self):
         route = self.windmill_route()
-        points = [complex(p['x'], p['y']) for p in [route['startNear'], *route['waypoints'][:4]]]
-        # Kaeya stopped against the post here in frame 442. Include the space
-        # between waypoints so the route can't cut the corner through that spot.
-        stopped = complex(-864.4, 2276.4)
-        for start, end in zip(points, points[1:]):
-            fraction = ((stopped - start) / (end - start)).real
-            closest = start + min(1, max(0, fraction)) * (end - start)
-            self.assertGreater(abs(stopped - closest), 3, f'{start} to {end}')
+        points = [complex(p['x'], p['y']) for p in [route['startNear'], *route['waypoints']]]
+        posts = [
+            complex(-864.4, 2276.4),  # Collision at the teleport stairs in frame 442.
+            complex(-904, 2205),     # Market flagpole, estimated from two views of its base.
+        ]
+        for post in posts:
+            with self.subTest(post=post):
+                # Include the space between waypoints so Kaeya can't cut the corner.
+                for start, end in zip(points, points[1:]):
+                    fraction = ((post - start) / (end - start)).real
+                    closest = start + min(1, max(0, fraction)) * (end - start)
+                    self.assertGreater(abs(post - closest), 3, f'{start} to {end}')
 
     def test_look_down_the_path_before_stepping_off_the_city_waypoint(self):
         curb = self.windmill_route()['waypoints'][0]

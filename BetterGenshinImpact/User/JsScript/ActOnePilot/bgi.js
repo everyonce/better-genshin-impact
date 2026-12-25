@@ -10804,9 +10804,13 @@ function createActOneAdapter(sessionId,options) {
                     // The runtime clones this capture before returning. Its owned copy
                     // can encode while this thread recognizes the same immutable frame.
                     var schedule0=Date.now();
-                    pngPending=Promise.resolve(file.writeImageAsync(png,img.srcMat)).then(
-                        function(saved){return {saved:saved===true};},
-                        function(error){return {saved:false,error:String(error&&error.message||error)};});
+                    var timedWrite=typeof file.writeImageWithTimingAsync==='function';
+                    var writeTask=timedWrite?file.writeImageWithTimingAsync(png,img.srcMat):file.writeImageAsync(png,img.srcMat);
+                    pngPending=Promise.resolve(writeTask).then(function(reply){
+                        if(!timedWrite)return {saved:reply===true};
+                        var measured=JSON.parse(reply);
+                        return {saved:measured.saved===true,elapsedMs:measured.elapsedMs};
+                    }).catch(error=>({saved:false,error:String(error&&error.message||error)}));
                     pngScheduleMs=Date.now()-schedule0;pngWriteMode='overlapped';
                 }
                 var o0 = Date.now(), rows = actOneCanonicalUidRows(actOneJoinStatueGuide(readRows(img, 0, 0, 1920, 1080)));
@@ -11395,6 +11399,7 @@ function createActOneAdapter(sessionId,options) {
                     // With overlap, pngWriteMs counts only copy/schedule plus the final wait,
                     // not background encoding time hidden behind recognition.
                     timings: { mapDiagnostic:mapDiagnostic, captureMs: captureMs, ocrMs: ocrMs, ocrFindMultiMs:ocrPrimitiveMs, ocrReadCount:ocrReadCount, fullOcrMs: fullOcrMs, reviveStockOcrMs:reviveStockOcrMs, healthOcrMs: healthOcrMs, objectiveOcrMs: objectiveOcrMs, controlOcrMs:controlOcrMs, cooldownOcrMs:cooldownOcrMs, spikeSurfaceMs:spikeSurfaceMs, levelPanelOcrMs:levelPanelOcrMs, interactionOcrMs:interactionOcrMs, objectiveSource: reusedObjectiveRows ? 'fullFrame' : 'crop', pngWriteMs: pngMs, pngWriteMode:pngWriteMode, pngScheduleMs:pngScheduleMs, pngWaitMs:pngWaitMs, mapMs: mapMs, templateMapSource: templateMapSource, totalMs: Date.now() - t0 } };
+                if(pngResult&&pngResult.elapsedMs)lastObservation.timings.screenshotMs=pngResult.elapsedMs;
                 if(inventoryUiOnly) {
                     lastObservation.uiObservation={version:1,kind:'inventory-ui-only-v1',
                         mapOmitted:true,orientationOmitted:true,observationStartedAtUnixMs:t0};

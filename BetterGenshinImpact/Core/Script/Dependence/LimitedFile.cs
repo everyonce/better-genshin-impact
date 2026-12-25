@@ -468,7 +468,10 @@ public class LimitedFile(string rootPath)
     /// <param name="path">文件路径</param>
     /// <param name="mat">OpenCV Mat对象</param>
     /// <returns>是否写入成功</returns>
-    public bool WriteImageSync(string path, Mat mat)
+    public bool WriteImageSync(string path, Mat mat) => WriteImage(path, mat, null);
+
+    /// <summary>All callers use the same encoder, immutable-path checks and storage quotas.</summary>
+    private bool WriteImage(string path, Mat mat, CaptureWriteTiming? timing)
     {
         try
         {
@@ -492,8 +495,10 @@ public class LimitedFile(string rootPath)
             {
                 // Admission control runs before encoding and again for the exact payload.
                 CaptureStorageBudget.Check(Path.Combine(rootPath, "observations"), CaptureStorageBudget.FrameReserveBytes);
+                timing?.Finished("preflight");
                 Cv2.ImEncode(".png", mat, out var encoded);
-                _captureWriter.Write(rootPath, path, encoded);
+                timing?.Finished("encode");
+                _captureWriter.Write(rootPath, path, encoded, timing: timing);
             }
             else Cv2.ImWrite(path, mat);
             return true;
@@ -511,16 +516,30 @@ public class LimitedFile(string rootPath)
     /// publishing a proof that references its path. Capacity or storage refusal returns false.
     /// Existing path, immutable evidence, and storage-budget rules still apply.
     /// </summary>
-    public async Task<bool> WriteImageAsync(string path, Mat mat)
+    public Task<bool> WriteImageAsync(string path, Mat mat) => QueueImage(path, mat, null);
+
+    /// <summary>Return the write result and timings for this particular screenshot to the script.</summary>
+    public async Task<string> WriteImageWithTimingAsync(string path, Mat mat)
+    {
+        var timing = new CaptureWriteTiming();
+        var saved = await QueueImage(path, mat, timing).ConfigureAwait(false);
+        return timing.Report(saved);
+    }
+
+    /// <summary>Share the bounded worker and refusal handling with unmeasured writes.</summary>
+    private async Task<bool> QueueImage(string path, Mat mat, CaptureWriteTiming? timing)
     {
         try
         {
-            // Validate before allocating a native image; WriteImageSync validates again
+            // Validate before allocating a native image. WriteImage validates again
             // on the worker and retains the existing encoding and evidence guarantees.
             var validatedPath = NormalizePath(EnsureImageExtension(path));
             if (!IsValidImagePath(validatedPath)) return false;
-            return await _imageWriteQueue.TryWriteAsync(mat, snapshot => WriteImageSync(path, snapshot))
-                .ConfigureAwait(false);
+            return await _imageWriteQueue.TryWriteAsync(mat, snapshot =>
+            {
+                timing?.Finished("dispatch");
+                return WriteImage(path, snapshot, timing);
+            }).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

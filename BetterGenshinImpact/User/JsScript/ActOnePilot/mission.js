@@ -731,6 +731,7 @@ var ActOneMission = (function () {
         var began = api.now(), initialHealth = observation.hud.health, totalInputMs = 0, turns = 0, movements = 0;
         var current = observation, afterForward = null, stalled = 0, turnAttempts = 0, jumpRecoveries = 0, climbReleases=0, climbSteps=0, climbEpisodeSteps=0, climbLimit=null, climbIsVerified=false, waypointIndex=0;
         var lastMeasured=null, refreshFrames=[], fountainFrames=[], burstFrames=[];
+        var namedAccountRefresh=null;
         var archTrack=[];
         var strafeProof=[];
         var mapFixes=[];
@@ -902,6 +903,7 @@ var ActOneMission = (function () {
             if (refreshFrames.length) result.passiveGroundRefreshFrames=refreshFrames.slice();
             if (fountainFrames.length) result.fountainRecheckFrames=fountainFrames.slice();
             if (burstFrames.length) result.burstRecheckFrames=burstFrames.slice();
+            if (namedAccountRefresh) result.namedAccountRefresh=namedAccountRefresh;
             if (mapFixes.length) result.mapFixes=mapFixes;
             if (reason==='Clear ground capture expired after passive refresh')
                 result.expiredGroundCapture={frameId:current.frameId,capturedAt:current.hud.captureStamp.capturedAt,checkedAt:api.now()};
@@ -1082,15 +1084,37 @@ var ActOneMission = (function () {
                 var namedDistance = namedFinal ? Math.hypot(current.map.x-target.x,current.map.y-target.y) : Infinity;
                 var namedSelected = namedFinal && namedNpcPrompt(current, request.talkTo).selected;
                 if (namedFinal && (namedSelected || namedDistance <= 5)) {
-                    if (current.session !== request.session || !namedDialogueAccount(current, request.expectedUid) ||
+                    var unsafeApproach='Named NPC approach requires fresh same-account safe ground';
+                    if (current.session !== request.session ||
                         current.map.map !== target.map || current.hud.world !== true || current.hud.groundControls !== true ||
                         current.hud.climbing || current.hud.unknownHud || current.hud.loading || current.hud.lowHealth ||
                         current.hud.auto || current.hud.choice || current.hud.dialogueReady || current.hud.journal ||
                         current.hud.bigMap || current.hud.tutorialStep || !validHealth(current.hud.health) ||
                         current.hud.health.current/current.hud.health.max < .6)
-                        return stop('Named NPC approach requires fresh same-account safe ground');
+                        return stop(unsafeApproach);
                     var approachStop = groundScanStopReason(current,api.now());
                     if (approachStop) return stop(approachStop);
+                    if (!namedDialogueAccount(current,request.expectedUid)) {
+                        // OCR can report the same ID with different bounding boxes.
+                        // Look again without input. Require a unique read on the new
+                        // image before re-evaluating arrival at the same NPC.
+                        if (!namedSelected || namedDistance>5 || namedAccountRefresh ||
+                            !namedDialogueAccount(current,request.expectedUid,2))
+                            return stop(unsafeApproach);
+                        if (api.now()+150>=began+request.deadlineMs)return stop('Navigation deadline reached');
+                        api.checkStop();
+                        await api.sleep(150);
+                        api.checkStop();
+                        var again=await observe();
+                        namedAccountRefresh=[current.frameId,again&&again.frameId];
+                        if (!relookField(again,request,api.now(),false) || again.frameId<=current.frameId ||
+                            again.hud.captureStamp.capturedAt<=current.hud.captureStamp.capturedAt ||
+                            Math.hypot(again.map.x-current.map.x,again.map.y-current.map.y)>.6 ||
+                            groundScanStopReason(again,api.now()) || !namedNpcPrompt(again,request.talkTo).selected)
+                            return stop(unsafeApproach);
+                        current=again;
+                        continue;
+                    }
                     if (namedSelected) { afterForward=null; stalled=0; break; }
                 }
                 if(current.hud.interact&&request.objective==='Enter the Knights of Favonius Headquarters') return stop('Interaction available');
@@ -1304,6 +1328,7 @@ var ActOneMission = (function () {
         if (refreshFrames.length) arrival.passiveGroundRefreshFrames=refreshFrames.slice();
         if (fountainFrames.length) arrival.fountainRecheckFrames=fountainFrames.slice();
         if (burstFrames.length) arrival.burstRecheckFrames=burstFrames.slice();
+        if (namedAccountRefresh) arrival.namedAccountRefresh=namedAccountRefresh;
         if (mapFixes.length) arrival.mapFixes=mapFixes;
         return arrival;
         } finally {
@@ -1478,11 +1503,11 @@ var ActOneMission = (function () {
             Math.abs(labels[0].y + labels[0].height / 2 - prompts[0].y - prompts[0].height / 2) < 25};
     }
     // Match the account on the actual frame used for input, including after a scene transition.
-    function namedDialogueAccount(frame, uid) {
+    function namedDialogueAccount(frame, uid, count=1) {
         var matches = (frame.ocr || []).filter(function(row) {
             return row.x > 1600 && row.y > 1020 && /^(?:UID)?[: ]*[0-9]{9,10}$/.test(row.text.trim());
         });
-        return matches.length === 1 && matches[0].text.trim().replace(/^(?:UID)?[: ]*/, '') === uid;
+        return matches.length === count && matches.every(row=>row.text.trim().replace(/^(?:UID)?[: ]*/, '') === uid);
     }
     // An arrival may already have triggered the conversation. If still in the field, interact once
     // only with the requested label aligned to the active F key, then witness that NPC's greeting.

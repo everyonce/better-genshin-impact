@@ -1,5 +1,8 @@
 using BetterGenshinImpact.Core.Script.Dependence;
 using Xunit;
+using BetterGenshinImpact.Core.Script;
+using Microsoft.ClearScript.V8;
+using OpenCvSharp;
 using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
@@ -202,12 +205,43 @@ public sealed class CaptureStorageTests : IDisposable
         Assert.True(File.Exists(Frame(320)));
     }
 
+    /// <summary>Timings in a receipt describe the same immutable, completed PNG.</summary>
+    [Fact]
+    public async Task ScriptCanReadScreenshotTimings()
+    {
+        using var source = new Mat(2, 2, MatType.CV_8UC1, new Scalar(27));
+        await ScriptExecution.ExecuteAsync(_ =>
+        {
+            var js = new V8ScriptEngine(V8ScriptEngineFlags.UseCaseInsensitiveMemberBinding
+                | V8ScriptEngineFlags.EnableTaskPromiseConversion);
+            js.AddHostObject("file", new LimitedFile(_root));
+            js.AddHostObject("image", source);
+            return js;
+        }, js => js.Evaluate("""
+            (async () => {
+                const write = file.writeImageWithTimingAsync('observations/session/frame-0001.png', image);
+                image.dispose();
+                const {saved, elapsedMs} = JSON.parse(await write);
+                if (saved !== true) throw Error('PNG was refused');
+                for (const step of ['dispatch','preflight','encode','lock','rotation','quota','hash','write','register','completion']) {
+                    if (!(Number.isFinite(elapsedMs[step]) && elapsedMs[step] >= 0)) throw Error(step);
+                }
+            })()
+            """), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(15));
+        using var written = Cv2.ImRead(Frame(1), ImreadModes.Grayscale);
+        Assert.Equal((byte)27, written.At<byte>(0, 0));
+    }
+
     [Fact]
     public void UnregisteredEvidenceCannotExpandTheImageByteCap()
     {
-        using (var image = File.Create(Frame(9999))) image.SetLength(CaptureRetention.RecentBytes + CaptureRetention.PinnedBytes);
+        var archive = Directory.CreateDirectory(Path.Combine(_root, "observations", "archived", "session"));
+        var unknown = Path.Combine(archive.FullName, "frame-9999.PNG");
+        using (var image = File.Create(unknown)) image.SetLength(CaptureRetention.RecentBytes + CaptureRetention.PinnedBytes);
+        File.SetAttributes(unknown, FileAttributes.Hidden);
+        using var reader = new FileStream(unknown, FileMode.Open, FileAccess.Read, FileShare.None);
         Assert.Throws<IOException>(() => new CaptureImageWriter().Write(_root, Frame(1), [1], Plenty));
-        Assert.True(File.Exists(Frame(9999)));
+        Assert.True(File.Exists(unknown));
         Assert.False(File.Exists(Frame(1)));
     }
 

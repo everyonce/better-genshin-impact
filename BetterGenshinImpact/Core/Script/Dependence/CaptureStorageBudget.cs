@@ -18,38 +18,47 @@ internal static class CaptureStorageBudget
         int count = 0;
         if (Directory.Exists(root))
         {
-            AssertOrdinaryPath(root);
-            // Enumerate explicitly so reparse-point directories are rejected before descent.
-            void Visit(string directory)
+            VisitFiles(root, file =>
             {
-                // On Windows the directory enumeration supplies attributes and length together.
-                // A file can be renamed immediately afterwards; its enumerated size still counts.
-                foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
-                {
-                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                        throw new IOException("Capture evidence must not traverse a reparse point.");
-                    if (entry is DirectoryInfo child)
-                    {
-                        try
-                        {
-                            AssertOrdinaryPath(child.FullName);
-                            Visit(child.FullName);
-                        }
-                        catch (FileNotFoundException) { /* Removed between enumeration and descent. */ }
-                        catch (DirectoryNotFoundException) { /* Directory was concurrently retired. */ }
-                    }
-                    else
-                    {
-                        bytes = checked(bytes + ((FileInfo)entry).Length);
-                        if (++count >= MaxFiles || bytes > maxBytes - pendingBytes)
-                            throw new IOException("Capture storage limit reached; archive reviewed evidence before restarting.");
-                    }
-                }
-            }
-            Visit(root);
+                bytes = checked(bytes + file.Length);
+                if (++count >= MaxFiles || bytes > maxBytes - pendingBytes)
+                    throw new IOException("Capture storage limit reached; archive reviewed evidence before restarting.");
+            });
         }
         var free = availableBytes?.Invoke() ?? new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace;
         CheckUsage(bytes, count, pendingBytes, free, maxBytes);
+    }
+
+    /// <summary>Visit the actual files, including unregistered evidence, using their directory metadata.</summary>
+    internal static void VisitFiles(string root, Action<FileInfo> inspect)
+    {
+        AssertOrdinaryPath(root);
+        // Enumerate explicitly so reparse-point directories are rejected before descent.
+        void Visit(string directory)
+        {
+            // On Windows the directory enumeration supplies attributes and length together.
+            // A file can be renamed immediately afterwards; its enumerated size still counts.
+            foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+            {
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Capture evidence must not traverse a reparse point.");
+                if (entry is DirectoryInfo child)
+                {
+                    try
+                    {
+                        AssertOrdinaryPath(child.FullName);
+                        Visit(child.FullName);
+                    }
+                    catch (FileNotFoundException) { /* Removed between enumeration and descent. */ }
+                    catch (DirectoryNotFoundException) { /* Directory was concurrently retired. */ }
+                }
+                else
+                {
+                    inspect((FileInfo)entry);
+                }
+            }
+        }
+        Visit(root);
     }
 
     internal static void CheckUsage(long bytes, int count, long pendingBytes, long free, long maxBytes = MaxBytes)

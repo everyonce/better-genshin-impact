@@ -192,12 +192,12 @@ internal sealed class CaptureRetention(string root)
                 // Preserving such files must never silently expand the retention limit.
                 long actualBytes = 0;
                 int actualFrames = 0;
-                foreach (var image in Directory.EnumerateFiles(Path.Combine(root, "observations"), "*.png", SearchOption.AllDirectories))
+                CaptureStorageBudget.VisitFiles(Path.Combine(root, "observations"), file =>
                 {
-                    CaptureStorageBudget.AssertOrdinaryPath(image);
-                    actualBytes += new FileInfo(image).Length;
+                    if (!file.Extension.Equals(".png", StringComparison.OrdinalIgnoreCase)) return;
+                    actualBytes = checked(actualBytes + file.Length);
                     actualFrames++;
-                }
+                });
                 // A changed/locked old entry can survive the ordinary sweep. Do not
                 // let that one entry prevent retiring other owned, unchanged frames
                 // when admitting the next capture. Preserve pins and the newest two.

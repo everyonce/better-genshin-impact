@@ -1207,7 +1207,7 @@ test('a hostile during inventory exit reports a protected zero-waypoint interrup
 
 const katheryne = {map:'Teyvat',x:-913.51,y:2232.67};
 const shortOfBooth = {map:'Teyvat',x:-913.171875,y:2234.4805}; // Last measured position in city-katheryne-01.
-async function boothApproach({named=true,waypoints=[katheryne],start=shortOfBooth,change=()=>{}}={}) {
+async function boothApproach({named=true,waypoints=[katheryne],start=shortOfBooth,reread,change=()=>{}}={}) {
     let now=8000, frameId=2;
     const moves=[];
     const plan={...request,waypoints,...(named?{talkTo:'Katheryne',expectedUid:'693306810'}:{})};
@@ -1223,6 +1223,13 @@ async function boothApproach({named=true,waypoints=[katheryne],start=shortOfBoot
         forward:async ms=>{moves.push(ms);now+=ms;},
         rotate:()=>assert.fail('unexpected turn'),keyPress:()=>assert.fail('navigation attempted interaction')};
     const result=await mission.runNavigation(plan,{hud:{}},api,async()=>{
+        if(reread){
+            assert.deepEqual(moves,[]);
+            assert.equal(frameId,3);
+            const fresh=readWorld(start);
+            reread(fresh);
+            return fresh;
+        }
         assert.ok(moves.length===1,'extra movement after the close approach');
         return readWorld({...katheryne,y:katheryne.y+.54});
     });
@@ -1251,6 +1258,37 @@ test('only the exact selected name ends the final approach early; navigation nev
         o=>{prompt(o,'Katheryne');o.hud.enemyBarObservation.state='threat';}]){
         const {result,moves}=await boothApproach({change});assert.equal(result.status,'stopped');assert.deepEqual(moves,[]);
     }
+});
+test('at the named NPC, reread an ambiguous double OCR result while stationary',async()=>{
+    function scene(atGuild){
+        atGuild.hud.interact=true;
+        atGuild.ocr.push({text:'F',x:1096,y:520,height:30},{text:'Katheryne',x:1211,y:517,height:30});
+    }
+    function duplicate(o){
+        scene(o);
+        const digits=o.ocr[0].text.match(/\d+/)[0];
+        Object.assign(o.ocr[0],{x:1681+1/3,y:1053,width:179,height:12});
+        o.ocr.push({text:digits,x:1728,y:1046,width:138,height:34});
+    }
+
+    const arrival=await boothApproach({change:duplicate,reread:scene});
+    assert.equal(arrival.result.status,'arrived');
+    assert.deepEqual(arrival.result.namedAccountRefresh,[2,3]);
+    assert.deepEqual(arrival.moves,[]);
+    for(const unresolved of [duplicate,
+        o=>{scene(o);o.session='other';},o=>{scene(o);o.map.x+=1;},
+        o=>{scene(o);o.hud.enemyBarObservation.state='threat';},
+        o=>{scene(o);o.ocr[0].text+='0';},o=>{scene(o);o.hud.captureStamp.capturedAt-=200;},()=>{}]){
+        const {result,moves}=await boothApproach({change:duplicate,reread:unresolved});
+        assert.equal(result.status,'stopped');
+        assert.deepEqual(result.namedAccountRefresh,[2,3]);
+        assert.deepEqual(moves,[]);
+    }
+
+    // Disagreeing reads cannot start this recovery.
+    const bad=await boothApproach({change:o=>{duplicate(o);o.ocr[0].text+='0';}});
+    assert.equal(bad.result.status,'stopped');
+    assert.deepEqual(bad.moves,[]);
 });
 test('named navigation requires an exact NPC and UID, and ordinary navigation keeps its existing schema',()=>{
     const validate=r=>engine.validate(r,request.session,request.expectedFrameId,{},request.createdAt);

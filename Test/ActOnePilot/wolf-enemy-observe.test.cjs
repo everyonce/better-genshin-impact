@@ -130,6 +130,7 @@ async function observeStep(step, missionName='questStep', options={}) {
     };
   }
   if(options.pngDelay)context.file.writeImageAsync=async()=>{now+=options.pngDelay;return true;};
+  if(options.measuredWrite)context.file.writeImageWithTimingAsync=async()=>options.measuredWrite;
   vm.runInNewContext(source,context);
   const adapter=context.createActOneAdapter(7,options.adviser?{gpuAdviserIdentity:options.adviser.identity}:
     options.inventoryUiOnly?{inventoryUiOnlyV1:true}:undefined);
@@ -210,6 +211,16 @@ test('search near the last ground fix while standing between patrol legs',async(
     f=>f.session='old', f=>f.hud.world=false, f=>f.frameId--, f=>f.hud.health.current--,
     f=>f.ocr=[], f=>f.hud.captureStamp.capturedAt-=6000
   ])assert.deepEqual((await run(change,measured)).searches,[global]);
+});
+
+test('the measured writer must confirm the image was saved before observing',async()=>{
+  const elapsedMs={dispatch:3,encode:130};
+  const opts={redPixels:0,pngDelay:37};
+  const ok=await measure({...opts,measuredWrite:JSON.stringify({saved:true,elapsedMs})});
+  assert.deepEqual(ok.observation.timings.screenshotMs,elapsedMs);
+  for(const measuredWrite of ['truncated','null','{"saved":"false"}','{"elapsedMs":{}}']){
+    await assert.rejects(measure({...opts,measuredWrite}),/PNG write failed/);
+  }
 });
 
 test('normal explicit ground observe distinguishes measured clear and preserves the capture-start source join',async()=>{

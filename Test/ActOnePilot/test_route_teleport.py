@@ -100,6 +100,39 @@ class TeleportRouteTests(unittest.TestCase):
         self.assertGreater(seen[1],seen[0])
         self.assertEqual(calls.count('actTwoWorldMap'),1)
 
+    def test_teleport_uses_a_new_map_image_if_the_first_expires_before_publication(self):
+        from unittest.mock import patch
+        execute = ReplayPilot.execute
+        teleport = 'actTwoLionTeleport'
+        for pending in (False, True):
+            with self.subTest(pending=pending):
+                self.progress = self.progress.with_name(f'late-map-{pending}.json')
+                images = []
+                def delayed(pilot, mission, source, fields, *args, **kw):
+                    if fields.get('step') == teleport:
+                        images.append(source['frameId'])
+                        if len(images) == 1:
+                            self.clock.value += 1.102
+                            if pending:
+                                pilot.pending = dict(id='unsettled')
+                            raise route_tool.ExpiredInputSource('delayed map')
+                    return execute(pilot, mission, source, fields, *args, **kw)
+
+                with patch.object(ReplayPilot, 'execute', delayed):
+                    report, calls = self.run_route(self.map_screen, [
+                        self.landed(teleport), self.step(self.field),
+                        dict(mission='navigation', source=self.field, result=dict(status='arrived', nextWaypointIndex=1))
+                    ])
+                if pending:
+                    self.assertNotEqual(report['status'], 'arrived')
+                    self.assertNotIn(teleport, calls)
+                    self.assertEqual(len(images), 1)
+                else:
+                    self.assertEqual(report['status'], 'arrived', report.get('reason'))
+                    self.assertEqual(calls.count(teleport), 1)
+                    old, new = images
+                    self.assertGreater(new, old)
+
     def test_expired_unpublished_inventory_exit_refreshes_and_publishes_once(self):
         from unittest.mock import patch
         execute=ReplayPilot.execute

@@ -1834,11 +1834,11 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             protection['requestIds'] = [r['request']['id'] for r in state['records'][protection['originalRecordCount']:]]
             protection['finishedAt'] = int(clock_ms())
 
-    def travel_source():
+    def travel_source(until=deadline):
         """Read after each menu transition. Under load even a settled observation can arrive late."""
         source = pilot.current()
         for attempt in range(3):
-            dispatch('observe', source, {}, observation_deadline=deadline)
+            dispatch('observe', source, {}, observation_deadline=until)
             record = state['records'][-1]
             source = pilot.current()
             if source != record['observation'] or not source_account_matches(source, expected_uid):
@@ -1851,7 +1851,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             except ExpiredInputSource:
                 # Each observation above has its own settled receipt. Leave all
                 # previous menu inputs and their receipts untouched.
-                if attempt == 2 or monotonic() >= deadline or pilot.stopped():
+                if attempt == 2 or monotonic() >= until or pilot.stopped():
                     raise
 
     def dispatch_inventory_travel(source, step):
@@ -1901,7 +1901,20 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 source = travel_source()
                 if not regional_map_ready(source):
                     raise RouteError('The native regional map did not open.')
-            result = dispatch('questStep', source, dict(step=step))
+            # If the publication check expires, the map may still be open.
+            # Only try from a new image when we know no click was submitted.
+            budget = min(deadline, monotonic() + MAX_DEADLINE_MS / 1000)
+            settled = len(state['records'])
+            try:
+                result = dispatch('questStep', source, dict(step=step), observation_deadline=budget)
+            except ExpiredInputSource:
+                if (state['pending'] is not None or getattr(pilot, 'pending', None) is not None
+                        or len(state['records']) != settled or monotonic() >= budget or pilot.stopped()):
+                    raise
+                source = travel_source(until=budget)
+                if not regional_map_ready(source):
+                    raise RouteError('The regional map closed while refreshing the teleport image.')
+                result = dispatch('questStep', source, dict(step=step), observation_deadline=budget)
         if (not protected_inventory(result) or result.get('step') != step
                 or result.get('teleportAttempted') is not True or result.get('destinationReached') is not True):
             raise RouteError('Native teleport did not confirm the requested destination and inventory.')

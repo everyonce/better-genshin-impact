@@ -280,4 +280,26 @@ $taskStatus = Invoke-TaskRetention $taskFixture 'Status'
 Assert-TaskTest (-not $taskStatus.ready) 'First publish must reject insufficient free space.'
 $taskPassed.Add('free-space admission before the first publish')
 
+# A real linked checkout shares one release history. An independent clone,
+# even at the same revision, must never be pruned by that publisher.
+function Invoke-FixtureGit([string[]] $Options) {
+    & git @Options | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Fixture Git failed ($LASTEXITCODE)." }
+}
+$resolveOwner = Join-Path $taskRoot 'tools/rdp-automation/get-retention-repository.ps1'
+$primary = Join-Path $taskTestRoot 'primary'
+$linked = Join-Path $taskTestRoot 'linked build'
+$clone = Join-Path $taskTestRoot 'independent'
+Invoke-FixtureGit @('init', '-q', $primary)
+Invoke-FixtureGit @('-C', $primary, '-c', 'user.name=everyonce', '-c', 'user.email=4991891+everyonce@users.noreply.github.com',
+    'commit', '--quiet', '--allow-empty', '--no-gpg-sign', '-m', 'Empty retention fixture')
+Invoke-FixtureGit @('-C', $primary, 'worktree', 'add', '--quiet', '--detach', $linked)
+Invoke-FixtureGit @('clone', '--quiet', $primary, $clone)
+$shared = Join-Path $primary 'artifacts'
+Assert-TaskTest ((& $resolveOwner $primary $shared) -eq $primary) 'Manage local releases by default.'
+Assert-TaskTest ((& $resolveOwner $linked "$shared\") -eq $primary) 'Manage releases shared by linked checkouts.'
+Assert-TaskTest (!( & $resolveOwner $linked "$shared\extra")) 'Never prune unrelated paths.'
+Assert-TaskTest (!( & $resolveOwner $clone $shared)) 'An independent clone has its own policy.'
+$taskPassed.Add('retention runs only for this checkout and its linked worktrees')
+
 [pscustomobject]@{ passed = $taskPassed.Count; cases = $taskPassed.ToArray(); skipped = $taskSkipped.ToArray(); fixtures = $taskTestRoot } | ConvertTo-Json -Depth 4

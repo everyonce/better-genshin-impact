@@ -47,13 +47,22 @@ if (Test-Path -LiteralPath $releaseRoot) {
     throw "Release directory already exists: $releaseRoot. Choose an unused release number."
 }
 
-# The retention manager owns only this repository's managed artifacts tree.
-# Shared external artifact roots retain their existing caller-managed policy.
+# When a linked checkout publishes here, apply the retention policy to the
+# checkout that owns these releases. Keep arbitrary external directories unmanaged.
+$retentionRoot = & (Join-Path $PSScriptRoot 'get-retention-repository.ps1') -SourceRepository $repoRoot -ArtifactRoot $artifactRoot
 $retentionScript = Join-Path $repoRoot 'Build\Scripts\manage-release-retention.ps1'
-$managedArtifacts = $artifactRoot.TrimEnd('\', '/') -eq (Join-Path $repoRoot 'artifacts').TrimEnd('\', '/')
-if ($managedArtifacts) {
-    & $retentionScript -Repository $repoRoot -Action Apply -PublishDirectory $target
-    & (Join-Path $repoRoot 'tools\quest-pilot\check-storage-headroom.ps1') -Repository $repoRoot -PublishDirectory $target
+$previous = $null
+if ($PSBoundParameters.ContainsKey('ShareCudaRuntimeFrom')) {
+    $previous = Join-Path $artifactRoot "release-r$ShareCudaRuntimeFrom"
+}
+if ($retentionRoot) {
+    # The target doesn't exist yet. During cleanup and storage admission the only
+    # extra package we need to protect is the one we'll link CUDA binaries from.
+    $keepDuringBuild = if ($previous) { Join-Path $previous 'BetterGI-English-win-x64' } else { $target }
+    $auditPrefix = Join-Path $artifactRoot "release-retention\build-r$Release"
+    & $retentionScript -Repository $retentionRoot -Action Apply -PublishDirectory $keepDuringBuild -AuditPath "$auditPrefix-before.json" | Write-Verbose
+    $admission = Join-Path $repoRoot 'tools\quest-pilot\check-storage-headroom.ps1'
+    & $admission -Repository $retentionRoot -PublishDirectory $keepDuringBuild | Write-Verbose
 }
 
 # Keep the SDK and package cache local; restore the caller's process environment afterward.
@@ -86,14 +95,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not record source working tree status.' }
     & (Join-Path $PSScriptRoot 'register-build-identity.ps1') -TargetDirectory $target -SourceRevision $revision `
         -SdkVersion $sdkVersion -PublishConfiguration $PublishConfiguration -ValidationConfiguration Debug `
-        -ValidationKind solution-build -WorkingTreeDirty ([bool]$dirty.Count) -PreserveWitness:$managedArtifacts
-    if ($PSBoundParameters.ContainsKey('ShareCudaRuntimeFrom')) {
-        $previous = Join-Path $artifactRoot "release-r$ShareCudaRuntimeFrom"
+        -ValidationKind solution-build -WorkingTreeDirty ([bool]$dirty.Count) -PreserveWitness:([bool]$retentionRoot)
+    if ($previous) {
         & (Join-Path $PSScriptRoot 'share-cuda-runtime.ps1') -PreviousRelease $previous -NewRelease $releaseRoot
     }
-    if ($managedArtifacts) {
-        & $retentionScript -Repository $repoRoot -Action Register -PublishDirectory $target
-        & $retentionScript -Repository $repoRoot -Action Apply -PublishDirectory $target
+    if ($retentionRoot) {
+        & $retentionScript -Repository $retentionRoot -Action Register -PublishDirectory $target | Write-Verbose
+        & $retentionScript -Repository $retentionRoot -Action Apply -PublishDirectory $target -AuditPath "$auditPrefix-after.json" | Write-Verbose
     }
     Write-Output ([IO.File]::ReadAllText((Join-Path $releaseRoot 'build-manifest.json')))
 }

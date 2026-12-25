@@ -234,7 +234,9 @@ Use `--python` to select the Python installation that runs the helper; the clien
 
 ## Build, stage configuration, and replace the child
 
-`build-runtime.ps1` builds and publishes a self-contained .NET10 Windows x64 package in a new numbered release directory and records its hashes. It leaves existing installations intact. Run it from the repository root; see its parameter help for available settings:
+Publish a new numbered Windows x64 build from the repository root. The command returns its manifest as JSON, including the binary hashes.
+
+If you use `-ArtifactsDirectory` to publish into a linked Git worktree’s `artifacts` directory, cleanup runs there automatically. It keeps running releases, recent builds and pinned versions. Recordings and test results go to `artifacts/release-evidence` when their build retires. To see why a release is still present, open the corresponding `build-r<number>-after.json` in `artifacts/release-retention`. Other checks and build details appear with `-Verbose`. Independent clones and arbitrary external directories keep their own retention policy.
 
 ```powershell
 Get-Help tools/rdp-automation/build-runtime.ps1 -Detailed

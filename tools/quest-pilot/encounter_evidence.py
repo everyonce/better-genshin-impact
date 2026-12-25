@@ -63,7 +63,7 @@ def camp_interruption(request, receipt):
     walk = result.get('interruptedWalk') if isinstance(result, dict) else None
     return (isinstance(walk, dict)
             and request.get('mission') == receipt.get('mission') == 'navigation'
-            and request.get('fightOnContact') is True and request.get('groundHandoff') == 'world'
+            and request.get('fightOnContact') is True and request.get('groundHandoff') in ('world', 'park')
             and request.get('objective') == 'Explore for Adventure Rank' and 'talkTo' not in request
             and request.get('requireMeasuredGround') is True and tower_destination(request.get('waypoints'))
             and request.get('id') == receipt.get('id') and request.get('session') == receipt.get('session')

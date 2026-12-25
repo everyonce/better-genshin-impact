@@ -2780,7 +2780,7 @@ function createActOneAdapter(sessionId,options) {
     // its receipt. Once explicitly authorized, take combat's fresh entry
     // frame here. Do not park first, reset the clock, or issue a new mission.
     async function fightIfReady(api,walk,seen,observe){
-        if(!request.fightOnContact||request.mission!=='navigation'||request.groundHandoff!=='world'||
+        if(!request.fightOnContact||request.mission!=='navigation'||!['world','park'].includes(request.groundHandoff)||
             !walk||walk.status!=='stopped'||walk.reason!=='Enemy observed during exploration'||
             !Number.isInteger(walk.nextWaypointIndex)||walk.nextWaypointIndex<0||
             walk.nextWaypointIndex>=request.waypoints.length||!seen||seen.session!==request.session||
@@ -4862,7 +4862,13 @@ function createActOneAdapter(sessionId,options) {
                 var source=file.readTextSync(names[i]), hash=2166136261;
                 var hashAt=prepare&&Date.now();
                 if(inventoryUiOnly)hash=actOneInventoryUiRevisionHash(source);
-                else for(var c=0;c<source.length;c++) hash=Math.imul(hash^source.charCodeAt(c),16777619)>>>0;
+                else {
+                    // Looking up Math through the live script's scope for
+                    // each code unit cost about 380 ms per patrol request.
+                    // Still hash every source and use the same UTF-16 math.
+                    var multiply32=Math.imul;
+                    for(var c=0;c<source.length;c++) hash=multiply32(hash^source.charCodeAt(c),16777619)>>>0;
+                }
                 revision[names[i]]=hash.toString(16);
                 var path='revisions/'+revision[names[i]]+'/'+names[i]+'.txt';
                 var archiveAt=prepare&&Date.now();

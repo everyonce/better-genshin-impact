@@ -72,8 +72,18 @@ for(const [scene,edit,options] of [
     });
 }
 
+test('fights and parks at the tower before a teleport',async()=>{
+    const {status,inputs,receipt,held}=await approach(root,camp,{request:{groundHandoff:'park'}});
+    const r=receipt.details.result;
+    assert.equal(status,'stopped');
+    assert.deepEqual(inputs,['attack','VK_B']);
+    assert.deepEqual(held,[]);
+    assert.ok(r.nativeReturned&&r.pauseVerified&&r.interruptedWalk);
+    assert.equal(r.worldArrival,undefined);
+});
+
 for(const request of [
-    {fightOnContact:false}, {groundHandoff:'park'}, {talkTo:'Katheryne'},
+    {fightOnContact:false}, {groundHandoff:'other'}, {talkTo:'Katheryne'},
     {waypoints:[{map:'Teyvat',x:-1120,y:2190}]}
 ]){
     test('rejects out-of-scope combat request '+JSON.stringify(request),async()=>{

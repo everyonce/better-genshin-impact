@@ -881,6 +881,19 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             if mode=='stale':
                 self.assertIn('independently resolve',report.get('reason',''))
 
+    def test_gate_platform_number_conflicts_with_full_image(self):
+        scene = controller_scene(objective='27')
+        scene['map'].update(x=-1119.3, y=2191, cameraAngle=358.5)
+        record_ground_scan(scene)
+        goal = dict(map='Teyvat', x=-1148, y=2193)
+        uid = scene['ocr'][0]['text'].split()[-1]
+        args = scene, scene['session'], uid, goal, scene['timestamp']
+        self.assertTrue(route_tool.clear_route_departure(*args))
+        self.assertFalse(route_tool.tracker_permits_look(scene))
+        # A partially cropped label is still evidence of actual tracker text.
+        scene['ocr'].append(dict(text='27', x=100, y=224, height=10))
+        self.assertFalse(route_tool.clear_route_departure(*args))
+
     def test_gate_reset_requires_a_verified_view_before_walking(self):
         target = dict(map='Teyvat', x=-1148, y=2193)
         self.route.update(waypoints=[target], objective=route_tool.EXPLORATION_OBJECTIVE)
@@ -1673,7 +1686,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         points = [dict(goal, x=-1176, y=2200), goal]
         self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE, waypoints=points)
         inv, clear = controller_scene('inventory'), controller_scene(objective='')
-        for case in ('contact', 'unknown_peer', 'missing_frame', 'bad_cursor', 'field_combat_off'):
+        for case in ('contact', 'contact_then_teleport', 'unknown_peer', 'missing_frame', 'bad_cursor', 'field_combat_off'):
             with self.subTest(case=case):
                 self.progress = Path(self.temp.name)/f'{case}.json'
                 encounter = dict(mission='navigation', status='stopped', source=inv, frames=7)
@@ -1709,10 +1722,11 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                     return result
 
                 pilot.execute = execute
-                state = self.run_controller(pilot, allow_field_combat=case != 'field_combat_off', continuous_ground='world')
+                mode = 'park' if case == 'contact_then_teleport' else 'world'
+                state = self.run_controller(pilot, allow_field_combat=case != 'field_combat_off', continuous_ground=mode)
                 walks = [r for r in pilot.calls if r['mission'] == 'navigation']
                 self.assertEqual(walks[0].get('fightOnContact') is True, case not in ('unknown_peer', 'field_combat_off'))
-                if case == 'contact':
+                if case.startswith('contact'):
                     self.assertEqual(state['status'], 'arrived', state.get('reason'))
                     self.assertEqual([r['waypoints'] for r in walks], [points, [goal]])
                     self.assertEqual(state['fieldRotations'], 1)

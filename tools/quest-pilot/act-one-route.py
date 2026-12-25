@@ -640,7 +640,7 @@ class GuardedPilot:
                     raise RouteError('Continuous navigation requires a supported same-account measured field.')
                 expected_fields['navigation'].update(('groundHandoff','expectedUid'))
             if 'fightOnContact' in fields:
-                if (fields['fightOnContact'] is not True or fields.get('groundHandoff') != 'world'
+                if (fields['fightOnContact'] is not True or fields.get('groundHandoff') not in ('world', 'park')
                         or 'talkTo' in fields or not ENCOUNTERS.tower_destination(fields.get('waypoints'))
                         or not self.supports_fighting_on_contact(source)):
                     raise RouteError('Combat on contact requires a supported walk to the watchtower.')
@@ -1111,14 +1111,21 @@ def at_gate_departure(p, target):
             and math.hypot(target['x']+1148, target['y']-2193) < 1)
 
 
-def tracker_permits_look(hud, *, allow_fragment=False):
-    """At the gate a camera-only input can resolve a dubious tracker reading."""
-    rows = hud.get('objectives')
+def tracker_permits_look(source, *, allow_fragment=False):
+    """Only the gate camera reset can resolve a short fragment that appears solely in the tracker crop."""
+    rows = source['hud'].get('objectives')
     if not isinstance(rows, list) or not all(isinstance(row, str) for row in rows):
         return False
     if not any(row.strip() for row in rows):
         return True
-    return allow_fragment and len(rows) == 1 and re.fullmatch('[A-Z]{1,2}', rows[0].strip()) is not None
+    if not (allow_fragment and len(rows) == 1 and re.fullmatch('[A-Z]{1,2}|[0-9]{1,2}', rows[0].strip())):
+        return False
+    full = source.get('ocr')
+    return isinstance(full, list) and bool(full) and all(
+        isinstance(r, dict) and isinstance(r.get('text'), str) and all(
+            type(n) in (int, float) and math.isfinite(n) for n in (r.get('x'), r.get('y'), r.get('height', 0)))
+        and not (r['text'].strip() and r['x'] < 700 and r['y'] < 315 and r['y']+r.get('height', 0) >= 230)
+        for r in full)
 
 
 def clear_route_departure(source, session, uid, target, now, *, interrupted_return=False):
@@ -1130,7 +1137,7 @@ def clear_route_departure(source, session, uid, target, now, *, interrupted_retu
     gate = at_gate_departure(p, target)
     yaw = p.get('cameraAngle')
     if (type(yaw) not in (int, float) or not math.isfinite(yaw)
-            or not tracker_permits_look(h, allow_fragment=gate)
+            or not tracker_permits_look(source, allow_fragment=gate)
             or h.get('hostileDirectionArrow') or h.get('aerialBossVisible')):
         return False
 
@@ -2200,7 +2207,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                         or recent_look['postScan'] == 'threat' and phase != 'fieldCombat'):
                     state.update(status='waiting', reason='Waypoint camera did not independently resolve the field')
                     break
-                if recent_look.get('resetAtGate') and not tracker_permits_look(source['hud']):
+                if recent_look.get('resetAtGate') and not tracker_permits_look(source):
                     # Platform trim sometimes reads as one letter for a frame after
                     # the reset. Wait once, still requiring an empty tracker.
                     target = recent_look['waypoint']
@@ -2516,7 +2523,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             fields = dict(objective=value, waypoints=suffix, deadlineMs=min(45000, remaining - reserve))
             if direct_ground:
                 fields.update(groundHandoff=continuous_ground,expectedUid=expected_uid)
-                if (allow_field_combat and continuous_ground == 'world' and not talk_to
+                if (allow_field_combat and not talk_to
                         and state['fieldRotations'] < max_segments * 2 and fields['deadlineMs'] >= 31000
                         and ENCOUNTERS.tower_destination(suffix)):
                     supports = getattr(pilot, 'supports_fighting_on_contact', None)

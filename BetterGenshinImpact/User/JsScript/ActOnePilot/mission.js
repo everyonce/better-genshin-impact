@@ -399,9 +399,22 @@ var ActOneMission = (function () {
         // The gold trim of the teleport platform can read as a fragment
         // of a quest. At the gate a camera reset can disambiguate it.
         // Both readings afterward still have to show an empty tracker.
-        function trackerPermitsLook(rows,allowFragment) {
-            return Array.isArray(rows)&&(rows.every(v=>typeof v==='string'&&!v.trim())||
-                allowFragment&&rows.length===1&&typeof rows[0]==='string'&&/^[A-Z]{1,2}$/.test(rows[0].trim()));
+        function trackerPermitsLook(frame,allowFragment,atGate) {
+            var rows=frame.hud.objectives;
+            if(!Array.isArray(rows)||rows.some(v=>typeof v!=='string'))return false;
+            if(rows.every(v=>!v.trim()))return true;
+            if(!allowFragment||rows.length!==1)return false;
+            if(!atGate)return /^[A-Z]{1,2}$/.test(rows[0].trim());
+            // The close view of the gate teleport's metal trim can read as
+            // "FE" or "27" on the cropped OCR pass. Recenter the camera only
+            // when the full-screen pass found no text under the minimap.
+            // After the reset both the native and independent observations
+            // must still have an empty tracker before the route continues.
+            return /^(?:[A-Z]{1,2}|[0-9]{1,2})$/.test(rows[0].trim())&&
+                Array.isArray(frame.ocr)&&frame.ocr.length>0&&!frame.ocr.some(row=>
+                    !row||!Number.isFinite(row.x)||!Number.isFinite(row.y)||row.height!==undefined&&!Number.isFinite(row.height)||
+                    typeof row.text!=='string'||
+                    row.text.trim()&&row.x<700&&row.y<315&&row.y+(row.height||0)>=230);
         }
         var resetGate=grid&&atGateDeparture(o,target)&&!groundScanStopReason(o,api.now());
         // At the counter Katheryne's red canopy can require a lower view even while
@@ -432,7 +445,7 @@ var ActOneMission = (function () {
             if(lowerReturn&&!needsPaving(o))throw new Error('Not on the measured road back to the gate');
             var departing=grid&&(atCityDeparture(o,target)||resetGate||lowerReturn)&&!groundScanStopReason(o,api.now());
             if(!(fragments||departing) || grid&&(o.hud.health.current<o.hud.health.max*.85||
-                !trackerPermitsLook(o.hud.objectives,resetGate)))
+                !trackerPermitsLook(o,resetGate,resetGate)))
                 throw new Error('Waypoint relook requires an unanchored zero-accepted scan or a clear street');
         }
         function clearOnCapture(){
@@ -442,7 +455,7 @@ var ActOneMission = (function () {
             var t=api.now();
             return !!(grid&&t+180<r.createdAt+r.deadlineMs&&relookField(o,r,t,false)&&
                 !groundScanStopReason(o,t)&&!resetGate&&!lowerReturn&&!atCityDeparture(o,target)&&o.hud.health.current>=o.hud.health.max*.85&&
-                trackerPermitsLook(o.hud.objectives,false));
+                trackerPermitsLook(o,false));
         }
         function sameYaw(a,b){
             return Math.abs((a.map.cameraAngle-b.map.cameraAngle+540)%360-180)<=4;
@@ -460,8 +473,8 @@ var ActOneMission = (function () {
         // Wait once. We still need two consecutive empty tracker readings
         // before we move the camera.
         if(grid&&atCityDeparture(o,target)&&relookField(o,r,api.now(),false)&&
-            !groundScanStopReason(o,api.now())&&!trackerPermitsLook(o.hud.objectives,false)&&
-            trackerPermitsLook(o.hud.objectives,true)&&api.now()+1200<r.createdAt+r.deadlineMs){
+            !groundScanStopReason(o,api.now())&&!trackerPermitsLook(o,false)&&
+            trackerPermitsLook(o,true)&&api.now()+1200<r.createdAt+r.deadlineMs){
             var unclear=o;
             o=await observe();
             checkSource();
@@ -515,7 +528,7 @@ var ActOneMission = (function () {
         if(lowerView)stationary=stationary&&Math.abs((after.map.cameraAngle-o.map.cameraAngle+540)%360-180)<=4&&
             (Math.hypot(o.map.x-target.x,o.map.y-target.y)<=2||
                 Math.abs(waypointHeadingError(after.map,target))<=Math.max(8,Math.abs(lastError)+4));
-        if(resetGate)stationary=stationary&&trackerPermitsLook(after.hud.objectives,false);
+        if(resetGate)stationary=stationary&&trackerPermitsLook(after,false);
         var verified=lowerView||resetGate?stationary&&['clear','threat'].includes(after.hud.enemyBarObservation.state):
             fresh&&Math.abs(waypointHeadingError(after.map,target))<=Math.abs(lastError)-3;
         var result={status:'completed',step:r.step,talkTo:r.talkTo,waypoint:target,turnSent:true,dx:dx,

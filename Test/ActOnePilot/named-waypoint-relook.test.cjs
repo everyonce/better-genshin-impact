@@ -141,6 +141,16 @@ test('recenter before approaching the camp from the gate',async()=>{
         await assert.rejects(run.result);
         assert.deepEqual(run.inputs,[]);
     }
+    // In a low view of the same platform it read "2", then "27".
+    start.hud.objectives=['2'];
+    fragment.hud.objectives=['27'];
+    const reset=gridRun(start,fragment,scene(60,2300),req);
+    assert.equal((await reset.result).gateVerifiedAfterReset,true);
+    assert.deepEqual(reset.inputs,['reset']);
+    fragment.ocr.push({text:'27',x:100,y:224,height:10});
+    const counter=gridRun(start,fragment,null,req);
+    await assert.rejects(counter.result);
+    assert.deepEqual(counter.inputs,[]);
     start.hud.objectives=[];
     for(const scan of ['clear','threat','ambiguous']){
         const after=scene(60,2300,scan);

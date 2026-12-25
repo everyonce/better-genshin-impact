@@ -125,7 +125,7 @@ var ActOnePilot = (function () {
                     !integer(r.deadlineMs,1000,45000)) return 'Invalid continuous ground navigation';
                 allowed.push('groundHandoff','expectedUid');
                 if (r.fightOnContact !== undefined) {
-                    if (r.fightOnContact!==true || r.groundHandoff!=='world' || r.talkTo!==undefined)
+                    if (r.fightOnContact!==true || r.talkTo!==undefined)
                         return 'Combat on contact requires a continuous walk without an NPC destination';
                     // The gate circuit ends its approach to the watchtower here.
                     var goal=r.waypoints[r.waypoints.length-1];

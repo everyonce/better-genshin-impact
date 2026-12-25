@@ -1272,6 +1272,17 @@ def run(args, *, expected_owner=None, dependencies=None):
         config['gpuGoalEmbedding'] = goal
     if warm:
         config.update(patrolPaths=args.patrol_paths, brokerDeadline=time.monotonic() + PATHS.BROKER_SECONDS)
+    if 'patrolLaps' in config:
+        # Check the archived waypoints against the verifier before we send any
+        # job to RDP. Include every lap in a mixed bridge/windmill itinerary.
+        expected = []
+        for path in PATHS.itinerary(config):
+            expected.extend(PATHS.lengths(dict(patrolPath=path)))
+        actual = [len(read(route['path'])['waypoints']) for route in config['routes']]
+        require(len(actual) == len(expected), f'Patrol has {len(actual)} legs, expected {len(expected)}.')
+        for i, (points, planned) in enumerate(zip(actual, expected), 1):
+            require(points == planned, f'Patrol leg {i} has {points} waypoints, expected {planned}.')
+
     config_path = output / 'launch.json'
     save(config_path, config)
     digest = hashlib.sha256(config_path.read_bytes()).hexdigest()

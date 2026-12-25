@@ -8,7 +8,8 @@
     "radius": 10
   },
   "waypoints": [
-    {"map": "Teyvat", "x": -865, "y": 2280},
+    {"map": "Teyvat", "x": -869, "y": 2278},
+    {"map": "Teyvat", "x": -868, "y": 2272},
     {"map": "Teyvat", "x": -860, "y": 2268},
     {"map": "Teyvat", "x": -850, "y": 2265},
     {"map": "Teyvat", "x": -851, "y": 2255},
@@ -35,6 +36,6 @@
     {"map": "Teyvat", "x": -920, "y": 2237},
     {"map": "Teyvat", "x": -913.51, "y": 2232.67}
   ],
-  "provenance": "Go under the windmill stairs. The road continues through the arch to the houses below. Avoid turning back up the steps because both walkways overlap on the minimap. Measured first 16 points in RDP session mxyezrq4-xkujvpztopm at frames 27, 33, 40, 65, 76, 83, 92, 104, 108, 113, 127, 142, 154, 169, 174 and 179. Verified the next eight in mxyf4t75-93sq678gao9 at frames 10, 16, 25, 31, 51, 55, 76 and 80. The last two points follow the bridge route up to the counter.",
+  "provenance": "Follow the paved curb around the post with the blue banner. Then go under the windmill stairs. The road continues through the arch to the houses below. Avoid turning back up the steps because both walkways overlap on the minimap. Verified the two-waypoint approach around the post in my2uof85-sfckmcx6py at frames 12–24. Measured the next 15 points in RDP session mxyezrq4-xkujvpztopm at frames 33, 40, 65, 76, 83, 92, 104, 108, 113, 127, 142, 154, 169, 174 and 179. Verified the next eight in mxyf4t75-93sq678gao9 at frames 10, 16, 25, 31, 51, 55, 76 and 80. The last two points follow the bridge route up to the counter.",
   "talkTo": "Katheryne"
 }

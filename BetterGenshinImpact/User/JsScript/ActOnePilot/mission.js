@@ -109,7 +109,7 @@ var ActOneMission = (function () {
             !(Math.hypot(o.map.x+867.68,o.map.y-2281.37)<2))return false;
         // The west path starts behind us. Set the pitch to see the steps
         // before turning around. Yaw is still measured at each waypoint.
-        return Math.hypot(target.x+865,target.y-2280)<1||
+        return Math.hypot(target.x+869,target.y-2278)<1||
             Math.hypot(target.x+882.15,target.y-2262.4)<1&&Math.abs(waypointHeadingError(o.map,target))<=8;
     }
     // Inner district measured on City_102. These bounds permit a stationary

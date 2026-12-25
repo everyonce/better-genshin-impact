@@ -1046,7 +1046,7 @@ def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_lo
 
 def clear_city_departure(source, session, uid, target, now):
     """Allow a camera look from clear ground before descending from the city waypoint."""
-    west = math.hypot(target['x']+865,target['y']-2280) < 1
+    west = math.hypot(target['x']+869,target['y']-2278) < 1
     fountain = math.hypot(target['x']+882.15,target['y']-2262.4) < 1
     if target.get('map') != 'Teyvat' or not (west or fountain):
         return False

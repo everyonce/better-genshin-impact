@@ -258,6 +258,30 @@ class PatrolTests(unittest.TestCase):
         self.assertEqual(self.run_warm(itinerary='bridge-and-stairs',expected_legs=30),
                          ['stairs','bridge','stairs'])
 
+    def test_validate_the_last_windmill_waypoint_before_launch(self):
+        """A stale count used to cost a whole lap. Detect it before sending a job."""
+        from test_run_rdp_route import Fixture
+        rig = self.root/'siren'
+        rig.mkdir()
+        machine = Fixture(rig, count=0)
+        self.output.mkdir()
+        node = self.root/'node.exe'
+        node.touch()
+        args = patrol.parse_args(self.flags + ['--travel','bridge-and-windmill','--node',str(node)])
+        batch = patrol.batch_args(args, self.output, self.output/'a.json', dict(processId=200), 1, travel='windmill')
+        dependencies = launcher.helpers()
+        broker = dependencies[0]
+        discovery = dict(instances=list(machine.owner.values()), unavailable=[])
+        counts = launcher.PATHS.LAP_LENGTHS['windmill'].copy()
+        counts[-3] = 0
+
+        with (patch.dict(launcher.PATHS.LAP_LENGTHS, windmill=counts),
+              patch.object(broker, 'discover', return_value=discovery),
+              patch.object(broker, 'run_command') as send):
+            with self.assertRaisesRegex(RuntimeError, r'Patrol leg \d+ has [1-4] waypoints, expected 0'):
+                launcher.run(batch, dependencies=dependencies)
+            send.assert_not_called()
+
     def test_underpass_alternates_with_bridge(self):
         """Include the counter visit in the walk from beneath the windmill."""
         self.assertEqual(self.run_warm(itinerary='bridge-and-windmill',expected_legs=34),

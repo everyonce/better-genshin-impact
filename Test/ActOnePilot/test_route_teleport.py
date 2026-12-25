@@ -1,4 +1,5 @@
 """Exercise the native travel prelude through the normal route controller entry point."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,8 +34,24 @@ class TeleportRouteTests(unittest.TestCase):
             monotonic=self.clock.monotonic, clock_ms=self.clock.milliseconds, emit=lambda _: None)
         return report, [row.get('step', row['mission']) for row in pilot.calls if row['mission'] != 'observe']
 
+    def windmill_route(self):
+        path = Path(route_tool.__file__).with_name('routes') / 'mondstadt-underpass-to-katheryne.json'
+        return json.loads(path.read_text(encoding='utf8'))
+
+    def test_windmill_route_clears_the_banner_post(self):
+        route = self.windmill_route()
+        points = [complex(p['x'], p['y']) for p in [route['startNear'], *route['waypoints'][:4]]]
+        # Kaeya stopped against the post here in frame 442. Include the space
+        # between waypoints so the route can't cut the corner through that spot.
+        stopped = complex(-864.4, 2276.4)
+        for start, end in zip(points, points[1:]):
+            fraction = ((stopped - start) / (end - start)).real
+            closest = start + min(1, max(0, fraction)) * (end - start)
+            self.assertGreater(abs(stopped - closest), 3, f'{start} to {end}')
+
     def test_look_down_the_path_before_stepping_off_the_city_waypoint(self):
-        for x,y in ((-882.15,2262.4),(-865,2280)):
+        curb = self.windmill_route()['waypoints'][0]
+        for x,y in ((-882.15,2262.4), (curb['x'], curb['y'])):
             with self.subTest(destination=(x,y)):
                 self.progress = self.progress.with_name(f'depart-{abs(x)}.json')
                 self.field = controller_scene(objective='')

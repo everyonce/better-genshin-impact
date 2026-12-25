@@ -802,20 +802,24 @@ def source_account_matches(source, expected_uid):
     named = next((r for r in matches if re.fullmatch(r'UID[: ]+[0-9]{9,10}', r['text'].strip())), None)
     for r in matches:
         if (not all(type(r.get(k)) in (int, float) and math.isfinite(r[k]) for k in ('x','y','width','height'))
-                or r['width'] < 60 or r['height'] < 6 or r['x'] < 1680 or r['y'] < 1040
+                or r['width'] < 60 or r['height'] < 6 or r['y'] < 1040
                 or r['x'] + r['width'] > 1870 or r['y'] + r['height'] > 1080):
             return False
     a, b = matches
     small, large = sorted((a['height'], b['height']))
     overlap = min(a['y']+a['height'], b['y']+b['height']) - max(a['y'], b['y'])
-    if (abs(a['x']+a['width'] - b['x']-b['width']) > 5 or overlap < .75 * small
+    def pixel(edge):
+        return math.floor(edge + .5)  # Use the native OCR merger's rounding on scaled boxes.
+
+    if (abs(pixel(a['x']+a['width']) - pixel(b['x']+b['width'])) > 5 or overlap < .75 * small
             or abs(a['y']+a['height']/2 - b['y']-b['height']/2) > 8):
         return False
     if bare and named:
-        return 15 <= bare['x'] - named['x'] <= 72
+        return named['x'] >= 1680 and 15 <= bare['x'] - named['x'] <= 72
     # Identical digits were verified above. Two prefixed reads may differ only in colon padding.
     return (all(re.fullmatch(r'UID: *[0-9]{9,10}', r['text'].strip()) for r in matches)
-            and abs(a['x']-b['x']) <= 5
+            and min(matches, key=lambda r: r['height'])['x'] >= 1680
+            and abs(pixel(a['x']) - pixel(b['x'])) <= 5
             and small <= 18 and large >= 1.5 * small)
 
 

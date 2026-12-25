@@ -75,6 +75,8 @@ test('overlapping printed UID labels at full and crop scales can differ in colon
  check({x:1682,y:1050,width:181,height:27},{x:1680+1/3,width:180+1/3});
  // On the bright stairs, left edges are 5 pixels apart after converting from the enlarged crop.
  check({x:1688,y:1048,width:175,height:29},{x:1682+2/3,width:178});
+ // At the guild desk the full-screen box starts one pixel left of the crop.
+ check({x:1679,y:1044,width:185,height:33},{x:1681+1/3,width:179+1/3});
  function check(screen,footer){
    const uid='123456780';
    const full={text:'UID: '+uid,...screen};

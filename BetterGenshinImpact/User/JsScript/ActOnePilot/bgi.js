@@ -182,23 +182,26 @@ function actOneCanonicalUidRows(rows) {
     // A split label can leave its colon on the digits row at the guild desk.
     var bare=ids.find(function(r){return /^:?[0-9]{9,10}$/.test(r.text.trim());});
     var named=ids.find(function(r){return /^UID[: ]+[0-9]{9,10}$/.test(r.text.trim());});
-    function inCrop(r){
-        return [r.x,r.y,r.width,r.height].every(Number.isFinite)&&r.width>=60&&r.height>=6&&r.x>=1680&&r.y>=1040&&
+    function validBounds(r){
+        return [r.x,r.y,r.width,r.height].every(Number.isFinite)&&r.width>=60&&r.height>=6&&r.y>=1040&&
             r.x+r.width<=1870&&r.y+r.height<=1080;
     }
-    if(!ids.every(inCrop))return rows;
+    if(!ids.every(validBounds))return rows;
     var a=ids[0],b=ids[1],overlap=Math.min(a.y+a.height,b.y+b.height)-Math.max(a.y,b.y);
     // Map 3× OCR coordinates back to actual screen pixels before comparing edges.
     if(Math.abs(Math.round(a.x+a.width)-Math.round(b.x+b.width))>5||overlap<0.75*Math.min(a.height,b.height)||
         Math.abs(a.y+a.height/2-b.y-b.height/2)>8)return rows;
-    if(bare&&named&&named.text.trim().replace(/^UID[: ]+/,'')===bare.text.trim().replace(/^:/,'')&&
+    if(bare&&named&&Math.min(bare.x,named.x)>=1680&&named.text.trim().replace(/^UID[: ]+/,'')===bare.text.trim().replace(/^:/,'')&&
         bare.x-named.x>=15&&bare.x-named.x<=72)return rows.filter(r=>r!==bare);
     // The scaled crop may also print the prefix and omit its padding. Require both printed
     // labels, the same complete digits, nearly identical edges and the two distinct OCR heights.
     var labels=ids.map(r=>/^UID: *([0-9]{9,10})$/.exec(r.text.trim()));
     if(!labels[0]||!labels[1]||labels[0][1]!==labels[1][1]||
         Math.abs(Math.round(a.x)-Math.round(b.x))>5||Math.min(a.height,b.height)>18||Math.max(a.height,b.height)<1.5*Math.min(a.height,b.height))return rows;
+    // Only the scaled row was read through the crop. A full-screen box can start
+    // left of it. Its edges still have to match that second reading within 5 pixels.
     var shorter=a.height<b.height?a:b;
+    if(shorter.x<1680)return rows;
     return rows.filter(r=>r!==shorter);
 }
 // Glare by the guild desk can obscure the "UID" prefix. Require the same complete number

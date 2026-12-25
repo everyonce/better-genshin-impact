@@ -603,6 +603,17 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             self.assertFalse(matches([full,other]))
         self.assertFalse(matches([full,crop,dict(full)]))
 
+    def test_full_screen_label_crosses_left_edge_of_footer_crop(self):
+        full = dict(text='UID: 123456789', x=1679, y=1044, width=185, height=33)
+        crop = dict(text='UID:123456789', x=1681+1/3, y=1052, width=179+1/3, height=13)
+
+        def matches(second):
+            return route_tool.source_account_matches(dict(ocr=[second, full]), '123456789')
+
+        self.assertTrue(matches(crop))
+        self.assertFalse(matches(dict(crop, x=1679)))
+        self.assertFalse(matches(dict(crop, text='UID:123456788')))
+
     def test_uid_expected_plus_conflicting_or_duplicate_is_ambiguous(self):
         for index, text in enumerate(['UID: 111111111', '693306810']):
             self.progress = Path(self.temp.name) / ('uid-' + str(index) + '.json')
@@ -735,7 +746,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 field['map'].update(end)
                 field['map'].update(x=-1167 if expect_look else end['x'], cameraAngle=171.5)
                 script = [
-                    dict(mission='navigation', status='failed', source=inv, result=halt),
+                    dict(mission='navigation', status='failed', source=inv, result=halt, pause_source=field, frames=2),
                     dict(mission='questStep', source=field, result=dict(worldVisible=True)),
                     dict(mission='questStep' if expect_look else 'navigation', pending=True),
                 ]

@@ -213,12 +213,18 @@ var ActOneMission = (function () {
         if(!onRoad(lastClear.map)||!onRoad(target))return null;
         var current=image, proof={waypoint:target,sourceFrameId:image.frameId,turns:0,steps:[],inputMs:0};
         function gap(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
+        // Miles patrols across the guild approach. In range of his exact talk
+        // prompt we can still check movement and keep walking without pressing F.
+        function passingGuard() {
+            return !atTower && Math.hypot(current.map.x+918.58,current.map.y-2218.57)<=4 &&
+                namedNpcPrompt(current,'Miles').selected;
+        }
         // Include the pose, clock and player on the actual frame used for input.
         function agrees(previous) {
             return relookField(current,request,api.now(),false) && onRoad(current.map) &&
                 current.frameId>previous.frameId && current.hud.captureStamp.capturedAt>previous.hud.captureStamp.capturedAt &&
                 current.hud.health.max===previous.hud.health.max && current.hud.health.current===previous.hud.health.current &&
-                !current.hud.objectiveChanged && !current.hud.interact &&
+                !current.hud.objectiveChanged && (!current.hud.interact || passingGuard()) &&
                 Array.isArray(current.hud.objectives) && current.hud.objectives.every(x=>typeof x==='string'&&!x.trim());
         }
         function difference(a,b){return (a-b+540)%360-180;}

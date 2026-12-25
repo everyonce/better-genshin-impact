@@ -799,6 +799,20 @@ function actTwoCityTravelMap(o,now,session){
     var city=labels[0],lake=labels[1],windrise=labels[2];
     return lake.y<city.y&&city.y<windrise.y&&city.x<windrise.x?labels:null;
 }
+
+// On the close map, Whispering Woods and Starfell Lake are distinguishable even
+// when a cape label overlaps the regional footer. On the wider map, where the woods
+// aren't labelled, leave the decision to the regular regional-map proof.
+function actTwoDetailedGateMap(o,now,session){
+    var labels=actTwoCityTravelMap(o,now,session);
+    if(!labels)return null;
+    function label(name){
+        var hits=o.ocr.filter(function(r){return r.text===name;});
+        return hits.length===1&&hits[0].x>=0&&hits[0].x<1920&&hits[0].y>=0&&hits[0].y<=900?hits[0]:null;
+    }
+    var woods=label('Whispering Woods'),lake=label('Starfell Lake'),city=labels[0];
+    return woods&&lake&&lake.y<woods.y&&woods.y<city.y&&city.x<woods.x&&woods.x<lake.x?labels:null;
+}
 function actOneLocalPauseProof(o,now,session) {
     if(!o||o.session!==session||!Number.isInteger(o.frameId)||!Number.isFinite(o.timestamp)||!Number.isFinite(now)||
        now<o.timestamp||now-o.timestamp>1000||!o.hud||!Array.isArray(o.ocr))return null;
@@ -1016,11 +1030,14 @@ function actOneObserveRegionalMapRows(request,rows,bigMap,position,readCrop) {
     var progress=rows.some(function(r){return r.x>=1300&&r.x<=1800&&r.y>=990&&r.y<=1040&&
         /^Exploration Progress:\s*\d{1,3}%$/i.test(String(r.text||'').trim());});
     if(!progress&&!actOneStarfellMapFooter(rows)&&!actOneFullMapState(rows))return rows;
+    return actOneMissingUidCrop(rows,190,readCrop);
+}
+function actOneMissingUidCrop(rows,width,readCrop) {
     // An existing number, including another account's, stays authoritative. Missing digits are never filled in.
     var hasUid=rows.some(function(r){return r.x>1600&&r.y>1020&&
         /^(?:UID)?[: ]*\d{9,10}(?:C?ape)?$/.test(String(r.text||'').trim());});
     if(hasUid)return rows;
-    return actOneMergeControlCropRows(rows,readCrop(1680,1040,190,40),1680,1040);
+    return actOneMergeControlCropRows(rows,readCrop(1680,1040,width,40),1680,1040);
 }
 // The keyboard tutorial's F can disappear from full-frame OCR against the daylight UI.
 // Katheryne's greeting puts the Auto label in front of a brightly lit column.
@@ -7470,7 +7487,8 @@ function createActOneAdapter(sessionId,options) {
             // The regional footer can overlap a cape label at this zoom. Both waypoints
             // are on the same map, with the same three independently positioned landmarks.
             var gate=request&&request.step==='actTwoGateTeleport';
-            var cityLandmarks=(city||gate)&&actTwoCityTravelMap(initial,Date.now(),request.session);
+            var cityLandmarks=city&&actTwoCityTravelMap(initial,Date.now(),request.session)||
+                gate&&actTwoDetailedGateMap(initial,Date.now(),request.session);
             var regionalMap=proof&&proof.kind==='map'&&(actTwoTeleport&&actOneStarfellMapFooter(rows)||
                 rows.some(function(r){return /^(Starfell Valley|Starfell Valleyale|Galesong\s*Hill)$/.test(r.text.trim())||actTwoTeleport&&r.text.trim()==='Windwail Highland';}));
             if(!inventoryTeleport&&(!request||request.mission!=='questStep'||(!actTwoTeleport&&request.step!=='lisaWindriseTeleport')||actTwoTeleport&&!actTwoOriginalAccount(rows)||
@@ -10662,10 +10680,15 @@ function createActOneAdapter(sessionId,options) {
                 var journal = rows.some(function (r) { return /^In Progress$/i.test(r.text.trim()) && r.y < 100; });
                 var bigMap = !journal && ((inventoryUiOnly||combatRetreatObservation||combatHealObservation) ? actOneInventoryUiBigMap(rows) :
                     !pos && (/Exploration Progress|Starfell Valley/.test(text) || actOneFullMapState(rows)));
-                if(request&&request.mission==='observe'&&bigMap&&!pos){
-                    var mapUidOcrStarted=Date.now();
-                    rows=actOneObserveRegionalMapRows(request,rows,bigMap,pos,function(x,y,w,h){return scaledRows(img,x,y,w,h);});
-                    fullOcrMs+=Date.now()-mapUidOcrStarted;
+                if(request&&request.mission==='observe'){
+                    var uidOcrStarted=Date.now();
+                    var uidCrop=function(x,y,w,h){return scaledRows(img,x,y,w,h);};
+                    if(bigMap&&!pos)
+                        rows=actOneObserveRegionalMapRows(request,rows,bigMap,pos,uidCrop);
+                    else if(groundEnemyRequested&&pos&&hp&&!auto&&!journal)
+                        // Bright paving stones can hide the account line from full-frame OCR.
+                        rows=actOneMissingUidCrop(rows,240,uidCrop);
+                    fullOcrMs+=Date.now()-uidOcrStarted;
                 }
                 var acquired = /Obtained New Character/.test(text) && /Click anywhere in the blank area to continue/.test(text) ? rows.filter(function(r) { return ['Amber','Kaeya','Lisa'].indexOf(r.text.trim()) >= 0 && r.x < 500 && r.y > 500 && r.y < 700; }) : [];
                 var tutorialStep = /Press 2 to switch to Amber/i.test(text) && /Use Amber to defeat the airborne/i.test(text) ? 'switchAmber' : null;

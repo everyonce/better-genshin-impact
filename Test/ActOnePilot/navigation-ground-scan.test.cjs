@@ -89,6 +89,10 @@ async function byTent(scene, tent='right', road='tent'){
         Object.assign(goal,{x:-1178.748,y:2208.937});
         x=-1188.8;y=2205.6;
     }
+    if(road==='guard'){
+        Object.assign(goal,{x:-922.5,y:2225.7});
+        x=-915;y=2213.5;
+    }
     let yaw=mission.bearing({x,y},goal),id=1,turned=false,raises=0;
     // Values from the last eight metres of the tower approach on SIREN.
     const sunset=scene.startsWith('sunset');
@@ -124,6 +128,12 @@ async function byTent(scene, tent='right', road='tent'){
         }
         if(turned&&sideKeys.length&&scene==='enemy')f.hud.enemyBars=[{x:800}];
         if(scene==='sunset enemy'&&sideKeys.length===4)f.hud.enemyBars=[{x:800}];
+        if(scene.startsWith('guard')&&sideKeys.length===2){
+            f.hud.interact=true;
+            f.ocr.push({text:scene==='guard wrong'?'Wagner':'Miles',x:1209,y:515,height:43});
+            if(scene!=='guard overhead')f.ocr.push({text:'F',x:1096,y:522,height:35});
+            if(scene==='guard fight')f.hud.enemyBars=[{x:800}];
+        }
         return f;
     }
     function walk(angle,units){
@@ -133,6 +143,7 @@ async function byTent(scene, tent='right', road='tent'){
     const {result}=await run(see(8000),see,{
         forward(){
             if(sunset){[x,y]=recorded[0];yaw=215.5;}
+            else if(road==='guard'&&!turned) {x=-917.17;y=2215.76;}
             else walk(yaw,scene==='across block' ? .5:6);
         },
         rotate(dx,guard){
@@ -205,6 +216,17 @@ test('finish the last metre with the platform still in view',async()=>{
     const enemy=await byTent('sunset enemy','left','tower');
     assert.equal(enemy.sideKeys.length,4);
     assert.equal(enemy.result.status,'stopped');
+});
+
+test('pass Miles without talking to him on the way to Katheryne',async()=>{
+    const pass=await byTent('guard','left','guard');
+    assert.equal(pass.result.status,'arrived',pass.result.reason);
+    assert(pass.sideKeys.length>2);
+    for(const [scene,road] of [['wrong','guard'],['overhead','guard'],['fight','guard'],['far away','tent']]){
+        const stopped=await byTent('guard '+scene,'left',road);
+        assert.equal(stopped.result.status,'stopped',scene);
+        assert.equal(stopped.sideKeys.length,2);
+    }
 });
 
 test('look toward the tower platform, even with red fragments to the right',async()=>{

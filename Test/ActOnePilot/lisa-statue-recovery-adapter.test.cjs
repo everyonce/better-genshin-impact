@@ -472,6 +472,23 @@ for(const delay of [0,1,Infinity])test('gate arrival with overlapping footer and
  assert.deepEqual(JSON.parse(JSON.stringify(f.nativeCalls.filter(x=>x.kind==='tp'))),
                   [{kind:'tp',x:-1122.173,y:2197.455,flag:false}]);
 });
+test('a wider map needs regional proof when the detailed gate landmarks are absent',async()=>{
+ const woods=r=>r.text==='Whispering Woods';
+ for(const alter of [
+   rows=>rows.filter(r=>!woods(r)),
+   rows=>rows.filter(r=>r.text!=='Starfell Lake'),
+   rows=>rows.concat({...rows.find(woods)}),
+   rows=>rows.map(r=>woods(r)?{...r,x:300}:r),
+   rows=>rows.map(r=>woods(r)?{...r,y:400}:r)
+ ]){
+   const f=prepare({step:'actTwoGateTeleport',initialScreen:'map',mapRows:alter(gateCityMapRows())});
+   const initial=await f.adapter.observe('lion-adapter-test',2);
+   const result=await f.adapter.runLisaWindriseTeleport(initial,f.observe);
+   assert.equal(result.teleportAttempted,false);
+   assert(!f.nativeCalls.some(call=>call.kind==='tp'));
+ }
+});
+
 test('city landmarks invoke the native fixed waypoint once and require independently measured arrival',async()=>{
  for(const reached of [true,false]){
   const f=prepare({step:'actTwoCityTeleport',initialScreen:'map',mapRows:gateCityMapRows()});

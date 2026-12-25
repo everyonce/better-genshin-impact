@@ -9,7 +9,7 @@ const Engine = require(path.join(root, 'engine.js'));
 const plain = value => JSON.parse(JSON.stringify(value));
 
 // Only capture, OCR, map, storage and clock boundaries are mocked; use the real adapter and engine.
-function fixture({asyncWriter = true, uiOnly = false, syncSaved = true, failRecognition = false, field = false} = {}) {
+function fixture({asyncWriter = true, uiOnly = false, syncSaved = true, failRecognition = false, field = false, fullUid} = {}) {
   const files = new Map(), events = [], captures = [], raw = [], pending = [];
   let now = 999000;
   function advance(kind, milliseconds) { events.push({kind, startedAt: now}); now += milliseconds; }
@@ -17,6 +17,9 @@ function fixture({asyncWriter = true, uiOnly = false, syncSaved = true, failReco
   const rows = [row('Food', 144, 28), row('Inventory capacity 487/26000', 1480, 29, 300),
     row('UID 123456789', 1700, 1060, 200)];
   if (field) rows.splice(0, 2, row('4015/4015', 925, 1008));
+  const number = rows.at(-1).text;
+  if (fullUid === 'missing') rows.pop();
+  if (fullUid === 'different') rows.at(-1).text = 'UID ' + '9'.repeat(9);
   function found(items) {
     advance('ocr', 5);
     if (failRecognition) throw new Error('Recognition failed');
@@ -42,14 +45,18 @@ function fixture({asyncWriter = true, uiOnly = false, syncSaved = true, failReco
       getCameraOrientation() { advance('orientation', 7); return 0; }},
     host: {toSingle: Math.fround},
     file, RecognitionObject: {Ocr: () => ({})},
-    ImageRegion: class { constructor() { this.width = 1920; this.height = 1080; }
-      findMulti() { return found([]); } dispose() {} },
+    ImageRegion: class { constructor(mat) { this.uid = fullUid && mat.uid; this.width = 1920; this.height = 1080; }
+      findMulti() {
+        if(!this.uid) return found([]);
+        advance('uid crop',11);
+        return found([row(number,3,12,534,63)]);
+      } dispose() {} },
     OpenCvSharp: {OpenCvSharp: {Size: class {}, Scalar: class {}, RetrievalModes: {External: 0},
       ContourApproximationModes: {ApproxSimple: 0}, Cv2: {boundingRect: value => value, contourArea: () => 0}}},
     captureGameRegion() {
       captures.push(now); advance('capture', 11);
       return {width: 1920, height: 1080, srcMat: {}, findMulti: () => found(rows),
-        deriveCrop: () => ({srcMat: {resize: () => ({}),
+        deriveCrop: (x,y,w,h) => ({srcMat: {resize: () => ({uid: x===1680&&y===1040&&w===240&&h===40}),
           inRange: () => ({findContoursAsArray: () => [], dispose() {}})}, dispose() {}}),
         dispose() { events.push({kind: 'dispose', startedAt: now}); }};
     },
@@ -92,6 +99,19 @@ if (require.main === module && ['--emit-native-inventory', '--emit-native-invent
   });
 } else {
   const test = require('node:test');
+
+test('read a missing account on bright city stairs without replacing a visible number', async () => {
+  for (const fullUid of ['present','different','missing']) {
+    const f = fixture({asyncWriter: false, field: true, fullUid});
+    f.game.getPositionFromMap = () => ({x: -847.7, y: 2197.7});
+    await f.engine.observe();
+    const account = f.raw[0].ocr.find(row => row.text.startsWith('UID'));
+    assert(account);
+    assert.equal(account.text.endsWith('9'.repeat(9)), fullUid === 'different');
+    assert.equal(f.events.filter(e => e.kind === 'uid crop').length, fullUid === 'missing' ? 1 : 0);
+    assert.equal(f.captures.length, 1);
+  }
+});
 
 test('read the position, camera and compass on the HUD image', async () => {
   const f = fixture({asyncWriter: false, field: true});

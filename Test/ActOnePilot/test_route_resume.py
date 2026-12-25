@@ -837,6 +837,55 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             if mode=='stale':
                 self.assertIn('independently resolve',report.get('reason',''))
 
+    def test_gate_reset_requires_a_verified_view_before_walking(self):
+        target = dict(map='Teyvat', x=-1148, y=2193)
+        self.route.update(waypoints=[target], objective=route_tool.EXPLORATION_OBJECTIVE)
+        field = controller_scene(objective='')
+        field['map'].update(x=-1120.63, y=2190.83, cameraAngle=355)
+        cases = [(True, []), (False, []), (True, ['F']), (True, ['Talk to Kaeya'])]
+        for case, (verified, later) in enumerate(cases):
+            with self.subTest(verified=verified, later=later):
+                self.progress = Path(self.temp.name)/f'gate-{case}.json'
+                result = dict(step='explorationWaypointRelook', waypoint=target, turnSent=True,
+                              gateVerifiedAfterReset=verified, postScan='clear')
+                script = [dict(mission='questStep', source=field, frames=3, result=result),
+                          dict(mission='questStep', source=controller_scene('inventory'), result=dict(pausedInventory=True)),
+                          dict(mission='navigation', pending=True)]
+                pilot = self.reacquisition_pilot([], script)
+                pilot.source.update(map=copy.deepcopy(field['map']))
+                pilot.source['hud']['objectives'] = ['FE']
+                replay = pilot.execute
+
+                def execute(mission, source, fields, deadline, save_pending, **kwargs):
+                    out = replay(mission, source, fields, deadline, save_pending, **kwargs)
+                    if fields.get('step') == 'explorationWaypointRelook':
+                        receipt = out['receipt']['details']['result']
+                        receipt.update(sourceFrameId=source['frameId']+2, frameId=pilot.source['frameId'],
+                                       capturedAt=pilot.source['timestamp'])
+                    if mission == 'observe' and len(pilot.calls) == 3:
+                        pilot.source['hud']['objectives'] = later
+                    return out
+
+                pilot.execute = execute
+                self.run_controller(pilot)
+                actions = [q.get('step', q['mission']) for q in pilot.calls]
+                expected = ['observe', 'explorationWaypointRelook']
+                if verified:
+                    expected.append('observe')
+                if verified and not later:
+                    expected.extend(['worldInventory', 'observe', 'navigation'])
+                self.assertEqual(actions, expected)
+
+    def test_leave_the_counter_with_a_view_of_the_street(self):
+        target = dict(map='Teyvat', x=-920, y=2237)
+        self.route.update(waypoints=[target], objective=route_tool.EXPLORATION_OBJECTIVE)
+        pilot = self.reacquisition_pilot(['clear']*4, [dict(mission='questStep', pending=True)])
+        pilot.source['map'].update(x=-914.6, y=2233.0, cameraAngle=228)
+        pilot.source['hud'].update(interact=True)
+        self.run_controller(pilot)
+        operations = [r.get('step', r['mission']) for r in pilot.calls if r['mission'] != 'observe']
+        self.assertEqual(operations, ['explorationWaypointRelook'])
+
     def test_can_request_a_camera_look_at_the_selected_guild_prompt(self):
         target = dict(map='Teyvat', x=-913.51, y=2232.67)
         self.route.update(waypoints=[target], talkTo='Katheryne', objective=route_tool.EXPLORATION_OBJECTIVE)

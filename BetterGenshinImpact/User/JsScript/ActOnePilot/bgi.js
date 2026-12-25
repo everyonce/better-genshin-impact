@@ -3224,6 +3224,15 @@ function createActOneAdapter(sessionId,options) {
             heldSteeringReceipt=null;
         }
     }
+    // Check the latest observation immediately before a camera-only input.
+    function requireWaypointView(o,sourceGuard) {
+        checkStop();
+        if(!request||request.mission!=='questStep'||request.step!=='explorationWaypointRelook'||
+            typeof sourceGuard!=='function'||!lastObservation||!o||o.session!==request.session||
+            lastObservation.session!==o.session||lastObservation.timestamp!==o.timestamp||
+            lastObservation.frameId!==o.frameId)throw new Error('Current waypoint camera request required');
+        sourceGuard();
+    }
     function checkStop() {
         if(heartbeat)heartbeat(false);
         ready();
@@ -10420,14 +10429,22 @@ function createActOneAdapter(sessionId,options) {
             var row = matches[0]; events.push({ type: 'dialogueChoice', label: label, frameId: lastObservation.frameId, startedAt: Date.now() });
             click(Math.round(row.x + row.width / 2), Math.round(row.y + row.height / 2));
         },
+        // Use Genshin's own camera reset once before approaching the tower.
+        resetGateView: function(o,sourceGuard) {
+            requireWaypointView(o,sourceGuard);
+            var event={type:'gateViewReset',button:'middle',frameId:o.frameId,startedAt:Date.now(),completed:false};
+            events.push(event);
+            try {
+                middleButtonClick();
+                event.completed=true;
+            } finally {
+                event.finishedAt=Date.now();
+            }
+        },
         // Fixed downward camera motion for a stationary, double-checked city view.
         // It cannot authorize walking. The controller still needs a new clear capture.
         lowerCityView: function(o,sourceGuard) {
-            checkStop();ready();
-            if(!request||request.mission!=='questStep'||request.step!=='explorationWaypointRelook'||
-               typeof sourceGuard!=='function'||!lastObservation||o.session!==request.session||
-               lastObservation.frameId!==o.frameId)throw new Error('Current city camera request required');
-            sourceGuard();
+            requireWaypointView(o,sourceGuard);
             // 1100 moved a nearby fruit stall from row 507 to 190.
             // Aim lower to get the pavement in view on the first look.
             var dy=2000;

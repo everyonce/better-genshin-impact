@@ -59,10 +59,60 @@ function gridFrame(id,time,angle,state='ambiguous'){
 function gridRun(before,stationary,after,req=grid){
     let t=before.timestamp,updates=Array.isArray(stationary)?stationary:[stationary,after],inputs=[];
     const api={now:()=>t,rotate:async(dx,guard)=>{guard();inputs.push(dx);},
+        resetGateView:async(o,guard)=>{guard();inputs.push('reset');},
         lowerCityView:async(o,guard)=>{guard();inputs.push('lower');},sleep:async ms=>{t+=ms;}};
     return {inputs,result:mission.runQuestStep(req.step,before,api,async()=>{
         const next=updates.shift();t=Math.max(t,next.timestamp);return next;},req)};
 }
+test('recenter before approaching the camp from the gate',async()=>{
+    const req={...grid,waypoints:[{map:'Teyvat',x:-1148,y:2193}]};
+    function scene(i,t,scan='clear'){
+        const f=gridFrame(i,t,355,scan);
+        Object.assign(f.map,{x:-1120.63,y:2190.83});
+        return f;
+    }
+    const gate=()=>scene(59,1160);
+    const start=scene(58,1000);
+
+    // The gate's gold trim read as FE and then F in the tracker crop.
+    start.hud.objectives=['FE'];
+    const fragment=gate();
+    fragment.hud.objectives=['F'];
+    for(const tracker of [[],['F'],['Talk to Kaeya'],undefined]){
+        const after=scene(60,2300);
+        after.hud.objectives=tracker;
+        const run=gridRun(start,fragment,after,req);
+        assert.equal((await run.result).gateVerifiedAfterReset,tracker?.length===0);
+        assert.deepEqual(run.inputs,['reset']);
+    }
+    for(const tracker of [['Talk to Kaeya'],['Defeat all opponents 0/3'],['F','E'],[5]]){
+        fragment.hud.objectives=tracker;
+        const run=gridRun(start,fragment,null,req);
+        await assert.rejects(run.result);
+        assert.deepEqual(run.inputs,[]);
+    }
+    start.hud.objectives=[];
+    for(const scan of ['clear','threat','ambiguous']){
+        const after=scene(60,2300,scan);
+        after.map.cameraAngle=30; // The reset can turn to face along the character's heading.
+        const run=gridRun(start,gate(),after,req);
+        const r=await run.result;
+        assert.deepEqual(run.inputs,['reset']);
+        assert.equal(r.gateVerifiedAfterReset,scan!=='ambiguous');
+        assert.equal(r.measuredClear,scan==='clear');
+        assert.equal(r.viewChanged,undefined);
+    }
+    const moved=gate(),turned=gate(),prompt=gate(),warned=gate();
+    moved.map.x+=5;
+    turned.map.cameraAngle+=25;
+    prompt.hud.interact=true;
+    warned.hud.hostileDirectionArrow={};
+    for(const pair of [moved,turned,prompt,warned,scene(59,1160,'ambiguous'),scene(59,1160,'threat')]){
+        const run=gridRun(start,pair,null,req);
+        await assert.rejects(run.result);
+        assert.deepEqual(run.inputs,[]);
+    }
+});
 for(const [name,x,y,angle,tx,ty,selected,fragment] of [
     ['Katheryne under the canopy',-913.6,2233.7,64,-913.51,2232.67,'Katheryne'],
     ['leaving the guild',-914.1875,2233.36,328,-920,2237,'Katheryne'],
@@ -87,6 +137,28 @@ for(const [name,x,y,angle,tx,ty,selected,fragment] of [
             f.ocr.push({text:'F',x:1094,y:518,height:42},{text:selected,x:1211,y:519,height:43});
         }
         return f;
+    }
+    if(name==='leaving the guild'){
+        // The camera faced Katheryne at 228 degrees after saying goodbye.
+        function counter(id,t){
+            const f=desk(id,t,'clear');
+            f.map.cameraAngle=228;
+            return f;
+        }
+        const fresh=gridRun(counter(58,1000),counter(59,1160),counter(60,1500),req);
+        assert.equal((await fresh.result).measuredClear,true);
+        assert.deepEqual(fresh.inputs,['lower']);
+        for(const change of [
+            f=>{f.ocr.at(-1).text='Cyrus';},
+            f=>{f.hud.hostileDirectionArrow={};},
+            f=>{f.map.x-=3;}
+        ]){
+            const pair=counter(59,1160);
+            change(pair);
+            const refused=gridRun(counter(58,1000),pair,counter(60,1500),req);
+            await assert.rejects(refused.result);
+            assert.deepEqual(refused.inputs,[]);
+        }
     }
     for (const scene of ['clear','ambiguous','turned','bar',...(selected?['different npc']:[])]) {
         const pair = desk(59,1160), after = desk(60,1500,scene==='ambiguous'?'ambiguous':'clear');

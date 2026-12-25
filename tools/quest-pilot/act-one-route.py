@@ -1044,26 +1044,54 @@ def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_lo
                 for c in items))
 
 
-def clear_city_departure(source, session, uid, target, now):
-    """Allow a camera look from clear ground before descending from the city waypoint."""
+def at_gate_departure(p, target):
+    """A new lap approaching the tower from the gate."""
+    return (p.get('map') == target.get('map') == 'Teyvat'
+            and math.hypot(p['x']+1120.63, p['y']-2190.83) <= 2
+            and math.hypot(target['x']+1148, target['y']-2193) < 1)
+
+
+def tracker_permits_look(hud, *, allow_fragment=False):
+    """At the gate a camera-only input can resolve a dubious tracker reading."""
+    rows = hud.get('objectives')
+    if not isinstance(rows, list) or not all(isinstance(row, str) for row in rows):
+        return False
+    if not any(row.strip() for row in rows):
+        return True
+    return allow_fragment and len(rows) == 1 and re.fullmatch('[A-Z]{1,2}', rows[0].strip()) is not None
+
+
+def clear_route_departure(source, session, uid, target, now, *, include_city_stairs=True):
+    """Look down city streets or raise the view before heading back to the tower."""
     west = math.hypot(target['x']+869,target['y']-2278) < 1
     fountain = math.hypot(target['x']+882.15,target['y']-2262.4) < 1
-    if target.get('map') != 'Teyvat' or not (west or fountain):
-        return False
-    if not continuous_ground_ready(source, session, uid, now):
+    guild = math.hypot(target['x']+920,target['y']-2237) < 1
+    if target.get('map') != 'Teyvat' or not continuous_ground_ready(source, session, uid, now):
         return False
     h, p = source['hud'], source['map']
-    bearing = math.degrees(math.atan2(p['y']-target['y'],p['x']-target['x']))
+    gate = at_gate_departure(p, target)
     yaw = p.get('cameraAngle')
-    return (math.hypot(p['x']+867.68,p['y']-2281.37) < 2 and type(yaw) in (int,float)
-            and (west or abs((yaw-bearing+180)%360-180) <= 8) and isinstance(h.get('objectives'),list)
-            and not any(h['objectives'])
-            and not any(h.get(k) for k in ('interact','aerialBossVisible','hostileDirectionArrow')))
+    if (type(yaw) not in (int, float) or not math.isfinite(yaw)
+            or not tracker_permits_look(h, allow_fragment=gate)
+            or h.get('hostileDirectionArrow') or h.get('aerialBossVisible')):
+        return False
+
+    if gate:
+        return not h.get('interact')
+    if guild:
+        # The native camera command also requires Katheryne's exact talk prompt
+        # on both images if F is available.
+        return math.hypot(p['x']+913.51, p['y']-2232.67) <= 2
+    if not include_city_stairs or h.get('interact') or math.hypot(p['x']+867.68, p['y']-2281.37) >= 2:
+        return False
+
+    bearing = math.degrees(math.atan2(p['y']-target['y'], p['x']-target['x']))
+    return west or (fountain and abs((yaw-bearing+180)%360-180) <= 8)
 
 
 def grid_relook_ready(source, session, expected_uid, target, now_ms):
     """An ordinary travel look needs the actual next bearing and no credible marker among the raw fragments."""
-    if clear_city_departure(source, session, expected_uid, target, now_ms):
+    if clear_route_departure(source, session, expected_uid, target, now_ms):
         return True
     if not named_relook_ready(source, session, expected_uid, target, now_ms, city_look=True):
         return False
@@ -2022,6 +2050,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 if (source['frameId'] <= recent_look['postFrameId'] or stamp.get('frameId') != source['frameId']
                         or stamp.get('session') != pilot.session or stamp.get('source') != 'game-capture-start'
                         or type(stamp.get('capturedAt')) is not int or stamp['capturedAt'] <= recent_look['postCapturedAt']
+                        or recent_look.get('resetAtGate') and not tracker_permits_look(source['hud'])
                         or recent_look['postScan'] == 'threat' and phase != 'fieldCombat'):
                     state.update(status='waiting', reason='Waypoint camera did not independently resolve the field')
                     break
@@ -2162,10 +2191,11 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 continue
             # The NPC interaction belongs to the final waypoint. On the way there,
             # each turn still looks toward the same committed intermediate point.
-            before_descent = (phase == 'navigation' and destination == 'mondstadt-city' and cursor == 0
-                              and not grid_looks and clear_city_departure(
-                                  source, pilot.session, expected_uid, points[0], now_ms))
-            if ((phase == 'wait' or before_descent) and objective == EXPLORATION_OBJECTIVE and not reward
+            set_departure_view = (phase == 'navigation' and cursor == 0
+                              and not grid_looks and clear_route_departure(
+                                  source, pilot.session, expected_uid, points[0], now_ms,
+                                  include_city_stairs=destination == 'mondstadt-city'))
+            if ((phase == 'wait' or set_departure_view) and objective == EXPLORATION_OBJECTIVE and not reward
                     and (not talk_to or state['nextWaypointIndex'] < len(points)-1
                          or talk_to == 'Katheryne' and at_guild_counter(source, points[-1]))
                     and not unresolved_field_threat and not paused_navigation and state['nextWaypointIndex'] < len(points)
@@ -2190,9 +2220,12 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                     already_clear = (isinstance(turn, dict) and turn.get('turnSent') is False
                                      and turn.get('viewChanged') is False and turn.get('measuredClear') is True
                                      and turn.get('postScan') == 'clear' and turn.get('sourceFrameId') == source['frameId']+1)
+                    gate_reset = (isinstance(turn, dict) and turn.get('gateVerifiedAfterReset') is True
+                                  and at_gate_departure(source['map'], target)
+                                  and turn.get('postScan') in ('clear', 'threat'))
                     if (not isinstance(turn, dict) or turn.get('step') != 'explorationWaypointRelook' or turn.get('waypoint') != target
                             or not (already_clear or turn.get('turnSent') is True
-                                    and (settled_pending or turn.get('viewChanged') is True))
+                                    and (gate_reset or settled_pending or turn.get('viewChanged') is True))
                             or turn.get('postScan') not in ('clear','ambiguous','threat') or type(turn.get('capturedAt')) is not int
                             or not source['timestamp'] < turn['capturedAt'] <= post['timestamp']
                             or type(turn.get('sourceFrameId')) is not int or type(turn.get('frameId')) is not int
@@ -2200,6 +2233,8 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                             or not positive_parking_field(post,pilot.session,expected_uid)):
                         state.update(status='waiting', reason='Waypoint camera did not verify a new view toward the route')
                         break
+                    if gate_reset:
+                        look['resetAtGate'] = True
                     look.update(awaitingObservation=True, postFrameId=post['frameId'],
                                 postScan=turn['postScan'], postCapturedAt=turn['capturedAt'])
                     save()

@@ -100,13 +100,25 @@ var ActOneMission = (function () {
         return target.x>p.x-2 && nearPath(p,returnRoad) && nearPath(target,returnRoad);
     }
     // Heading over the rail is unreliable. Use this centerline for a camera look only.
+    // The next tower approach needs a view of the horizon. A low street view
+    // can persist even through inventory and the start of a new lap.
+    function atGateDeparture(o,target){
+        return !!(o&&o.map&&o.map.map==='Teyvat'&&target.map==='Teyvat'&&
+            Math.hypot(o.map.x+1120.63,o.map.y-2190.83)<=2&&Math.hypot(target.x+1148,target.y-2193)<1);
+    }
     var fountainDescent=[[-867.68,2281.37],[-882.15,2262.4]];
     // At the city teleport the player already faces the fountain. Roof tiles can
     // obscure that view at sunset, so check a lower view of the same street.
     // Pitch toward the fountain before the descent puts red awnings behind the warning ring.
     function atCityDeparture(o,target) {
-        if(!o||!o.map||o.map.map!=='Teyvat'||target.map!=='Teyvat'||
-            !(Math.hypot(o.map.x+867.68,o.map.y-2281.37)<2))return false;
+        if(!o||!o.map||o.map.map!=='Teyvat'||target.map!=='Teyvat')return false;
+
+        // The dialogue camera ends under the awning. Look down the street
+        // before turning away from Katheryne so we can keep the paving in view.
+        if(Math.hypot(target.x+920,target.y-2237)<1)
+            return Math.hypot(o.map.x+913.51,o.map.y-2232.67)<=2;
+
+        if(!(Math.hypot(o.map.x+867.68,o.map.y-2281.37)<2))return false;
         // The west path starts behind us. Set the pitch to see the steps
         // before turning around. Yaw is still measured at each waypoint.
         return Math.hypot(target.x+869,target.y-2278)<1||
@@ -379,6 +391,14 @@ var ActOneMission = (function () {
     }
     async function waypointRelook(r,o,api,observe){
         var grid=r.step==='explorationWaypointRelook',target=r.waypoints[0],lastError,dx;
+        // The gold trim of the teleport platform can read as a fragment
+        // of a quest. At the gate a camera reset can disambiguate it.
+        // Both readings afterward still have to show an empty tracker.
+        function trackerPermitsLook(rows,allowFragment) {
+            return Array.isArray(rows)&&(rows.every(v=>typeof v==='string'&&!v.trim())||
+                allowFragment&&rows.length===1&&typeof rows[0]==='string'&&/^[A-Z]{1,2}$/.test(rows[0].trim()));
+        }
+        var resetGate=grid&&atGateDeparture(o,target)&&!groundScanStopReason(o,api.now());
         // At the counter Katheryne's red canopy can require a lower view even while
         // her prompt is selected. Allow pitch only, with the same stationary pair.
         // Talking to her still requires the later independent clear scan.
@@ -398,14 +418,16 @@ var ActOneMission = (function () {
             if(grid&&api.now()+180>=r.createdAt+r.deadlineMs)throw new Error('Exploration waypoint look deadline reached');
             if(!relookField(o,r,api.now(),false)||(o.hud.interact&&!canLookWithPrompt())||(Math.hypot(o.map.x-target.x,o.map.y-target.y)<.75&&!(grid&&cityRoofLook(o,target))))
                 throw new Error('Waypoint relook requires the current healthy field and no selected interaction');
+            if(resetGate&&(!atGateDeparture(o,target)||groundScanStopReason(o,api.now())))
+                throw new Error('The gate must still be clear to reset the camera');
             var scan=o.hud.enemyBarObservation;
             var fragments=scan.state==='ambiguous'&&scan.reason==='unanchored_bar_shaped_components'&&
                 scan.acceptedCount===0&&Number.isInteger(scan.candidateCount)&&scan.candidateCount>=1&&
                 scan.candidateCount<=64&&(!grid||gridRelookFragments(o.hud));
-            var descending=grid&&atCityDeparture(o,target)&&!groundScanStopReason(o,api.now());
-            if(!(fragments||descending) || grid&&(o.hud.health.current<o.hud.health.max*.85||
-                !Array.isArray(o.hud.objectives)||o.hud.objectives.some(v=>typeof v!=='string'||v.trim())))
-                throw new Error('Waypoint relook requires an unanchored zero-accepted scan or a clear fountain departure');
+            var departing=grid&&(atCityDeparture(o,target)||resetGate)&&!groundScanStopReason(o,api.now());
+            if(!(fragments||departing) || grid&&(o.hud.health.current<o.hud.health.max*.85||
+                !trackerPermitsLook(o.hud.objectives,resetGate)))
+                throw new Error('Waypoint relook requires an unanchored zero-accepted scan or a clear departure');
         }
         function clearOnCapture(){
             // A torch can flicker out while a look request is being delivered.
@@ -413,8 +435,8 @@ var ActOneMission = (function () {
             // look before the city stairs is deliberate even on clear ground.
             var t=api.now();
             return !!(grid&&t+180<r.createdAt+r.deadlineMs&&relookField(o,r,t,false)&&
-                !groundScanStopReason(o,t)&&!atCityDeparture(o,target)&&o.hud.health.current>=o.hud.health.max*.85&&
-                Array.isArray(o.hud.objectives)&&o.hud.objectives.every(v=>typeof v==='string'&&!v.trim()));
+                !groundScanStopReason(o,t)&&!resetGate&&!atCityDeparture(o,target)&&o.hud.health.current>=o.hud.health.max*.85&&
+                trackerPermitsLook(o.hud.objectives,false));
         }
         if(o.frameId!==r.expectedFrameId+1)throw new Error('Waypoint relook frame changed');
         var wasClear=clearOnCapture();
@@ -451,34 +473,38 @@ var ActOneMission = (function () {
         }
         lastError=waypointHeadingError(o.map,target);
         var lowerView=grid&&cityRoofLook(start,target)&&cityRoofLook(o,target);
-        if(Math.abs(lastError)<=8&&!lowerView)return {status:'completed',step:r.step,talkTo:r.talkTo,waypoint:target,turnSent:false,
+        if(Math.abs(lastError)<=8&&!lowerView&&!resetGate)return {status:'completed',step:r.step,talkTo:r.talkTo,waypoint:target,turnSent:false,
             measuredClear:false,reason:'Camera already faces the waypoint',frameId:o.frameId};
         if(!lowerView&&(o.hud.interact||grid&&start.hud.interact))
             throw new Error('Selected interaction needs a stationary downward look');
-        dx=lowerView?0:navigationTurnPixels(lastError);
-        if(lowerView)await api.lowerCityView(o,checkSource);
+        dx=lowerView||resetGate?0:navigationTurnPixels(lastError);
+        if(resetGate)await api.resetGateView(o,checkSource);
+        else if(lowerView)await api.lowerCityView(o,checkSource);
         else await api.rotate(dx,checkSource);
-        await api.sleep(lowerView?350:180);
+        await api.sleep(resetGate?900:lowerView?350:180);
         var after=await observe(),fresh=after.frameId>o.frameId&&relookField(after,r,api.now(),grid)&&
             after.hud.captureStamp.capturedAt>o.hud.captureStamp.capturedAt&&
             Math.hypot(after.map.x-o.map.x,after.map.y-o.map.y)<=1.5;
-        // There is no pitch sensor. Only an unambiguous fresh scan while the
-        // original heading and HP hold establishes that the look helped.
-        var stationary=lowerView&&fresh&&Math.abs((after.map.cameraAngle-o.map.cameraAngle+540)%360-180)<=4&&
+        // At the gate Genshin recenters behind the character, which can
+        // change yaw or leave a centered view unchanged. We can verify
+        // the scene and stationary pose here. There is no pitch sensor.
+        var stationary=fresh&&after.hud.health.current===o.hud.health.current&&after.hud.health.max===o.hud.health.max;
+        if(lowerView)stationary=stationary&&Math.abs((after.map.cameraAngle-o.map.cameraAngle+540)%360-180)<=4&&
             (Math.hypot(o.map.x-target.x,o.map.y-target.y)<=2||
-                Math.abs(waypointHeadingError(after.map,target))<=Math.max(8,Math.abs(lastError)+4))&&
-            after.hud.health.current===o.hud.health.current&&after.hud.health.max===o.hud.health.max;
-        var improved=lowerView?stationary&&['clear','threat'].includes(after.hud.enemyBarObservation.state):
+                Math.abs(waypointHeadingError(after.map,target))<=Math.max(8,Math.abs(lastError)+4));
+        if(resetGate)stationary=stationary&&trackerPermitsLook(after.hud.objectives,false);
+        var verified=lowerView||resetGate?stationary&&['clear','threat'].includes(after.hud.enemyBarObservation.state):
             fresh&&Math.abs(waypointHeadingError(after.map,target))<=Math.abs(lastError)-3;
         var result={status:'completed',step:r.step,talkTo:r.talkTo,waypoint:target,turnSent:true,dx:dx,
-            sourceFrameId:o.frameId,frameId:after.frameId,measuredClear:!!(improved&&!groundScanStopReason(after,api.now()))};
+            sourceFrameId:o.frameId,frameId:after.frameId,measuredClear:!!(verified&&!groundScanStopReason(after,api.now()))};
         if(grid){
             if(lowerView)result.loweredCityView=true;
             // A stationary player with only unanchored fragments can wait for
             // the controller's independent observation of the settled view.
-            if(stationary&&fieldNeedsRelook(r,after,api.now())&&api.now()<=r.createdAt+r.deadlineMs)
+            if(lowerView&&stationary&&fieldNeedsRelook(r,after,api.now())&&api.now()<=r.createdAt+r.deadlineMs)
                 result.awaitSettledView=true;
-            result.viewChanged=!!improved&&api.now()<=r.createdAt+r.deadlineMs;
+            if(resetGate)result.gateVerifiedAfterReset=!!verified&&api.now()<=r.createdAt+r.deadlineMs;
+            else result.viewChanged=!!verified&&api.now()<=r.createdAt+r.deadlineMs;
             result.capturedAt=fresh?after.hud.captureStamp.capturedAt:null;
             result.postScan=fresh?after.hud.enemyBarObservation.state:null;
         }

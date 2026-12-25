@@ -112,6 +112,35 @@ test('recenter the wide post-melee view before selecting Amber',async()=>{
   assert.deepEqual(events,issue?camera:[...camera,'VK_2']);
  }
 });
+test('confirm a nearby enemy twice as the camera settles after a swing',async()=>{
+ // Real poses and bars from frames 48–50. Kaeya stayed still while the camera turned.
+ function ground(n,x,angle){
+  const o=next(n,'Kaeya');
+  Object.assign(o.map,{x:-1175.9,y:2200.1,cameraAngle:angle});
+  Object.assign(o.hud.enemyBars[0],{x,y:431,width:175,height:11,rectangularity:.97});
+  return o;
+ }
+ for(const issue of [null,'no swing','other target','movement','no time','new session','health']){
+  let anchor=ground(48,0,12),a=ground(49,378.5,19.5),b=ground(50,398,19.5);
+  anchor.hud.enemyBars=[];anchor.hud.enemyBarObservation.state='ambiguous';
+  if(issue==='other target')b.hud.enemyBars[0].x=520;
+  if(issue==='movement')a.map.y+=.7;
+  if(issue==='new session')b.session='foreign';
+  if(issue==='health')a.hud.health.current=1;
+  let frames=[a,b],current=anchor,deadline=a.timestamp+(issue==='no time'?149:10000);
+  const api={pack:true,now:()=>current.timestamp,deadline,encounterDeadline:deadline,
+   checkStop(){},sleep:async()=>{},reacquisition:{remaining:2,frames:[]},
+   emptyField:o=>native.emptyField(o,api.now(),o.session,original),
+   eligible:o=>api.closeTargets(o).length>0,observe:async()=>current=frames.shift(),
+   closeTargets:o=>tower.closeTargets(o,{session:anchor.session,now:api.now,original},'Kaeya')};
+  const result=native.reacquireFieldTarget(anchor,api,issue!=='no swing');
+  if(issue)await assert.rejects(result,/Stationary|stable melee|No time/);
+  else{
+   assert.equal(await result,b);
+   assert.equal(api.reacquisition.frames.at(-1).confirmedAfterSwing,true);
+  }
+ }
+});
 function next(n,avatar){
  const o=structuredClone(measured),delta=(n-measured.frameId)*650;
  o.frameId=n;o.timestamp+=delta;o.hud.captureStamp.frameId=n;o.hud.captureStamp.capturedAt+=delta;

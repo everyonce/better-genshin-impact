@@ -227,6 +227,22 @@ test('the full guide and aligned marker identify the exit when a separate keycap
     const {result,keys}=await replay([scene,scene,prompt],'Katheryne',8000,{resumeMenuOnly:true});
     assert.deepEqual(keys,[['choice','Goodbye.']]);assert.equal(result.status,'completed');
 });
+test('Katheryne’s unchanged menu survives a lost space in her question',async()=>{
+    // The same question in SIREN frames 268/269 was read differently over the pavement.
+    const merged = structuredClone(guildKeyboard);
+    merged.ocr.find(r=>r.text==='Who are you?').text='Who areyou?';
+    for(const pair of [[guildKeyboard,merged],[merged,guildKeyboard]]){
+        const {result,keys}=await replay([...pair,prompt],'Katheryne',8000,{resumeMenuOnly:true});
+        assert.equal(result.status,'completed');
+        assert.deepEqual(keys,[['choice','Goodbye.']]);
+    }
+    for(const [original,changed] of [['Who are you?','Who are they?'],['Goodbye.','Goodbye!']]){
+        const next=structuredClone(guildKeyboard);
+        next.ocr.find(r=>r.text===original).text=changed;
+        const {keys}=await replay([merged,next,prompt],'Katheryne',8000,{resumeMenuOnly:true});
+        assert.deepEqual(keys,[]);
+    }
+});
 test('guild reward casing may vary while the actual Goodbye target must stay identical', async () => {
     const menu = structuredClone(guildKeyboard);
     menu.ocr.find(r => r.text === 'Claim Adventure Rank Rewards').text = 'Claim AdventureRank ReWards';

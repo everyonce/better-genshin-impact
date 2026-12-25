@@ -97,17 +97,43 @@
   const h=o&&o.hud;
   return !!(field(o,now,session,original,true)&&Array.isArray(h.enemyBars)&&h.enemyBars.length===0&&Array.isArray(h.objectives)&&h.objectives.every(t=>typeof t==='string'&&!t.trim()));
  }
+ // A swing may leave the camera moving briefly even after native input returns.
+ // A nearby club wielder permits a stationary recheck at that new view.
+ function contactAfterSwing(api,first,now){
+  if(!api.closeTargets||!api.eligible(now)||!Number.isFinite(api.encounterDeadline)||
+     !first.map||!now.map||first.hud.health.max!==4015||now.hud.health.max!==4015)return null;
+  const a=first.map,b=now.map,targets=api.closeTargets(now);
+  return targets.length===1&&Math.hypot(a.x-b.x,a.y-b.y)<=.35&&
+   Math.abs((a.cameraAngle-b.cameraAngle+540)%360-180)<=10?targets[0]:null;
+ }
  // The request shares two passive captures across all approach/rotation phases.
- async function reacquireFieldTarget(current,api){
+ async function reacquireFieldTarget(current,api,afterSwing=false){
   if(api.eligible(current)||!api.pack||!api.reacquisition||!api.emptyField(current))return current;
-  const anchor=current;
+  const anchor=current,failed='Stationary field reacquisition changed source, pose or deadline';
+  let pending=null;
   while(api.reacquisition.remaining>0){
-   api.checkStop();if(api.now()+150>=api.deadline)return current;
+   api.checkStop();
+   if(api.now()+150>=api.deadline){
+    if(pending)throw Error('No time to confirm the nearby melee target');
+    return current;
+   }
    const before=current,startedAt=api.now();api.reacquisition.remaining--;
    await api.sleep(150);api.checkStop();current=await api.observe();
    api.reacquisition.frames.push({beforeFrameId:before.frameId,afterFrameId:current&&current.frameId,startedAt,finishedAt:api.now()});
    api.checkStop();
-   if(api.now()>=api.deadline||!current||current.session!==anchor.session||!Number.isInteger(current.frameId)||current.frameId<=before.frameId||!Number.isFinite(current.timestamp)||current.timestamp<=before.timestamp||!sameFieldPose(current,anchor))throw new Error('Stationary field reacquisition changed source, pose or deadline');
+   if(api.now()>=api.deadline||!current||current.session!==anchor.session||
+      !Number.isInteger(current.frameId)||current.frameId<=before.frameId||
+      !Number.isFinite(current.timestamp)||current.timestamp<=before.timestamp)throw Error(failed);
+   const melee=afterSwing&&contactAfterSwing(api,anchor,current);
+   if(pending){
+    if(!melee||!sameFieldPose(current,before)||Math.hypot(melee.x-pending.x,melee.y-pending.y)>38||
+       Math.abs(melee.width-pending.width)>6)throw Error('No stable melee target after the camera settled');
+    api.reacquisition.frames[api.reacquisition.frames.length-1].confirmedAfterSwing=true;
+   }else if(!sameFieldPose(current,anchor)){
+    if(!melee||api.reacquisition.remaining<1)throw Error(failed);
+    pending=melee;
+    continue;
+   }
    if(api.eligible(current)||!api.emptyField(current))return current;
   }
   return current;
@@ -128,7 +154,7 @@
    checkStop(){api.checkStop();if(api.now()>=deadline)throw new Error('Field sequence deadline reached');}};
   try{
    for(let index=0;index<limit;index++){
-    scope.checkStop();current=await reacquireFieldTarget(current,scope);
+    scope.checkStop();current=await reacquireFieldTarget(current,scope,turns.length>0);
     if(!api.eligible(current)){reason='encounter_or_health_guard';break;}
     if(deadline-api.now()<4500){reason='native_drain_headroom';break;}
     let close=api.closeTargets?api.closeTargets(current):[];

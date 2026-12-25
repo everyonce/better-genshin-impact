@@ -1267,6 +1267,8 @@ var ActOneMission = (function () {
                 // Katheryne's rank-reward row can alternate between "Rank Rewards" and "Rank ReWards".
                 if(request.talkTo==='Katheryne' && /^Claim *Adventure *Rank *Rewards$/i.test(label))
                     return 'Claim Adventure Rank Rewards';
+                if(request.talkTo==='Katheryne' && /^Who *are *you\?$/.test(label))
+                    return 'Who are you?';
                 return label.replace(/([a-z]) +(?=[A-Z])/g,'$1');
             });
             return new Set(keys).size===keys.length?JSON.stringify(keys):null;

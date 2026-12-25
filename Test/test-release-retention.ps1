@@ -38,6 +38,41 @@ function Invoke-TaskRetention([string]$Fixture, [string]$Mode = 'Apply', [string
     return (& $taskScript @taskArguments | ConvertFrom-Json)
 }
 
+# Share three provider DLLs between two GPU builds.
+$fixture = New-TaskFixture 'shared-gpu' @('release-r3') 1
+$policyFile = Join-Path $fixture 'policy.json'
+$custom = ConvertFrom-Json -AsHashtable (Get-Content -Raw -LiteralPath $policyFile)
+$custom['maximumCudaRuntimeGiB'] = 1
+Write-TaskFile $policyFile (ConvertTo-Json $custom)
+$first = New-TaskRelease $fixture 2
+$next = New-TaskRelease $fixture 3
+$relative = 'Plugins/OnnxRuntime/CUDA'
+$libraries = @{}
+foreach ($name in @('onnxruntime.dll', 'onnxruntime_providers_shared.dll', 'onnxruntime_providers_cuda.dll')) {
+    $file = Join-Path $first $relative $name
+    Write-TaskFile $file 'TEST'
+    $libraries[$name] = (Get-FileHash -LiteralPath $file).Hash
+}
+Write-TaskFile (Join-Path (Split-Path $first) 'gpu-runtime.json') (ConvertTo-Json @{localFiles=$libraries})
+$null = Invoke-TaskRetention $fixture Register $first
+$beforeLink = Invoke-TaskRetention $fixture Status
+& (Join-Path $taskRoot 'tools/rdp-automation/share-cuda-runtime.ps1') -PreviousRelease (Split-Path $first) -NewRelease (Split-Path $next)
+$linked = Invoke-TaskRetention $fixture Status
+Assert-TaskTest ($linked.cudaRuntimeBytes -eq 12 -and $beforeLink.buildBytes -eq $linked.buildBytes) 'Count each linked DLL once.'
+
+$duplicate = Join-Path $next $relative 'standalone.dll'
+Write-TaskFile $duplicate 'TEST'
+Assert-TaskTest ((Invoke-TaskRetention $fixture Status).cudaRuntimeBytes -eq 16) 'Count a standalone copy even if it has the same content.'
+
+# A release eventually loses its own name for each DLL. Its successor's names must still work.
+$retired = Invoke-TaskRetention $fixture Apply $next
+Assert-TaskTest ($retired.releases[0].status -eq 'retired') 'The shared DLLs should allow retirement.'
+foreach ($name in $libraries.Keys) {
+    $file = Join-Path $next $relative $name
+    Assert-TaskTest ((Get-FileHash -LiteralPath $file).Hash -eq $libraries[$name]) "Successor lost $name."
+}
+$taskPassed.Add('shared CUDA runtime')
+
 $taskFixture = New-TaskFixture 'preservation'
 foreach ($taskNumber in @(1, 55, 56)) { $null = New-TaskRelease $taskFixture $taskNumber }
 $taskPackage = New-TaskRelease $taskFixture 2

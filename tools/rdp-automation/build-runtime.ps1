@@ -7,7 +7,9 @@ param(
     # Optional shared directory containing the installed toolchain and versioned release outputs.
     [string] $ArtifactsDirectory,
     # Optional shared NuGet package cache when building a separate checkout.
-    [string] $PackageCacheDirectory
+    [string] $PackageCacheDirectory,
+    # Number of the existing local release from which to share hash-verified CUDA binaries.
+    [ValidateRange(1, 1000000)][int] $ShareCudaRuntimeFrom
 )
 
 $ErrorActionPreference = 'Stop'
@@ -85,6 +87,10 @@ try {
     & (Join-Path $PSScriptRoot 'register-build-identity.ps1') -TargetDirectory $target -SourceRevision $revision `
         -SdkVersion $sdkVersion -PublishConfiguration $PublishConfiguration -ValidationConfiguration Debug `
         -ValidationKind solution-build -WorkingTreeDirty ([bool]$dirty.Count) -PreserveWitness:$managedArtifacts
+    if ($PSBoundParameters.ContainsKey('ShareCudaRuntimeFrom')) {
+        $previous = Join-Path $artifactRoot "release-r$ShareCudaRuntimeFrom"
+        & (Join-Path $PSScriptRoot 'share-cuda-runtime.ps1') -PreviousRelease $previous -NewRelease $releaseRoot
+    }
     if ($managedArtifacts) {
         & $retentionScript -Repository $repoRoot -Action Register -PublishDirectory $target
         & $retentionScript -Repository $repoRoot -Action Apply -PublishDirectory $target

@@ -17,6 +17,12 @@ if ($taskPolicy.version -ne 1 -or $taskPolicy.keepRecentReleases -lt 0 -or
     $taskPolicy.minimumFreeBytes -lt 0 -or $taskPolicy.maximumProgramBytes -le 0) {
     throw 'Invalid release retention policy.'
 }
+# Existing policies budget all files as part of the portable application.
+$cudaBudget = 0L
+if ($taskPolicy.PSObject.Properties['maximumCudaRuntimeGiB']) {
+    $cudaBudget = [long]$taskPolicy.maximumCudaRuntimeGiB * 1GB
+    if ($cudaBudget -lt 0) { throw 'Negative CUDA runtime budget.' }
+}
 $taskPins = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 foreach ($taskPin in $taskPolicy.pinnedReleases) {
     if ($taskPin -notmatch '^release-r[1-9][0-9]*$' -or -not $taskPins.Add($taskPin)) {
@@ -83,12 +89,14 @@ function Write-RetentionJson([string]$Path, $Value) {
 }
 
 # Check free space even before the first artifacts directory has been created.
-function Get-RetentionStatus([long]$ProgramBytes) {
+function Get-RetentionStatus([long]$ProgramBytes, [long]$CudaBytes = 0) {
     $taskFree = ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($taskRepository))).AvailableFreeSpace
     return [pscustomobject]@{ utc = [DateTime]::UtcNow.ToString('o'); freeBytes = $taskFree;
         minimumFreeBytes = $taskPolicy.minimumFreeBytes; buildBytes = $ProgramBytes;
+        cudaRuntimeBytes = $CudaBytes; maximumCudaRuntimeBytes = $cudaBudget;
         maximumBuildBytes = $taskPolicy.maximumProgramBytes; pinnedReleases = @($taskPins);
-        ready = ($taskFree -ge $taskPolicy.minimumFreeBytes -and $ProgramBytes -le $taskPolicy.maximumProgramBytes) }
+        ready = ($taskFree -ge $taskPolicy.minimumFreeBytes -and $ProgramBytes -le $taskPolicy.maximumProgramBytes -and
+            $CudaBytes -le $cudaBudget) }
 }
 
 # Register the clean publish before the application can add logs, caches or recordings.
@@ -160,13 +168,35 @@ function Get-ProgramCandidates([string]$Package, [switch]$RequireManifest) {
     }
 }
 
+# Keep counting separately if a provider is unreadable or the volume has no file identities.
+function Get-CudaFileIdentity([string]$Path) {
+    if (-not ('BetterGI.Build.ReleaseFileIdentity' -as [type])) {
+        Add-Type -Path (Join-Path $PSScriptRoot 'ReleaseFileIdentity.cs')
+    }
+    try { [BetterGI.Build.ReleaseFileIdentity]::Read($Path) }
+    catch [IO.IOException], [UnauthorizedAccessException] { Write-Verbose $_ }
+}
+
 function Get-CurrentStorageStatus {
     $taskProgramBytes = 0L
+    $cudaBytes = 0L
+    $seenCudaFiles = [Collections.Generic.HashSet[string]]::new()
     foreach ($taskRelease in $taskReleases) {
         $taskPackage = Join-Path $taskRelease.FullName $taskPackageName
         if (-not [IO.Directory]::Exists($taskPackage)) { continue }
         $null = Assert-ContainedPath $taskPackage $taskArtifacts
-        foreach ($taskFile in Get-PackageFiles $taskPackage) { $taskProgramBytes += $taskFile.Length }
+        $cuda = Join-Path $taskPackage 'Plugins/OnnxRuntime/CUDA'
+        foreach ($taskFile in Get-PackageFiles $taskPackage) {
+            if ($cudaBudget -gt 0 -and $taskFile.DirectoryName -eq $cuda -and $taskFile.Extension -eq '.dll') {
+                $identity = Get-CudaFileIdentity $taskFile.FullName
+                if (-not $identity -or $seenCudaFiles.Add($identity)) {
+                    $cudaBytes += $taskFile.Length
+                }
+            }
+            else {
+                $taskProgramBytes += $taskFile.Length
+            }
+        }
     }
     # Preserve the existing capacity accounting for non-numbered portable outputs.
     foreach ($taskOther in Get-ChildItem -LiteralPath $taskArtifacts -Directory) {
@@ -174,7 +204,7 @@ function Get-CurrentStorageStatus {
         $null = Assert-ContainedPath $taskOther.FullName $taskArtifacts
         foreach ($taskFile in Get-PackageFiles $taskOther.FullName) { $taskProgramBytes += $taskFile.Length }
     }
-    Get-RetentionStatus $taskProgramBytes
+    Get-RetentionStatus $taskProgramBytes $cudaBytes
 }
 
 # Only apply the rolling-release exception to packages with a verified published binary identity.

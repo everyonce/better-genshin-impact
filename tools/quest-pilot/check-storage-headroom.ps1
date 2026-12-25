@@ -12,8 +12,12 @@ $taskStatusJson = & (Join-Path $PSScriptRoot '../../Build/Scripts/manage-release
 $taskStatus = $taskStatusJson | ConvertFrom-Json
 $taskStatusJson
 if (-not $taskStatus.ready) {
+    $message = ("Storage preflight failed. Managed programs use {0:N2} of {1:N2} GiB, CUDA libraries use {2:N2} of {3:N2} GiB. The disk has {4:N2} GiB free ({5:N2} required)." -f
+        ($taskStatus.buildBytes / 1GB), ($taskStatus.maximumBuildBytes / 1GB),
+        ($taskStatus.cudaRuntimeBytes / 1GB), ($taskStatus.maximumCudaRuntimeBytes / 1GB),
+        ($taskStatus.freeBytes / 1GB), ($taskStatus.minimumFreeBytes / 1GB))
     if ($PublishDirectory) {
-        throw "Storage preflight failed after release retention: $($taskStatus.buildBytes) program bytes and $($taskStatus.freeBytes) free bytes; no eligible previous release restored the configured limits."
+        $message += ' Retention found no eligible previous release that would restore capacity.'
     }
-    throw 'Storage preflight failed: run Build/Scripts/manage-release-retention.ps1 -Action Apply and inspect its preserved-release report. Retained builds or free space exceed Build/release-retention.json limits.'
+    throw $message
 }

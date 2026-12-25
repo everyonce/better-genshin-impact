@@ -44,6 +44,19 @@ finishes. An executable that is in use or inaccessible preserves its whole relea
 Incomplete/unregistered builds are also preserved and remain visible to the
 storage gate instead of silently displacing successful builds.
 
+On NTFS, `build-runtime.ps1 -PublishConfiguration Release -ShareCudaRuntimeFrom 79`
+can reuse R79’s CUDA provider. Use the number of the current GPU-enabled release.
+The publisher checks each DLL against the existing `gpu-runtime.json` manifest
+and gives both packages a hard link to the same file. Either release can then be
+retired independently. Never edit those DLLs in place. Install a new provider
+by replacing its directory.
+
+Capacity checks allow up to **3 GiB** for CUDA provider DLLs, in addition to the
+**6 GiB** for ordinary program files. R79’s provider takes 2.54 GiB. Hard links
+count once by Windows file identity. Two independent copies count twice.
+Use the reported free space to see how much space retirement actually freed.
+`deletedBytes` counts file lengths, including removed links to shared DLLs.
+
 The retention script supports `-Action Plan`, `Apply`, `Register` and `Status`.
 It only retires immediate `artifacts/release-rN` directories. New publishes record
 generated files in `Portable-File-Manifest.json`; retirement removes entries only

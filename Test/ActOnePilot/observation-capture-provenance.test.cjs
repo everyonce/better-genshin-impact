@@ -9,13 +9,14 @@ const Engine = require(path.join(root, 'engine.js'));
 const plain = value => JSON.parse(JSON.stringify(value));
 
 // Only capture, OCR, map, storage and clock boundaries are mocked; use the real adapter and engine.
-function fixture({asyncWriter = true, uiOnly = false, syncSaved = true, failRecognition = false} = {}) {
+function fixture({asyncWriter = true, uiOnly = false, syncSaved = true, failRecognition = false, field = false} = {}) {
   const files = new Map(), events = [], captures = [], raw = [], pending = [];
   let now = 999000;
   function advance(kind, milliseconds) { events.push({kind, startedAt: now}); now += milliseconds; }
   const row = (text, x, y, width = 100, height = 20) => ({text, x, y, width, height});
   const rows = [row('Food', 144, 28), row('Inventory capacity 487/26000', 1480, 29, 300),
     row('UID 123456789', 1700, 1060, 200)];
+  if (field) rows.splice(0, 2, row('4015/4015', 925, 1008));
   function found(items) {
     advance('ocr', 5);
     if (failRecognition) throw new Error('Recognition failed');
@@ -39,6 +40,7 @@ function fixture({asyncWriter = true, uiOnly = false, syncSaved = true, failReco
     genshin: {isRemoteDesktopSession: true, windowsSessionId: 7, isGameForeground: true,
       getPositionFromMap() { advance('map', 23); return null; },
       getCameraOrientation() { advance('orientation', 7); return 0; }},
+    host: {toSingle: Math.fround},
     file, RecognitionObject: {Ocr: () => ({})},
     ImageRegion: class { constructor() { this.width = 1920; this.height = 1080; }
       findMulti() { return found([]); } dispose() {} },
@@ -61,7 +63,7 @@ function fixture({asyncWriter = true, uiOnly = false, syncSaved = true, failReco
   adapter.observe = async (...args) => { const value = await originalObserve(...args); raw.push(value); return value; };
   adapter.beginMission({mission: 'observe', session: 'active', createdAt: now});
   const engine = Engine.create(adapter, {session: 'active', enableInput: false, inventoryUiOnlyV1: uiOnly});
-  return {adapter, engine, files, events, captures, raw, now: () => now,
+  return {adapter, engine, files, events, captures, raw, game: context.genshin, now: () => now,
     finish(saved = true, reject = false) {
       const item = pending.shift(); assert.ok(item, 'an owned image write must be pending');
       advance('png-completed', 17);
@@ -90,6 +92,41 @@ if (require.main === module && ['--emit-native-inventory', '--emit-native-invent
   });
 } else {
   const test = require('node:test');
+
+test('read the position, camera and compass on the HUD image', async () => {
+  const f = fixture({asyncWriter: false, field: true});
+  let inView, scans = 0;
+  Object.assign(f.game, {
+    supportsCapturedMiniMap: true,
+    getPositionFromImage(image, map, ...anchor) {
+      assert.deepEqual(anchor, scans ? [-1180, 2208] : []);
+      assert.equal(map, 'Teyvat');
+      assert.equal(image.width, 1920);
+      assert.equal(image.height, 1080);
+      inView = image;
+      return {x: -1180, y: 2208};
+    },
+    getCameraOrientationFromImage(image) {
+      assert.equal(image, inView);
+      return 292 + ++scans;
+    }
+  });
+  for (let index = 1; index <= 2; index++) {
+    if (index === 2) f.adapter.beginMission({
+      mission: 'navigation', session: 'active', createdAt: f.now(), objective: 'Meet with the informant at the designated location',
+      waypoints: [{map: 'Teyvat', x: -1180, y: 2208}]
+    });
+    const last = inView;
+    await f.engine.observe();
+    const view = f.raw.at(-1);
+    assert.equal(view.map.cameraAngle, 292 + index);
+    if (index === 2) assert.equal(view.hud.compassAngle, view.map.cameraAngle);
+    assert.equal(view.timings.templateMapSource, 'hud-image');
+    assert.equal(f.captures.length, index);
+    assert.notEqual(inView, last);
+  }
+  assert(!f.events.some(event => ['map','orientation'].includes(event.kind)));
+});
 
   test('capture stamp survives delayed capture/OCR/map/PNG and both engine publications', async () => {
     const f = fixture();

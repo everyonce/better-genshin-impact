@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
 using OpenCvSharp;
 using BetterGenshinImpact.GameTask.Common.Map.MiniMap;
@@ -227,10 +229,44 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
     private static double Distance(Point2f a, Point2f b) =>
         Math.Sqrt(Math.Pow(a.X - b.X, 2) + Math.Pow(a.Y - b.Y, 2));
     
+    /// <summary>Limit background map decoding to one layer per scene at a time.</summary>
+    private int _prefetching;
+
+    /// <summary>Look for another layer covering a confirmed position, such as the countryside under a city map.</summary>
+    private void PrefetchNeighbour(Point2f position, int floor)
+    {
+        if (Volatile.Read(ref _prefetching) != 0)
+            return;
+
+        foreach (var layer in Layers)
+        {
+            if (!layer.ShouldPrefetch(position, floor))
+                continue;
+
+            if (Interlocked.CompareExchange(ref _prefetching, 1, 0) == 0)
+                StartPrefetch(layer);
+
+            return;
+        }
+    }
+
+    /// <summary>Decode the neighbouring layer while the next minimap image is being acquired.</summary>
+    private void StartPrefetch(BaseMapLayerByTemplateMatch layer)
+    {
+        _ = Task.Run(() =>
+        {
+            try { layer.Prefetch(); }
+            finally { Volatile.Write(ref _prefetching, 0); }
+        });
+    }
+
     private Point2f UpdateResult(in MatchResult result, int rank)
     {
         if (!result.IsSuccess(rank)) return default;
         PrevSuccessResult = result;
+        if (result.Layer is { } layer)
+            PrefetchNeighbour(result.MapPos, layer.Floor);
+
         return ConvertGenshinMapCoordinatesToImageCoordinates(PrevSuccessResult.MapPos);
     }
     

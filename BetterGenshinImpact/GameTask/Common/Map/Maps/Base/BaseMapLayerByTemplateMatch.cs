@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-//using System.Diagnostics;
+using System.Diagnostics;
 using System.IO;
 //using System.Linq;
 using System.Text.Json;
@@ -26,21 +26,85 @@ public class BaseMapLayerByTemplateMatch
     public bool IsOverSize  { get; set; } = false;
     [JsonIgnore]
     public required FastSqDiffMatcher CoarseColorMatcher; // 小尺寸彩图
+
+    /// <summary>Retain the detail pixels of a layer once it has matched the minimap.</summary>
+    private volatile Mat? _fineGrayMap;
+
+    /// <summary>Allow only one reader to decode a potentially large layer.</summary>
+    private readonly object _fineGrayMapLock = new();
+
+    /// <summary>Location of the detail image paired with this layer's overview.</summary>
+    private string? _fineGrayMapPath;
+
+    /// <summary>The detail image used by exact position matching.</summary>
     [JsonIgnore]
-    public Mat FineGrayMap = new Mat(); // 大尺寸灰度图
+    public Mat FineGrayMap // 大尺寸灰度图
+    {
+        get { lock (_fineGrayMapLock) return _fineGrayMap ??= ReadDetail(); }
+        set { lock (_fineGrayMapLock) _fineGrayMap = value; }
+    }
+
+    /// <summary>Load the detail image. A failed read can be retried after an asset repair.</summary>
+    private Mat ReadDetail()
+    {
+        if (_fineGrayMapPath is null)
+            return new Mat();
+
+        var detail = Bv.ImRead(_fineGrayMapPath, ImreadModes.Grayscale);
+        if (!detail.Empty())
+            return detail;
+
+        detail.Dispose();
+        throw new InvalidDataException($"Cannot decode the detail image for {LayerId}.");
+    }
+
+    /// <summary>Stop speculating on a failed file and leave retries to actual requests for this layer.</summary>
+    private volatile bool _failedPrefetch;
+
+    /// <summary>Use the overview's bounds to find unloaded neighbours on the current floor.</summary>
+    internal bool ShouldPrefetch(Point2f position, int floor)
+    {
+        if (Floor != floor || _fineGrayMap is not null || _fineGrayMapPath is null || _failedPrefetch)
+            return false;
+
+        return _overviewBounds.Contains(WorldToMap(position, RoughZoom));
+    }
+
+    /// <summary>Bounds, in pixels, of the overview used for coarse matching.</summary>
+    private Rect _overviewBounds;
+
+    /// <summary>Prepare pixels that might be needed when leaving the current layer.</summary>
+    internal void Prefetch()
+    {
+        try
+        {
+            _ = FineGrayMap;
+        }
+        catch (Exception ex)
+        {
+            _failedPrefetch = true;
+            Debug.WriteLine($"Map detail prefetch failed for {LayerId}: {ex.Message}");
+        }
+    }
     
     public void LoadLayer(string layerDir)
     {
         SpeedTimer speedTimer = new($"Loading map images for {LayerId}");
         var colorMapFileName = LayerId + "_color" + ".webp";
         var colorMapPath = Path.Combine(layerDir, colorMapFileName);
-        var coarseColorMap = Bv.ImRead(colorMapPath)?? throw new Exception($"Failed to load color map layer {LayerId}");
-        speedTimer.Record("Color map for exact matching");
+        using var coarseColorMap = Bv.ImRead(colorMapPath)?? throw new Exception($"Failed to load color map layer {LayerId}");
+        speedTimer.Record("Overview image for coarse matching");
         CoarseColorMatcher = new FastSqDiffMatcher(coarseColorMap, new Size(52, 52));
         var grayMapFileName = LayerId + "_gray" + (IsOverSize ? ".png" : ".webp");
-        var grayMapPath = Path.Combine(layerDir, grayMapFileName);
-        FineGrayMap = Bv.ImRead(grayMapPath, ImreadModes.Grayscale)?? throw new Exception($"Failed to load grayscale map layer {LayerId}");
-        speedTimer.Record("Grayscale map for coarse matching");
+        lock (_fineGrayMapLock)
+        {
+            // Only the winning overview needs full-resolution pixels for this position.
+            _fineGrayMapPath = Path.GetFullPath(Path.Combine(layerDir, grayMapFileName));
+            _fineGrayMap = null;
+            _failedPrefetch = false;
+            _overviewBounds = new Rect(0, 0, coarseColorMap.Width, coarseColorMap.Height);
+        }
+        speedTimer.Record("Overview matcher prepared");
         speedTimer.DebugPrint();
     }
 
@@ -93,13 +157,14 @@ public class BaseMapLayerByTemplateMatch
     // 精确匹配直接返回世界坐标
     public (Point2f, double) ExactMatch(Mat miniMap, Mat mask, Point2f preLoc, TemplateMatchModes mode = TemplateMatchModes.SqDiff)
     {
+        var detail = FineGrayMap;
         var exactPos = WorldToMap(preLoc, ExactZoom);
-        var rect = GetRect(exactPos, ExactSearchRadius, ExactSize).Intersect(new Rect(0, 0, FineGrayMap.Width, FineGrayMap.Height));
+        var rect = GetRect(exactPos, ExactSearchRadius, ExactSize).Intersect(new Rect(0, 0, detail.Width, detail.Height));
         if (rect.Width < ExactSize || rect.Height < ExactSize)
         {
             return (default, -1);
         }
-        var bigMap = FineGrayMap[rect];
+        using var bigMap = detail[rect];
         var (pos, val) = TemplateMatchHelper.MatchTemplateSubPix(bigMap, miniMap, mode, mask);
         return (MapToWorld( rect.TopLeft + pos, ExactZoom, ExactSize), val);
     }

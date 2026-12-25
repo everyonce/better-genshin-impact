@@ -2633,7 +2633,7 @@ function createActOneAdapter(sessionId,options) {
     var adviser=options&&options.gpuAdviserIdentity, adviserTarget=null, adviserContext=null, lastAdviserEpoch=null, lastAdvisedFrame=0;
     // Between patrol legs the most recent ground image can seed a local
     // minimap search. Never reuse its coordinates as a new measurement.
-    function locateNearby(previous,rows,health,started) {
+    function locateNearby(previous,rows,health,started,positionHere) {
         if(!adviser||!request||request.mission!=='observe'||!previous||
            previous.session!==request.session||previous.frameId!==request.expectedFrameId||
            !health||!previous.hud||!actTwoOriginalAccount(rows)||!actTwoOriginalAccount(previous.ocr))return null;
@@ -2644,7 +2644,7 @@ function createActOneAdapter(sessionId,options) {
            s.session!==previous.session||s.frameId!==previous.frameId||!Number.isInteger(s.capturedAt)||
            !(s.capturedAt<=previous.timestamp&&previous.timestamp<=started&&started-s.capturedAt<5000))return null;
         try {
-            var m=genshin.getPositionFromMap('Teyvat',host.toSingle(p.x),host.toSingle(p.y));
+            var m=positionHere(p.x,p.y);
             if(m&&Number.isFinite(Number(m.x))&&Number.isFinite(Number(m.y))&&Math.hypot(p.x-m.x,p.y-m.y)<=2)return m;
         }catch(unavailable){ /* Fall back to normal localization. */ }
         return null;
@@ -10503,6 +10503,22 @@ function createActOneAdapter(sessionId,options) {
             enemyBarDiagnostic=null;ocrPrimitiveMs=0;ocrReadCount=0;
             var groundEnemyRequested=actOneRequestsGroundObservation(request,inventoryUiOnly,pauseProtectionActive||towerGroundRequested,frame);
             var t0 = Date.now(), img = captureGameRegion(), captureMs = Date.now() - t0;
+            var sameFrame=false,heading,templateMapSource=null;
+            try { sameFrame=genshin.supportsCapturedMiniMap===true; }
+            catch(olderHost) { /* Hosts without this property capture each measurement separately. */ }
+
+            function positionHere(x,y) {
+                templateMapSource=sameFrame?'hud-image':'recapture';
+                if(x===undefined)
+                    return sameFrame?genshin.getPositionFromImage(img,'Teyvat'):genshin.getPositionFromMap('Teyvat',0);
+                var a=host.toSingle(x),b=host.toSingle(y);
+                return sameFrame?genshin.getPositionFromImage(img,'Teyvat',a,b):genshin.getPositionFromMap('Teyvat',a,b);
+            }
+            function cameraHere() {
+                if(!sameFrame)return genshin.getCameraOrientation();
+                if(heading===undefined)heading=genshin.getCameraOrientationFromImage(img);
+                return heading;
+            }
             var pngPending=null,pngScheduleMs=0,pngWaitMs=0,pngMs=0,pngWriteMode='synchronous';
             try {
                 if (Number(img.width) !== 1920 || Number(img.height) !== 1080) throw new Error('1920x1080 capture required');
@@ -10608,17 +10624,17 @@ function createActOneAdapter(sessionId,options) {
                         var gpsAllowed=!lisaNavigationRequest()||lisaNavigationState.active&&actOneHealth(healthRows)&&
                             !rows.some(function(r){return r.text.trim()==='Auto';});
                         if(navAnchor&&gpsAllowed) {
-                            mp=genshin.getPositionFromMap('Teyvat',host.toSingle(navAnchor.x),host.toSingle(navAnchor.y));
+                            mp=positionHere(navAnchor.x,navAnchor.y);
                             var accepted=actOneAcceptNavigationPosition(request,navLastAcceptedPosition,mp);
                             if(!accepted)mapDiagnostic={reason:'Local candidate rejected',anchor:navAnchor,candidate:mp?{x:Number(mp.x),y:Number(mp.y)}:null};
-                            if(accepted) { navLastAcceptedPosition={x:accepted.x,y:accepted.y};pos={x:accepted.x,y:accepted.y,map:'Teyvat',cameraAngle:Number(genshin.getCameraOrientation())}; }
+                            if(accepted) { navLastAcceptedPosition={x:accepted.x,y:accepted.y};pos={x:accepted.x,y:accepted.y,map:'Teyvat',cameraAngle:Number(cameraHere())}; }
                         }
                     } else {
                         mp=adviser&&published&&frame===published.frameId+1&&
-                            locateNearby(published,rows,actOneHealth(healthRows),t0);
+                            locateNearby(published,rows,actOneHealth(healthRows),t0,positionHere);
                         if(mp)mapDiagnostic={mode:'local-ground-match',anchorFrameId:published.frameId};
-                        else mp=genshin.getPositionFromMap('Teyvat',0);
-                        if(mp&&Number.isFinite(Number(mp.x))&&Number.isFinite(Number(mp.y))) pos={x:Number(mp.x),y:Number(mp.y),map:'Teyvat',cameraAngle:Number(genshin.getCameraOrientation())};
+                        else mp=positionHere();
+                        if(mp&&Number.isFinite(Number(mp.x))&&Number.isFinite(Number(mp.y))) pos={x:Number(mp.x),y:Number(mp.y),map:'Teyvat',cameraAngle:Number(cameraHere())};
                     }
                 } catch (mapError) { mapDiagnostic={reason:String(mapError&&mapError.message||mapError)}; }
                 var mapMs = Date.now() - map0, text = rows.map(function (r) { return r.text; }).join(' ');
@@ -10923,7 +10939,7 @@ function createActOneAdapter(sessionId,options) {
                     if(hud.combatTargetState.target&&hud.enemyBars.filter(b=>b.width>=20).length<=1){hud.globalEnemyBars=hud.enemyBars;hud.enemyBars=[hud.combatTargetState.target];rows.push(hud.combatTargetState.label);}
                 }
                 if(regionalObservation)rows=actTwoMergeLeyLineLevelRows(rows,objectiveRows,hud);
-                    if(!inventoryUiOnly&&!combatRetreatObservation&&!combatHealObservation)hud.compassAngle=Number(genshin.getCameraOrientation());
+                    if(!inventoryUiOnly&&!combatRetreatObservation&&!combatHealObservation)hud.compassAngle=Number(cameraHere());
                 }
                 if(request&&request.mission==='questStep'&&['lionFieldCombat','lionFieldProbe','lisaStatueRecovery'].indexOf(request.step)>=0)
                     hud.world=actOneLionFieldWorld({session:session,frameId:frame,timestamp:Date.now(),hud:hud,ocr:rows},Date.now(),session,0,request.step==='lisaStatueRecovery');
@@ -10931,10 +10947,10 @@ function createActOneAdapter(sessionId,options) {
                    hud.groundControls===true&&hud.climbing===false&&!hud.dialogueReady&&!hud.choice&&!hud.tutorialStep){
                     var recoveryMap0=Date.now();
                     try{
-                        var recoveryPosition=genshin.getPositionFromMap('Teyvat',host.toSingle(-1323.474),host.toSingle(2566.115));
+                        var recoveryPosition=positionHere(-1323.474,2566.115);
                         if(recoveryPosition&&Number.isFinite(Number(recoveryPosition.x))&&Number.isFinite(Number(recoveryPosition.y))&&
                            Math.hypot(Number(recoveryPosition.x)+1323.474,Number(recoveryPosition.y)-2566.115)<=20){
-                            pos={x:Number(recoveryPosition.x),y:Number(recoveryPosition.y),map:'Teyvat',cameraAngle:Number(genshin.getCameraOrientation())};
+                            pos={x:Number(recoveryPosition.x),y:Number(recoveryPosition.y),map:'Teyvat',cameraAngle:Number(cameraHere())};
                             mapDiagnostic={reason:'Starfell recovery anchor accepted'};
                         }else mapDiagnostic={reason:'Starfell recovery anchor rejected'};
                     }catch(recoveryMapError){mapDiagnostic={reason:String(recoveryMapError&&recoveryMapError.message||recoveryMapError)};}
@@ -10950,10 +10966,10 @@ function createActOneAdapter(sessionId,options) {
                     lionFieldState.chartedProbePending=false;
                     var chartedMap0=Date.now(),statueAnchor=lionFieldState.chartedProbeAnchor||{x:-1265.917,y:1928.381,maxDistance:80};
                     try{
-                        var chartedPosition=genshin.getPositionFromMap('Teyvat',host.toSingle(statueAnchor.x),host.toSingle(statueAnchor.y));
+                        var chartedPosition=positionHere(statueAnchor.x,statueAnchor.y);
                         if(chartedPosition&&Number.isFinite(Number(chartedPosition.x))&&Number.isFinite(Number(chartedPosition.y))&&
                            Math.hypot(Number(chartedPosition.x)-statueAnchor.x,Number(chartedPosition.y)-statueAnchor.y)<=statueAnchor.maxDistance){
-                            pos={x:Number(chartedPosition.x),y:Number(chartedPosition.y),map:'Teyvat',cameraAngle:Number(genshin.getCameraOrientation())};
+                            pos={x:Number(chartedPosition.x),y:Number(chartedPosition.y),map:'Teyvat',cameraAngle:Number(cameraHere())};
                             mapDiagnostic={reason:'Charted Windrise local candidate accepted',anchor:statueAnchor};
                         }else mapDiagnostic={reason:'Charted Windrise candidate rejected',anchor:statueAnchor,
                             candidate:chartedPosition?{x:Number(chartedPosition.x),y:Number(chartedPosition.y)}:null};
@@ -10991,7 +11007,7 @@ function createActOneAdapter(sessionId,options) {
                     if(combatRetreatState.teleported&&!pauseProtectionActive&&combatRetreatModule().worldReady(provisional,Date.now(),session,true)){
                         var retreatMap0=Date.now();
                         try{
-                            var retreatPosition=genshin.getPositionFromMap('Teyvat',host.toSingle(-1323.474),host.toSingle(2566.115));
+                            var retreatPosition=positionHere(-1323.474,2566.115);
                             if(retreatPosition&&Number.isFinite(Number(retreatPosition.x))&&Number.isFinite(Number(retreatPosition.y))&&
                                Math.hypot(Number(retreatPosition.x)+1323.474,Number(retreatPosition.y)-2566.115)<=20){
                                 pos={x:Number(retreatPosition.x),y:Number(retreatPosition.y),map:'Teyvat'};
@@ -11097,7 +11113,7 @@ function createActOneAdapter(sessionId,options) {
                     // ocrFindMultiMs times only OCR findMulti calls; it excludes image preparation and postprocessing.
                     // With overlap, pngWriteMs counts only copy/schedule plus the final wait,
                     // not background encoding time hidden behind recognition.
-                    timings: { mapDiagnostic:mapDiagnostic, captureMs: captureMs, ocrMs: ocrMs, ocrFindMultiMs:ocrPrimitiveMs, ocrReadCount:ocrReadCount, fullOcrMs: fullOcrMs, reviveStockOcrMs:reviveStockOcrMs, healthOcrMs: healthOcrMs, objectiveOcrMs: objectiveOcrMs, controlOcrMs:controlOcrMs, cooldownOcrMs:cooldownOcrMs, spikeSurfaceMs:spikeSurfaceMs, levelPanelOcrMs:levelPanelOcrMs, interactionOcrMs:interactionOcrMs, objectiveSource: reusedObjectiveRows ? 'fullFrame' : 'crop', pngWriteMs: pngMs, pngWriteMode:pngWriteMode, pngScheduleMs:pngScheduleMs, pngWaitMs:pngWaitMs, mapMs: mapMs, totalMs: Date.now() - t0 } };
+                    timings: { mapDiagnostic:mapDiagnostic, captureMs: captureMs, ocrMs: ocrMs, ocrFindMultiMs:ocrPrimitiveMs, ocrReadCount:ocrReadCount, fullOcrMs: fullOcrMs, reviveStockOcrMs:reviveStockOcrMs, healthOcrMs: healthOcrMs, objectiveOcrMs: objectiveOcrMs, controlOcrMs:controlOcrMs, cooldownOcrMs:cooldownOcrMs, spikeSurfaceMs:spikeSurfaceMs, levelPanelOcrMs:levelPanelOcrMs, interactionOcrMs:interactionOcrMs, objectiveSource: reusedObjectiveRows ? 'fullFrame' : 'crop', pngWriteMs: pngMs, pngWriteMode:pngWriteMode, pngScheduleMs:pngScheduleMs, pngWaitMs:pngWaitMs, mapMs: mapMs, templateMapSource: templateMapSource, totalMs: Date.now() - t0 } };
                 if(inventoryUiOnly) {
                     lastObservation.uiObservation={version:1,kind:'inventory-ui-only-v1',
                         mapOmitted:true,orientationOmitted:true,observationStartedAtUnixMs:t0};

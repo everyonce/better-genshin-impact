@@ -17,6 +17,7 @@ using BetterGenshinImpact.GameTask.Common.BgiVision;
 using OpenCvSharp;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
 using BetterGenshinImpact.GameTask.Common.Map;
+using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 
 using BetterGenshinImpact.GameTask.Common.Exceptions;
@@ -440,8 +441,19 @@ public class Genshin
     public float GetCameraOrientation()
     {
         using var imageRegion = _runtime.CaptureToRectArea();
-        return CameraOrientation.Compute(imageRegion.SrcMat);
+        return GetCameraOrientationFromImage(imageRegion);
     }
+
+    /// <summary>Indicate that scripts can read the minimap on the same capture as their HUD detectors.</summary>
+    public bool SupportsCapturedMiniMap => true;
+
+    /// <summary>Read the camera heading from the caller's image, just as for a freshly captured frame.</summary>
+    public float GetCameraOrientationFromImage(ImageRegion imageRegion) =>
+        CameraOrientation.Compute(imageRegion.SrcMat);
+
+    /// <summary>Locate the character on the caller's image without accepting a cached position.</summary>
+    public Point2f? GetPositionFromImage(ImageRegion imageRegion, string mapName) =>
+        GetPositionFromImage(imageRegion, mapName, _config.PathingConditionConfig.MapMatchingMethod, null);
 
     /// <summary>
     /// 获取当前在小地图上的位置坐标，如果缓存时间内有匹配成功的坐标优先返回缓存坐标，否则调用NavigationInstance的getPositionStable
@@ -458,13 +470,21 @@ public class Genshin
     public Point2f? GetPositionFromMapWithMatchingMethod(string mapName, string matchingMethod, int cacheTimeMs = 900)
     {
         using var imageRegion = _runtime.CaptureToRectArea();
+        return GetPositionFromImage(imageRegion, mapName, matchingMethod, cacheTimeMs);
+    }
+
+    /// <summary>Share HUD verification and map conversion with the existing script API.</summary>
+    private Point2f? GetPositionFromImage(ImageRegion imageRegion, string mapName, string matchingMethod, int? cacheTimeMs)
+    {
         if (!Bv.IsInMainUi(imageRegion))
         {
             throw new InvalidOperationException("Cannot recognize minimap coordinates while not on the main screen.");
         }
-        return MapManager.GetMap(mapName, matchingMethod)
-            .ConvertImageCoordinatesToGenshinMapCoordinates(LazyNavigationInstance.Value
-                .GetPositionStableByCache(imageRegion, mapName, matchingMethod, cacheTimeMs));
+        var nav = LazyNavigationInstance.Value;
+        var position = cacheTimeMs is int maxAge
+            ? nav.GetPositionStableByCache(imageRegion, mapName, matchingMethod, maxAge)
+            : nav.GetPositionStable(imageRegion, mapName, matchingMethod);
+        return MapManager.GetMap(mapName, matchingMethod).ConvertImageCoordinatesToGenshinMapCoordinates(position);
     }
     
     /// <summary>
@@ -477,6 +497,12 @@ public class Genshin
     public Point2f? GetPositionFromMap(string mapName, float x, float y)
     {
         using var imageRegion = _runtime.CaptureToRectArea();
+        return GetPositionFromImage(imageRegion, mapName, x, y);
+    }
+
+    /// <summary>Search only near the given coordinates on the supplied image, with no global fallback.</summary>
+    public Point2f? GetPositionFromImage(ImageRegion imageRegion, string mapName, float x, float y)
+    {
         if (!Bv.IsInMainUi(imageRegion))
         {
             throw new InvalidOperationException("Cannot recognize minimap coordinates while not on the main screen.");

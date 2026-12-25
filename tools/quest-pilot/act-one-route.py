@@ -1653,6 +1653,37 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
     guild_walk = (continuous_ground == 'world' and talk_to == 'Katheryne'
                   and objective == EXPLORATION_OBJECTIVE and not (resume_menu or resume_guild))
 
+    def confirm_conversation_pause(result):
+        """If confirmation arrived late, check the inventory once without pressing B again."""
+        paused = pilot.current()
+        if (not isinstance(result, dict) or result.get('pausedInventory') is not True
+                or not source_account_matches(paused, expected_uid)):
+            return False
+        if pilot.inventory_ready(paused):
+            return True
+
+        # submit already joined the original request, receipt and account image.
+        # A positive check at receipt time permits a new observation only.
+        record = state['records'][-1]
+        settled = record['receipt'].get('timestamp')
+        now = clock_ms()
+        if (record['observation'] != paused or type(settled) is not int
+                or not 0 <= now - settled <= 10000 or not pilot.inventory_ready(paused, at_ms=settled)):
+            return False
+        dispatch('observe', paused, {}, observation_deadline=min(deadline, monotonic() + 5))
+        recheck = state['records'][-1]
+        image = recheck['observation']
+        stamp = image['hud'].get('captureStamp') or {}
+        captured = stamp.get('capturedAt')
+        if (stamp.get('source') != 'game-capture-start' or stamp.get('frameId') != image['frameId']
+                or stamp.get('session') != pilot.session or type(captured) is not int
+                or not recheck['request']['createdAt'] <= captured <= image['timestamp'] <= clock_ms()
+                or not source_account_matches(image, expected_uid) or not pilot.inventory_ready(image)
+                or clock_ms() - captured > 1000):
+            return False
+        state['conversation']['inventoryRecheck'] = dict(previousFrameId=paused['frameId'], frameId=image['frameId'])
+        return True
+
     def finish_arrival(*, resuming=False):
         """Join the requested NPC interaction to the completed waypoint cursor before declaring arrival."""
         if not talk_to:
@@ -1745,9 +1776,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             state.update(status='arrived', reason='Ready to walk from the guild desk')
             return
         parked = dispatch('questStep', terminal, dict(step='worldInventory'))
-        paused = pilot.current()
-        if (not isinstance(parked, dict) or parked.get('pausedInventory') is not True
-                or not source_account_matches(paused, expected_uid) or not pilot.inventory_ready(paused)):
+        if not confirm_conversation_pause(parked):
             raise RouteError('Named conversation completed, but its final inventory pause is unverified.')
         if resuming:
             proof = state['resumedMenuArrival']

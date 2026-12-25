@@ -821,7 +821,45 @@ test('a changed scene after the bridge recapture leaves controls released', asyn
     }
 });
 
-test('a stale publication, unidentified player or missing handoff cannot start the bridge recheck', async () => {
+test('a delayed file write after a step only permits another look at the same field', async () => {
+    for (const sample of ['same', 'foreign', 'warning', 'moved', 'hurt', 'after deadline']) {
+        const plan = {...request, groundHandoff: 'world', expectedUid: '000000001'};
+        let id = 1, now = plan.createdAt;
+        const presses = [];
+        function see() {
+            assert(++id <= 4, 'unexpected extra request');
+            const f = frame(id, now, presses.length ? target.y : 2564, 'clear');
+            f.timestamp = now += 309;
+            f.ocr.push({text: plan.expectedUid, x: 1700, y: 1040});
+            if (id === 3) now += 1250;
+            if (id === 4) {
+                if (sample === 'foreign') f.ocr[0].text = '000000002';
+                if (sample === 'moved') f.map.x += 5;
+                if (sample === 'hurt') f.hud.health.current--;
+                if (sample === 'warning') f.hud.hostileDirectionArrow = true;
+                if (sample === 'after deadline') now += plan.deadlineMs;
+            }
+            return f;
+        }
+        const {result} = await run(see(), see, {
+            now: () => now, forward(ms, _stream, guard) { guard(); presses.push(id); now += ms; }
+        }, plan);
+        assert.equal(result.status, sample === 'same' ? 'arrived' : 'stopped');
+        assert.equal(id, 4);
+        assert.deepEqual(presses, [2]);
+    }
+});
+
+test('a delayed first image belongs to this request only if captured during its original budget', async () => {
+    const delay = f => { f.timestamp -= 950; };
+    for (const [createdAt, deadlineMs, canLook] of [[7000, 20000, true], [8000, 20000, false], [6000, 2000, false]]) {
+        const {result, inputs} = await startFromBridge(undefined, undefined, delay, {createdAt, deadlineMs});
+        assert.equal(result.status, canLook ? 'arrived' : 'stopped');
+        assert.deepEqual(inputs, canLook ? [3] : []);
+    }
+});
+
+test('an old request, unidentified player or missing handoff cannot start the bridge recheck', async () => {
     for (const [change, plan] of [
         [f => f.timestamp -= 950],
         [f => f.ocr = []],

@@ -380,15 +380,58 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                       dict(hud=dict(climb['hud'], groundControls=True))]:
             self.assertFalse(ready(dict(climb, **patch)))
 
-    def test_named_npc_after_arrival_joins_both_frames_then_parks(self):
+    def named_conversation_visit(self, replay):
+        """Prepare a visit that needs to open the inventory after the farewell."""
         self.route['talkTo'] = 'Amber'
         inventory, field = controller_scene('inventory'), controller_scene()
-        pilot = ReplayPilot(self.clock, [
+        return replay(self.clock, [
             self.arrival(3, inventory),
             dict(mission='questStep', source=field, result=dict(status='completed')),
             dict(mission='dialogue', source=field, frames=3, result=dict(status='completed', reason='world_returned',
                 talkTo='Amber', interactionFrameId=7, greetingFrameId=8, worldFrameId=9)),
             dict(mission='questStep', source=inventory, result=dict(pausedInventory=True))])
+
+    def test_delayed_conversation_pause_gets_one_input_free_recheck(self):
+        """A late delivery cannot establish a pause without a fresh image of the same inventory."""
+        class SlowPause(ReplayPilot):
+            checking = False
+
+            def inventory_ready(self, source, *, at_ms=None):
+                now = self.clock.milliseconds() if at_ms is None else at_ms
+                return super().inventory_ready(source) and 0 <= now - source['timestamp'] <= 1000
+
+            def execute(self, mission, source, fields, deadline, save_pending):
+                answer = super().execute(mission, source, fields, deadline, save_pending)
+                answer['receipt']['timestamp'] = self.source['timestamp'] + 9
+                if self.checking and mission == 'observe':
+                    record_ground_scan(self.source)
+                    if fault == 'account':
+                        self.source['ocr'][0]['text'] = 'Unidentified'
+                    if fault == 'inventory':
+                        self.source['ocr'] = self.source['ocr'][:1]
+                    if fault == 'capture':
+                        self.source['hud']['captureStamp']['capturedAt'] -= 500
+                    if fault == 'late':
+                        self.clock.advance(1.3)
+                if fields.get('step') == 'worldInventory':
+                    self.checking = True
+                    self.clock.advance(1.679)
+                    if fault == 'original':
+                        self.source['ocr'] = self.source['ocr'][:1]
+                answer['observation'] = self.current()
+                return answer
+
+        for fault in (None, 'account', 'inventory', 'capture', 'late', 'original'):
+            with self.subTest(fault=fault):
+                self.progress = self.progress.with_name(f'inventory-{fault}.json')
+                pilot = self.named_conversation_visit(SlowPause)
+                state = self.run_controller(pilot)
+                self.assertEqual(state['status'], 'stopped' if fault else 'arrived')
+                calls = [q.get('step', q['mission']) for q in pilot.calls]
+                self.assertEqual(calls[calls.index('worldInventory')+1:], [] if fault == 'original' else ['observe'])
+
+    def test_named_npc_after_arrival_joins_both_frames_then_parks(self):
+        pilot = self.named_conversation_visit(ReplayPilot)
         report = self.run_controller(pilot)
         self.assertEqual((report['status'], report['nextWaypointIndex']), ('arrived', 3))
         self.assertEqual(report['conversation']['npc'], 'Amber')

@@ -68,6 +68,50 @@ test('locate the archer after Kaeya finishes melee beside the firing lane',()=>{
  b.y=169;v.map.x+=2;assert(!tower.candidate(v,api));
 });
 
+test('read a missing active name from this camp image alone',()=>{
+ const f=structuredClone(measured),crop={text:'Kaeya',x:41,y:21,width:215,height:104};
+ f.ocr=f.ocr.filter(r=>r.text!=='Kaeya');
+ assert(!tower.party(f,'Kaeya'));
+ const rows=tower.campPartyRows(f,(...rect)=>{
+  assert.deepEqual(rect,[1652,436,83,42]);return [crop];
+ });
+ assert.equal(rows.at(-1).source,'party-name-crop');
+ assert(tower.party({...f,ocr:rows},'Kaeya'));
+ for(const y of [1,4,6]){
+  const clipped=tower.campPartyRows(f,()=>[{text:'Kaeya',x:37,y,width:212,height:126-y}]);
+  assert(tower.party({...f,ocr:clipped},'Kaeya'));
+ }
+ for(const read of [[],[{...crop,y:-5}],[crop,crop],[{...crop,text:'Kaeys'}],[{...crop,x:200}]])
+  assert.equal(tower.campPartyRows(f,()=>read),f.ocr);
+ for(const v of [{...f,ocr:rows},{...f,map:{...f.map,x:-915}},
+                 {...f,hud:{...f.hud,enemyBars:[]}},{...f,hud:{...f.hud,health:{max:1809}}}])
+  assert.equal(tower.campPartyRows(v,()=>assert.fail('Unexpected OCR')),v.ocr);
+});
+test('recenter the wide post-melee view before selecting Amber',async()=>{
+ // Frames 83 and 84 saw this archer. Stop at selection to isolate the camera turn.
+ function side(n,x){
+  const f=next(n,'Kaeya');
+  Object.assign(f.map,{x:-1179.69,y:2204,cameraAngle:335});
+  Object.assign(f.hud.enemyBars[0],{x,y:189,width:66,height:4,rectangularity:.97});
+  return f;
+ }
+ for(const issue of [null,'angle','health','motion','sidestep','other target']){
+  const start=side(83,700),repeat=side(84,703.5),centered=side(85,856);
+  centered.map.cameraAngle-=14;
+  if(issue==='angle')centered.map.cameraAngle+=12;
+  if(issue==='health')centered.hud.health.current=1;
+  if(issue==='motion')centered.hud.enemyBars[0].x=665;
+  if(issue==='sidestep')centered.map.x-=2;
+  if(issue==='other target')centered.hud.enemyBars[0].y+=50;
+  let events=[],current=start,frames=[repeat,centered];
+  await tower.run(start,0,{...ctx(start),aimed:true,now:()=>current.timestamp,deadline:current.timestamp+30000,
+   checkStop(){},sleep:async()=>{},observe:async()=>current=frames.shift(),
+   turn:async(error,frame)=>events.push([frame.frameId,mission.navigationTurnPixels(error)]),
+   key:k=>{events.push(k);throw Error('Reached selection');},fire:()=>events.push('shot')});
+  const camera=[[84,mission.navigationTurnPixels(14)]];
+  assert.deepEqual(events,issue?camera:[...camera,'VK_2']);
+ }
+});
 function next(n,avatar){
  const o=structuredClone(measured),delta=(n-measured.frameId)*650;
  o.frameId=n;o.timestamp+=delta;o.hud.captureStamp.frameId=n;o.hud.captureStamp.capturedAt+=delta;

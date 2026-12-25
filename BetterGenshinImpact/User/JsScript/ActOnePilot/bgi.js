@@ -11064,6 +11064,14 @@ function createActOneAdapter(sessionId,options) {
                         }
                     }
                 }
+                if(groundEnemyRequested&&pos&&hud.health&&hud.health.max===4015&&hud.enemyBars.length){
+                    var camp=eval(file.readTextSync('gate-tower-combat.js')+'\nGateTowerCombat;');
+                    rows=camp.campPartyRows({ocr:rows,hud:hud,map:pos},function(x,y,w,h){
+                        var before=Date.now(),crop=scaledRows(img,x,y,w,h),elapsed=Date.now()-before;
+                        ocrMs+=elapsed;fullOcrMs+=elapsed;
+                        return crop;
+                    });
+                }
                 // Preserve this invocation's capture start through engine HUD serialization.
                 // This is neither compositor acquisition time nor evidence of physical input delivery.
                 if(towerGroundRequested)hud.bowAimBars=bowAimBars(img);

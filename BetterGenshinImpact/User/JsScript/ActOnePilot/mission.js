@@ -577,7 +577,13 @@ var ActOneMission = (function () {
         // The field can be correctly measured but already old when the
         // detector returns. This can only request a new stationary capture.
         function lateEntry(frame,now) {
-            return measuredField(frame,now) && now-frame.timestamp<=1000;
+            if (!measuredField(frame,now)) return false;
+            if (now-frame.timestamp<=1000) return true;
+            // A slow write of the immutable observation can delay its delivery.
+            // If this capture belongs to the pending request, use the remaining
+            // request time to look again. This never extends the movement deadline.
+            return !!(exploring && request.groundHandoff && Number.isFinite(request.createdAt) &&
+                frame.hud.captureStamp.capturedAt>=request.createdAt && now<request.createdAt+request.deadlineMs);
         }
         // Exploration is an explicitly requested, bounded errand. Ambient NPC
         // labels (or an independently tracked quest) are not its objective.
@@ -688,8 +694,10 @@ var ActOneMission = (function () {
         async function refreshExpiredGround(reason,target) {
             if (reason!=='Fresh ground enemy scan required') return reason;
             var now=api.now(), reference=lastMeasured || (stillAtEntry(current,now) ? observation : null);
+            var delayed=now-current.timestamp>1000;
             if (!reference || current.session!==request.session ||
-                !matchingGroundScanIdentity(current,now) || measuredGroundIssue(current.hud) || now-current.timestamp>1000 ||
+                !matchingGroundScanIdentity(current,now) || measuredGroundIssue(current.hud) ||
+                delayed && !lateEntry(current,now) ||
                 !refreshableField(current,target) || current!==reference && (current.frameId<=reference.frameId ||
                     current.hud.captureStamp.capturedAt<=reference.hud.captureStamp.capturedAt))
                 return reason;
@@ -706,6 +714,10 @@ var ActOneMission = (function () {
             var issue=measuredGroundIssue(current.hud);
             if (issue) return issue;
             if (!refreshableField(current,target) || (!lastMeasured && !stillAtEntry(current,now)))
+                return 'Ground refresh left the verified navigation scene';
+            if (delayed && (!measuredField(current,now) ||
+                    current.hud.health.max!==previous.hud.health.max || current.hud.health.current!==previous.hud.health.current ||
+                    Math.hypot(current.map.x-previous.map.x,current.map.y-previous.map.y)>1))
                 return 'Ground refresh left the verified navigation scene';
             return null;  // Restart the outer loop; heading, health, deadline and ground are checked on the replacement.
         }

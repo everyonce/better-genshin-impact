@@ -52,6 +52,22 @@
  function row(o,text,x1,x2,y1,y2){
   return (o.ocr||[]).filter(r=>String(r.text).trim()===text&&r.x>=x1&&r.x<=x2&&r.y>=y1&&r.y<=y2).length;
  }
+ // Grass can sit directly behind Kaeya's name after melee. Read only
+ // the missing active label on this same ground image and keep its bounds.
+ function campPartyRows(o,scaledRows){
+  const rows=o.ocr,h=o.hud;
+  if(!firingLane(o.map,9)||!h.groundControls||!h.enemyBars.length||!h.health||
+     h.health.max!==4015||row(o,'Kaeya',1640,1810,420,480)||
+     row(o,'Amber',1640,1810,330,410)!==1||row(o,'2',1840,1900,330,410)!==1)return rows;
+  const crop=scaledRows(1652,436,83,42);
+  if(crop.length!==1||crop[0].text!=='Kaeya')return rows;
+  const r=crop[0];
+  // When grass brightens, OCR can put the top of this exact word on the crop boundary.
+  if(![r.x,r.y,r.width,r.height].every(Number.isFinite)||r.width<=0||r.height<=0||
+     r.x<18||r.x>78||r.y< -1||r.y>60||r.x+r.width>270||r.y+r.height>147)return rows;
+  return rows.concat({text:r.text,x:1652+r.x/3,y:436+r.y/3,width:r.width/3,height:r.height/3,
+   source:'party-name-crop'});
+ }
  // The active slot's key is dim. If full OCR misses a benched key as well, the two named
  // rows must independently match the measured active/benched layout of this English party.
  function party(o,active,allowBowHud=false){
@@ -80,7 +96,21 @@
   // left shift, the benched name's right shift and Amber's actual HP distinguish her.
   return o.hud.health.max!==4015&&(k2===0&&k3===1||amberLayout&&(k2===0&&k3===0||k2===1&&k3===1));
  }
+ // Ground view after melee, 5.2 units right of the lane and 4.6 back
+ // (1920x1080, left edge x=660–671 at +42.5°). Use this calibration
+ // locally to recenter the camera before selecting Amber.
+ function wideSideView(o,b){
+  if(!firingLane(o.map,5.5))return false;
+  const yaw=(o.map.cameraAngle-292.5+540)%360-180;
+  const x=o.map.x+1186.2,y=o.map.y-2206.3;
+  const across=x*.924+y*.383,along=-x*.383+y*.924;
+  const left=666-11*(yaw-42.5)+32*(across-5.2);
+  return yaw>38&&yaw<=44&&Math.hypot(across-5.2,along+4.6)<=1&&
+   b.width>=55&&b.width<=69&&b.height<=6&&b.y>=160&&b.y<=230&&
+   Math.abs(b.x-b.width/2-left)<=24;
+ }
  function onPlatformPan(o,b){
+  if(wideSideView(o,b))return true;
   if(!firingLane(o.map,5.5)||!Number.isFinite(o.map.cameraAngle))return false;
   const yaw=(o.map.cameraAngle-292.5+540)%360-180;
   if(Math.abs(yaw)>38)return false;
@@ -150,7 +180,7 @@
  function candidate(o,api){
   if(!base(o,api)||!party(o,'Kaeya')&&!party(o,'Amber',api.aimed))return false;
   const b=bar(o),yaw=(o.map.cameraAngle-292.5+540)%360-180;
-  if(api.aimed&&b&&firingLane(o.map,9)&&Math.abs(yaw)<=38&&b.y<=265)return true;
+  if(api.aimed&&b&&firingLane(o.map,9)&&(Math.abs(yaw)<=38||wideSideView(o,b))&&b.y<=265)return true;
   if(!b||Math.hypot(o.map.x+1186.1875,o.map.y-2206.267578125)>3||yaw< -19||yaw>12)return false;
   // The post-hit 278-degree view still presents the same high platform to the right.
   return yaw>=-12&&b.x<=1150||Math.abs(b.x-(1036-7*yaw))<=90;
@@ -349,6 +379,20 @@
     if(repeated||bar(current)&&!sameEdge(bar(initial),bar(current),40))break;
    }
    if(!repeated)throw Error('Tower hostile did not repeat on the independent ground scan');
+   if(wideSideView(current,bar(current))){
+    const before=current;
+    budget(7000);
+    const dx=await api.turn(14,before);
+    await fresh(260);
+    result.platformTurn={beforeFrameId:before.frameId,dx,afterFrameId:current.frameId};
+    if(!candidate(current,api)||!scan(current,'threat',1)||!selected(current,startAvatar)||
+       current.hud.health.max!==before.hud.health.max||!sameTurningTarget(before,current))
+     throw Error('Lost the elevated hostile during the camera turn');
+    const a=firingError(before),b=firingError(current);
+    if(Math.abs(b.yaw)>38||b.yaw>a.yaw-3||Math.abs(b.x)>Math.abs(a.x)-40)
+     throw Error('The platform did not move toward the center');
+    budget(6200);
+   }
    const anchor=current;
    if(startAvatar==='Kaeya'){
     await api.key('VK_2',current);result.switched=true;
@@ -427,6 +471,6 @@
   }
   return {current,turns,result};
  }
- root.GateTowerCombat={candidate,firingLane,searchTurn,bowGround,defensiveEntry,closeTargets,base,party,bar,scan,samePose,aligned,aimMode,aimTarget,aimedVolley,feedback,run};
+ root.GateTowerCombat={campPartyRows,candidate,firingLane,searchTurn,bowGround,defensiveEntry,closeTargets,base,party,bar,scan,samePose,aligned,aimMode,aimTarget,aimedVolley,feedback,run};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.GateTowerCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

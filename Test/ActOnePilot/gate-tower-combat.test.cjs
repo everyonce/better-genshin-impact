@@ -174,6 +174,25 @@ test('incoming player damage, observed jitter, moving targets and disappearance 
   assert.equal(r.result.assessment,'unconfirmed');assert.equal(r.turns.length,1);assert.equal(r.result.restored,true);
  }
 });
+test('shoot past a lone Damaged Mask after melee; never pick it up',async()=>{
+ for(const variant of ['mask','npc','stacked','missing F','dialogue']){
+  const h=harness(o=>{o.hud.enemyBars[0].width-=14;o.hud.enemyBars[0].x-=7;});
+  const read=h.api.observe;
+  h.api.observe=async()=>{
+   const o=await read();
+   o.hud.interact=true;
+   if(variant!=='missing F')o.ocr.push({text:'F',x:1098,y:522,width:45,height:33});
+   o.ocr.push({text:variant==='npc'?'Katheryne':'Damaged Mask',x:1211,y:521,width:232,height:36});
+   if(variant==='stacked')o.ocr.push({text:'Open',x:1210,y:601});
+   if(variant==='dialogue')o.hud.dialogueReady=true;
+   return o;
+  };
+  const r=await tower.run(h.start,0,h.api);
+  assert.deepEqual(h.inputs,variant==='mask'?['VK_2','native-arrow','VK_3']:[],variant);
+  if(variant==='mask')assert.equal(r.result.restored,true);
+ }
+});
+
 test('post-switch Amber identity, actual measured health, and repeated full scan all gate the shot',async()=>{
  for(const edit of [o=>{o.hud.health.current=900;},o=>{o.ocr=o.ocr.filter(r=>r.text!=='3');},
   o=>{o.hud.enemyBarObservation.state='ambiguous';},o=>{o.hud.enemyBars[0].x+=145;}]){

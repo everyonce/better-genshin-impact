@@ -458,6 +458,21 @@ class PatrolTests(unittest.TestCase):
         self.assertEqual(detail['lastAction'],'worldInventory')
         self.assertEqual(patrol.stop_reason(detail,'Unknown'),f'street / explorationWaypointRelook / {cause}')
 
+    def test_minimize_rdp_without_relocking_the_console(self):
+        """A user can keep working at the console while the patrol runs in the background."""
+        server = Mock()
+        root = dict(processId=10, windowsSessionId=1, instanceNonce='current')
+        owner = dict(root=root, child=dict(windowsSessionId=2))
+        visible = dict(root, childConnectedState=1, childSessionId=2, childWindowMinimized=False)
+        minimized = dict(visible, childWindowMinimized=True)
+        server.exchange.side_effect = [visible, minimized]
+        server.wait_status.return_value = minimized
+        with patch.object(patrol.patrol_console, 'verify') as console:
+            patrol.check_desktop(server, owner, False)
+            patrol.check_desktop(server, owner, False)
+            console.assert_not_called()
+        server.mutate.assert_called_once_with('minimizeChildSession', visible)
+
     def test_replaced_window_is_never_minimized(self):
         """A stale parent handle must not address another window."""
         server = Mock()

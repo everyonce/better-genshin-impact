@@ -1865,6 +1865,8 @@
   "推荐和生存位相同，没有特殊需求无需配置": "Recommended to match the survival slot. Leave empty unless needed",
   "开启后所有文本检测和文字识别都使用 CPU。更改后请应用并重启。": "Run all text detection and recognition on the CPU. Apply and restart after making changes.",
   "使用 CPU 识别所选设备检测到的文字": "Use CPU to read text found by the selected device",
+  "游戏流畅优先模式下，让每个 CPU 线程分别识别一个词": "Read several words at once in Gameplay Priority mode (CPU only)",
+  "识别五个或更多单词时启用并行。首次使用时会再加载一个 CPU 识别模型。": "Works on images with five or more words. Loads a second copy of the CPU text recognizer on first use.",
   "CPU 负责文本检测和文字识别。": "The CPU finds and reads the text.",
   "CUDA 检测大图中的文本。CPU 检测小图中的文本，并负责全部文字识别。": "CUDA finds text in large images. The CPU handles small crops and reads all detected text.",
   "所选设备检测文本，CPU 识别文字。": "The selected device finds text and the CPU reads it.",

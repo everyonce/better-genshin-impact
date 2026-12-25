@@ -80,6 +80,13 @@ public sealed class BgiOnnxSessionFactory
                       && model.Name.StartsWith("PpOcrRec", StringComparison.Ordinal));
     public bool OpenVinoCache => Runtime.EnableModelCache;
 
+    /// <summary>Only run simultaneous recognition calls when the model runs entirely on the CPU.</summary>
+    internal int WordWorkers(BgiOnnxModel model)
+        => model.Name.StartsWith("PpOcrRec", StringComparison.Ordinal)
+            && (RunsOcrOnCpu(model) || Runtime.Engine == InferenceDeviceType.Cpu)
+            ? Runtime.PaddleOcrCpu.WordWorkers()
+            : 1;
+
 
     /// <summary>
     ///     根据InferenceDeviceType选择Provider
@@ -159,6 +166,16 @@ public sealed class BgiOnnxSessionFactory
     {
         using var options = CreateSessionOptions(detector, EnableCache, [ProviderType.Cpu]);
         return new InferenceSession(detector.ModalPath, options);
+    }
+
+    /// <summary>One CPU thread per word when there are enough words to keep the workers busy.</summary>
+    internal InferenceSession CreateSharedCpuRecognizer(BgiOnnxModel recognizer)
+    {
+        using var options = CreateSessionOptions(recognizer, EnableCache, [ProviderType.Cpu]);
+        options.IntraOpNumThreads = 1;
+        _logger.LogInformation("Reading up to {Count} words per frame in parallel, one thread per word.",
+            WordWorkers(recognizer));
+        return new InferenceSession(recognizer.ModalPath, options);
     }
 
     /// <summary>

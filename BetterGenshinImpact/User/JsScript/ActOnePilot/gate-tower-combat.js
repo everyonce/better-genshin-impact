@@ -39,13 +39,27 @@
   return !!(p&&p.map==='Teyvat'&&(firingLane(p,radius)||Math.hypot(p.x+1186.1875,p.y-2206.267578125)<=5.5)&&
    Number.isFinite(p.cameraAngle));
  }
+ // After melee the still-hostile archer can shoot Kaeya while he's standing
+ // on a drop. Bow and party controls do not press F. Require a lone ground
+ // pickup in the interaction strip before allowing those controls here.
+ function facingCampDrop(o){
+  const strip=(o.ocr||[]).filter(r=>r&&r.x>=1030&&r.x<=1590&&r.y>=380&&r.y<=710);
+  if(strip.length!==2)return false;
+  const [key,label]=strip[0].x<strip[1].x?strip:[strip[1],strip[0]];
+  if(key.text!=='F'||!['Damaged Mask','Firm Arrowhead'].includes(label.text))return false;
+  return strip.every(r=>[r.x,r.y,r.width,r.height].every(Number.isFinite)&&
+   r.y>=500&&r.y<=545&&r.height>=16&&r.height<=48)&&
+   key.x>=1080&&key.x<=1130&&key.width>=18&&key.width<=70&&
+   label.x>=1190&&label.x<=1240&&label.width>=170&&label.x+label.width<=1580&&
+   Math.abs(key.y+key.height/2-label.y-label.height/2)<=8;
+ }
  function base(o,api,minimum=api.aimed ? .70 : .9,radius=api.aimed ? 9 : 3.5){
   const h=o&&o.hud,p=h&&h.health,s=h&&h.captureStamp,now=api.now();
   return !!(pose(o,radius)&&!o.fastSample&&!o.mapPositionInherited&&o.session===api.session&&api.original(o)&&
    Number.isInteger(o.frameId)&&Number.isFinite(o.timestamp)&&now>=o.timestamp&&now-o.timestamp<=1000&&
    s&&s.session===o.session&&s.frameId===o.frameId&&s.source==='game-capture-start'&&Number.isInteger(s.capturedAt)&&
    s.capturedAt<=o.timestamp&&now-s.capturedAt<=2000&&h.world===true&&h.groundControls===true&&h.climbing===false&&
-   !h.auto&&!h.loading&&!h.swimming&&!h.interact&&!h.choice&&!h.journal&&!h.bigMap&&!h.lowHealth&&!h.unknownHud&&
+   !h.auto&&!h.loading&&!h.swimming&&(!h.interact||h.interact===true&&facingCampDrop(o))&&!h.choice&&!h.journal&&!h.bigMap&&!h.lowHealth&&!h.unknownHud&&
    !h.dialogueReady&&!h.tutorialStep&&Array.isArray(h.objectives)&&h.objectives.every(t=>typeof t==='string'&&!t.trim())&&
    p&&Number.isInteger(p.current)&&Number.isInteger(p.max)&&p.max>0&&p.current>=p.max*minimum&&p.current<=p.max);
  }

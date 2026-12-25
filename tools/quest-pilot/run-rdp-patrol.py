@@ -50,7 +50,7 @@ def parse_args(argv=None):
     parser.add_argument('--process-id', type=int)
     parser.add_argument('--walk-from-gate', action='store_true', help='Require a measured start at the gate.')
     parser.add_argument('--keep-session-private', action='store_true',
-                        help='Keep the physical console locked and the owned RDP window minimized.')
+                        help='Also lock the physical console during patrol. By default, only RDP is kept minimized.')
     args = parser.parse_args(argv)
     if args.laps < 0:
         parser.error('--laps cannot be negative')
@@ -124,7 +124,7 @@ def check_desktop(rdp, owner, keep_private):
     now = rdp.exchange('status', root['processId'], root['windowsSessionId'])
     require(launcher.same_owner(now, root) and now.get('childConnectedState') == 1
             and now.get('childSessionId') == owner['child']['windowsSessionId'], 'RDP host or connection changed.')
-    if now.get('childWindowMinimized') is False and keep_private:
+    if now.get('childWindowMinimized') is False:
         rdp.mutate('minimizeChildSession', now)
         now = rdp.wait_status(root, lambda s: s.get('childWindowMinimized') is True, 5)
         require(launcher.same_owner(now, root), 'RDP host changed during minimize.')

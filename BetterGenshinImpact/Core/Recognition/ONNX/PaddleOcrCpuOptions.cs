@@ -20,6 +20,9 @@ public sealed record PaddleOcrCpuOptions
     /// <summary>Use the CPU for recognition even when text detection runs on the selected accelerator.</summary>
     public bool UseCpuForRecognition { get; init; }
 
+    /// <summary>Use the gameplay preset's recognition threads across words in the same frame.</summary>
+    public bool ReadWordsInParallel { get; init; }
+
     public int RecognitionThreads { get; init; } = Math.Min(2, Environment.ProcessorCount);
     public int InterOpThreads { get; init; } = 1;
     public bool ParallelExecution { get; init; }
@@ -55,6 +58,12 @@ public sealed record PaddleOcrCpuOptions
         return new(intraOp, parallel ? Math.Clamp(InterOpThreads, 0, count) : 1, parallel, AllowSpinning);
     }
 
+    /// <summary>The number of distinct words a CPU recognizer can read at the same time.</summary>
+    internal int WordWorkers(int? processorCount = null)
+        => Mode == PaddleOcrCpuMode.GameplayPriority && ReadWordsInParallel
+            ? Resolve(false, processorCount)!.IntraOpThreads
+            : 1;
+
     public string Describe(int inheritedThreads)
     {
         static string Threads(int count) => count == 0 ? "自动（ORT 默认）" : count.ToString();
@@ -69,7 +78,8 @@ public sealed record PaddleOcrCpuOptions
     }
 
     // 跟随全局设置时保留旧签名，避免新增默认参数使已有设备验证失效。
-    internal string SignatureSuffix => ThreadSignature + (UseCpuForRecognition ? "|PPOCR-recognition-on-CPU" : "");
+    internal string SignatureSuffix => ThreadSignature + (UseCpuForRecognition ? "|PPOCR-recognition-on-CPU" : "")
+        + (Mode == PaddleOcrCpuMode.GameplayPriority && ReadWordsInParallel ? "|PPOCR-parallel-words" : "");
 
     /// <summary>Retain the exact thread signature used by existing validated profiles.</summary>
     private string ThreadSignature => Mode switch

@@ -1,8 +1,9 @@
 using System;
-using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Recognition.OCR.Engine;
 using BetterGenshinImpact.Core.Recognition.OCR.Engine.data;
 using BetterGenshinImpact.Core.Recognition.ONNX;
@@ -22,6 +23,11 @@ public class Rec(
 {
     private readonly object _sessionLock = new();
     private readonly InferenceSession _session = bgiOnnxFactory.CreateInferenceSession(model, true);
+    /// <summary>CPU threads available to read distinct words in the same frame.</summary>
+    private readonly int _wordWorkers = bgiOnnxFactory.WordWorkers(model);
+
+    /// <summary>Open once under the frame lock on the first image with enough text.</summary>
+    private InferenceSession? _sharedCpuSession;
     private bool _disposed;
 
     // _labels = File.ReadAllLines(labelFilePath);
@@ -32,119 +38,92 @@ public class Rec(
         {
             if (_disposed) return;
             _disposed = true;
-            _session.Dispose();
+            try { _sharedCpuSession?.Dispose(); }
+            finally { _session.Dispose(); }
         }
     }
 
-    /// <summary>
-    ///     Run OCR recognition on multiple images in batches.
-    /// </summary>
-    /// <param name="srcs">Array of images for OCR recognition.</param>
-    /// <param name="batchSize">Size of the batch to run OCR recognition on.</param>
-    /// <returns>Array of <see cref="OcrRecognizerResult" /> instances corresponding to OCR recognition results of the images.</returns>
+    /// <summary>Read words from one image and return their results in detection order.</summary>
+    /// <param name="srcs">Word images from the detector.</param>
+    /// <param name="batchSize">Limit simultaneous word reads, or use the selected preset when zero.</param>
     public OcrRecognizerResult[] Run(Mat[] srcs, int batchSize = 0)
     {
         if (srcs.Length == 0) return [];
-
-        var chooseBatchSize = batchSize != 0 ? batchSize : Math.Min(8, Environment.ProcessorCount);
-
-        return srcs
-            .Select((x, i) => (mat: x, i))
-            .OrderBy(x => x.mat.Width)
-            .Chunk(chooseBatchSize)
-            .Select(x => (result: RunMulti(x.Select(x1 => x1.mat).ToArray()), ids: x.Select(x1 => x1.i).ToArray()))
-            .SelectMany(x => x.result.Zip(x.ids, (result, i) => (result, i)))
-            .OrderBy(x => x.i)
-            .Select(x => x.result)
-            .ToArray();
-    }
-
-    public OcrRecognizerResult Run(Mat src)
-    {
-        return RunMulti([src]).Single();
-    }
-
-    private OcrRecognizerResult[] RunMulti(Mat[] srcs)
-    {
-        if (srcs.Length == 0) return [];
-
-        for (var i = 0; i < srcs.Length; ++i)
+        ArgumentOutOfRangeException.ThrowIfNegative(batchSize);
+        for (var i = 0; i < srcs.Length; i++)
         {
-            var src = srcs[i];
-            if (src.Empty())
-                throw new ArgumentException($"src[{i}] size should not be 0, wrong input picture provided?");
+            if (srcs[i].Empty())
+                throw new ArgumentException($"Word image {i} is empty.", nameof(srcs));
         }
 
-        var modelHeight = config.Shape.Height;
-        var maxWidth = (int)Math.Ceiling(srcs.Max(src =>
+        // 多线程推理会出现问题，加锁解决。 Only the CPU preset shares Run between workers.
+        // Hold the lock for the whole frame so disposal or another caller waits for the last worker.
+        lock (_sessionLock)
         {
-            var size = src.Size();
-            return 1.0 * size.Width / size.Height * modelHeight;
-        }));
-        List<IMemoryOwner<float>> owners = [];
-        try
-        {
-            return srcs
-                // .AsParallel()
-                .Select(src =>
-                {
-                    Mat? channel3 = default;
-                    try
-                    {
-                        channel3 = src.Channels() switch
-                        {
-                            4 => src.CvtColor(ColorConversionCodes.BGRA2BGR),
-                            1 => src.CvtColor(ColorConversionCodes.GRAY2BGR),
-                            3 => src,
-                            var x => throw new Exception($"Unexpect src channel: {x}, allow: (1/3/4)")
-                        };
-                        var result = OcrUtils.ResizeNormImg(channel3, new OcrShape(3, maxWidth, modelHeight),
-                            out var owner);
-                        lock (owners)
-                        {
-                            owners.Add(owner);
-                        }
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (srcs.Length == 1) return [ReadWord(_session, srcs[0])];
 
-                        return result;
-                    }
-                    finally
-                    {
-                        // Only dispose Mats created in this scope
-                        if (channel3 != null && !ReferenceEquals(channel3, src))
-                        {
-                            channel3.Dispose();
-                        }
-                    }
-                })
-                .SelectMany(inputTensor =>
-                    {
-                        lock (_sessionLock)
-                        {
-                            ObjectDisposedException.ThrowIf(_disposed, this);
-                            // 多线程推理会出现问题，加锁解决。
-                            using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results = _session.Run([
-                                NamedOnnxValue.CreateFromTensor(_session.InputNames[0], inputTensor)
-                            ]);
-                            var output = results[0];
-                            if (output.ElementType is not TensorElementType.Float)
-                                throw new Exception($"Unexpected output tensor type: {output.ElementType}");
-
-                            if (output.ValueType is not OnnxValueType.ONNX_TYPE_TENSOR)
-                                throw new Exception($"Unexpected output tensor value type: {output.ValueType}");
-                            var tensor = output.AsTensor<float>();
-                            // 因为一个已知bug,tensor中内存在dml下使用完后会被释放掉,锁之外的代码会报错
-                            // DirectML can release this buffer with the result. Decode inside the lock
-                            // so that only the word and its confidence leave the session.
-                            ReadOnlySpan<float> scores = tensor is DenseTensor<float> dense && !dense.IsReversedStride
-                                ? dense.Buffer.Span : tensor.ToArray();
-                            return Decode(scores, tensor.Dimensions, labels);
-                        }
-                    }
-                ).ToArray();
+            var results = new OcrRecognizerResult[srcs.Length];
+            var indices = Enumerable.Range(0, srcs.Length);
+            var workers = batchSize == 0 ? _wordWorkers : Math.Min(_wordWorkers, batchSize);
+            // Health and control crops with up to four words were faster on the regular session.
+            if (workers == 1 || srcs.Length <= 4)
+            {
+                // Keep the width order used by accelerated providers.
+                foreach (var i in indices.OrderBy(i => srcs[i].Width))
+                    results[i] = ReadWord(_session, srcs[i]);
+            }
+            else
+            {
+                // Start wide words first. Take one at a time so a worker with a short
+                // word can pick up another while the others are still reading.
+                var order = indices.OrderByDescending(i => ScaledWidth(srcs[i]));
+                var words = Partitioner.Create(order, EnumerablePartitionerOptions.NoBuffering);
+                var options = new ParallelOptions { MaxDegreeOfParallelism = workers };
+                var session = _sharedCpuSession ??= bgiOnnxFactory.CreateSharedCpuRecognizer(model);
+                Parallel.ForEach(words, options, i => { results[i] = ReadWord(session, srcs[i]); });
+            }
+            return results;
         }
-        finally
+    }
+
+    /// <summary>Recognize one word, using the same scale and decoder as a complete frame.</summary>
+    public OcrRecognizerResult Run(Mat src) => Run([src])[0];
+
+    /// <summary>Preserve this word's aspect ratio. Padding it to match its neighbors changes readings.</summary>
+    private int ScaledWidth(Mat src) => (int)Math.Ceiling((double)src.Width / src.Height * config.Shape.Height);
+
+    /// <summary>Keep the normalized input and model output private to this word until it is decoded.</summary>
+    private OcrRecognizerResult ReadWord(InferenceSession session, Mat src)
+    {
+        // Only dispose Mats created in this scope.
+        using var converted = src.Channels() switch
         {
-            owners.ForEach(x => { x.Dispose(); });
+            1 => src.CvtColor(ColorConversionCodes.GRAY2BGR),
+            3 => null,
+            4 => src.CvtColor(ColorConversionCodes.BGRA2BGR),
+            var n => throw new ArgumentException($"Expected a grayscale, BGR or BGRA image. Got {n} channels.")
+        };
+        var shape = new OcrShape(3, ScaledWidth(src), config.Shape.Height);
+        var inputTensor = OcrUtils.ResizeNormImg(converted ?? src, shape, out var owner);
+        using (owner)
+        {
+            using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results = session.Run([
+                NamedOnnxValue.CreateFromTensor(session.InputNames[0], inputTensor)
+            ]);
+            var output = results[0];
+            if (output.ElementType is not TensorElementType.Float)
+                throw new Exception($"Unexpected output tensor type: {output.ElementType}");
+
+            if (output.ValueType is not OnnxValueType.ONNX_TYPE_TENSOR)
+                throw new Exception($"Unexpected output tensor value type: {output.ValueType}");
+            var tensor = output.AsTensor<float>();
+            // 因为一个已知bug,tensor中内存在dml下使用完后会被释放掉,锁之外的代码会报错
+            // DirectML can release this buffer with the result. Decode inside the lock
+            // so that only the word and its confidence leave the session.
+            ReadOnlySpan<float> scores = tensor is DenseTensor<float> dense && !dense.IsReversedStride
+                ? dense.Buffer.Span : tensor.ToArray();
+            return Decode(scores, tensor.Dimensions, labels).Single();
         }
     }
 

@@ -70,6 +70,12 @@ public partial class HardwareAccelerationViewModel : ObservableObject, IViewMode
 
     /// <summary>Both stages already use the CPU when the all-OCR preference is enabled.</summary>
     public bool CanSelectRecognitionCpu => CanInteract && !ForceCpuOcr && SelectedEngine?.IsCpu == false;
+
+    /// <summary>The selected preset needs a CPU recognizer and enough threads to share the work.</summary>
+    public bool CanReadWordsInParallel => CanInteract && MaxCpuThreads > 1
+        && PaddleOcrCpu.Mode == PaddleOcrCpuMode.GameplayPriority
+        && (ForceCpuOcr || SelectedEngine?.IsCpu == true || PaddleOcrCpu.UseCpuForRecognition);
+
     public string OcrCpuModeHint => $"当前可用逻辑处理器数：{Environment.ProcessorCount}。" + (PaddleOcrCpu.Mode switch
     {
         PaddleOcrCpuMode.GameplayPriority => "文本检测使用逻辑处理器数的一半；文字识别使用四分之一并限制在 2～4 个线程。两个模型均顺序执行节点，在降低 OCR CPU 峰值的同时保留必要性能。",
@@ -260,6 +266,7 @@ public partial class HardwareAccelerationViewModel : ObservableObject, IViewMode
         OnPropertyChanged(nameof(ApplyHint)); OnPropertyChanged(nameof(ApplyButtonText)); OnPropertyChanged(nameof(SelectionText));
         OnPropertyChanged(nameof(BenchmarkHint));
         OnPropertyChanged(nameof(CanSelectRecognitionCpu));
+        OnPropertyChanged(nameof(CanReadWordsInParallel));
         OnPropertyChanged(nameof(OcrCpuPreview)); OnPropertyChanged(nameof(OcrCpuApplicability));
     }
 
@@ -360,6 +367,7 @@ public partial class HardwareAccelerationViewModel : ObservableObject, IViewMode
         PaddleOcrCpu.ParallelExecution = defaults.ParallelExecution;
         PaddleOcrCpu.AllowSpinning = defaults.AllowSpinning;
         PaddleOcrCpu.UseCpuForRecognition = defaults.UseCpuForRecognition;
+        PaddleOcrCpu.ReadWordsInParallel = defaults.ReadWordsInParallel;
         await ApplyAsync();
     }
 

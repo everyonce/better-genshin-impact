@@ -505,6 +505,32 @@ test('the market shelf needs all three rows and no health core or nearby level',
     assert.notEqual((await scan(bad)).enemyBarObservation.state,'clear',bad);
 });
 
+test('short horizontal arc of the burst icon on the city stairs at sunset',async()=>{
+  async function clear(change){
+    // RGB rows and the boundary of the actual 12x3 patch below the glyph.
+    const rgb=Buffer.from(
+        'e6684ce6694de6694ee86a4ee96b4feb6b51eb6c51ea6c51ea6d51e96b4fe86a4ee6694c'+
+        'e5684de5694ee6694ee76a4fe86b4fe96b50ea6b50ea6c51e96c50e76b4fe6694ee5694e'+
+        'd4634add674de2694ee66a4fe86b50e96b50e86d51e86d51e46b4fe0694ed66549ce6249','hex');
+    const points=[[0,0],[1,0],[3,2],[7,2],[8,1],[10,1],[11,0]].map(([x,y])=>({X:1612+x,Y:360+y}));
+    const scene={
+      terrainTiles:[{x:1612,y:390,w:12,h:3,rgb}],
+      hits:[{x:1600,y:354,width:34,height:30,matchScore:.92}],
+      contours:[Object.assign(points,{x:1612,y:360,width:12,height:3,area:14})],
+      rows:[...groundRows(),row('Amber',1690,347,75,29)]
+    };
+    if(change)change(scene);
+    return (await measure(scene)).observation.hud.enemyBarObservation.state==='clear';
+  }
+  assert.equal(await clear(),true);
+  for(const change of [
+    s=>s.hits.length=0, s=>s.rows.pop(),
+    s=>s.contours[0][0].Y-=3,
+    s=>s.rows.push(row('Lv. 4',1590,350,46,16)),
+    s=>s.terrainTiles[0].rgb.set([255,90,90],3)
+  ])assert.equal(await clear(change),false);
+});
+
 test('trace the contours of the Pyro rim and glow at the tower',async()=>{
   // Measured in OpenCV's ground crop from two sunset patrol images.
   const rim=[[1592,335],[1592,340],[1593,341],[1593,345],[1595,347],[1595,349],[1596,350],

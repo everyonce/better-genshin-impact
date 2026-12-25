@@ -4035,7 +4035,7 @@ function createActOneAdapter(sessionId,options) {
         var partyContours;
         function onBurstRing(bar) {
             var points=partyContours&&partyContours.get(bar);
-            if(!points||bar.rectangularity>.45)return false;
+            if(!points)return false;
             var n=points.Length===undefined?points.length:points.Length;
             if(!Number.isInteger(n)||n<3||n>64)return false;
             var near=Infinity, far=0;
@@ -4048,17 +4048,30 @@ function createActOneAdapter(sessionId,options) {
                 near=Math.min(near,r);
                 far=Math.max(far,r);
             }
+            // At sunset even the dense, horizontal part of the rim looks like a bar.
+            // Require a close fit to the inner edge and the same dim orange at
+            // every candidate pixel. Keep any pink or brighter pixels as a warning.
+            if(bar.rectangularity>.45){
+                if(bar.width>15||bar.height>4||bar.width<2*bar.height||near<21||far>24)return false;
+                var patch=null;
+                try {
+                    patch=img.deriveCrop(bar.x-bar.width/2,bar.y-bar.height/2,bar.width,bar.height);
+                    var nRed=count(patch,[75,75,230],[110,110,255]);
+                    return Number.isInteger(nRed)&&nRed>0&&nRed<=bar.width*bar.height&&
+                        nRed===count(patch,[75,102,230],[85,110,240]);
+                } finally {dispose(patch);}
+            }
             if(near>=21&&far<=29&&far-near<=4)return true;
             // Exclude thin horizontal bars from the softer outer glow.
             return near>=31&&far<=41&&far-near<=8&&bar.width<2*bar.height;
         }
         function onAmberButton(bar) {
             if(!(Array.isArray(rows)&&bar.x>=1572&&bar.x<=1662&&bar.y>=170&&bar.y<=650&&
-                bar.width>0&&bar.height>0&&bar.width<=24&&bar.height<=20&&bar.rectangularity<=.55))return false;
+                bar.width>0&&bar.height>0&&bar.width<=24&&bar.height<=20&&bar.rectangularity<=.75))return false;
             if(amberButton===undefined)amberButton=findAmberButton();
             if(!amberButton)return false;
             if(onBurstRing(bar))return true;
-            if(bar.width>14||bar.height>10)return false;
+            if(bar.rectangularity>.55||bar.width>14||bar.height>10)return false;
             var x=Math.abs(bar.x-amberButton.x),y=Math.abs(bar.y-amberButton.y);
             var sliver=bar.width<=4&&bar.width<=bar.height;
             // The red ring can also light up in short arcs against a sunlit

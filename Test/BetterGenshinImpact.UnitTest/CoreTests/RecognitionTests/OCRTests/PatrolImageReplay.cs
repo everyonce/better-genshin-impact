@@ -48,7 +48,9 @@ public sealed class PatrolImageReplay
         }
         // OCR rows can contain account details. Save them only in the local fixture directory.
         using var output = File.Open(Path.Combine(input, $"{engine}.json"), FileMode.CreateNew, FileAccess.Write);
-        JsonSerializer.Serialize(output, new { engine, device = runtime.Device.Name, warmupMs,
+        using var process = Process.GetCurrentProcess();
+        var privateBytes = process.PrivateMemorySize64;
+        JsonSerializer.Serialize(output, new { engine, device = runtime.Device.Name, warmupMs, privateBytes, peakResidentBytes = process.PeakWorkingSet64,
             scale, rectangle = new { region.X, region.Y, region.Width, region.Height }, samples });
     }
 
@@ -132,8 +134,17 @@ public sealed class PatrolImageReplay
         "directml" => Gpu(InferenceDeviceType.DirectML, "DmlExecutionProvider"),
         "cuda" => Gpu(InferenceDeviceType.CUDA, "CUDAExecutionProvider"),
         "cuda-det" => Gpu(InferenceDeviceType.CUDA, "CUDAExecutionProvider", recognizeOnCpu: true),
-        _ => throw new ArgumentException("Choose cpu, cpu4, directml, cuda or cuda-det for BETTERGI_REPLAY_ENGINE.")
+        "patrol" => Patrol(false),
+        "patrol-parallel" => Patrol(true),
+        _ => throw new ArgumentException("Choose cpu, cpu4, directml, cuda cuda-det, patrol or patrol-parallel for BETTERGI_REPLAY_ENGINE.")
     };
+
+    /// <summary>The game's CUDA detector with both variants of the same CPU recognition preset.</summary>
+    private static ResolvedInferenceRuntime Patrol(bool parallel)
+        => Gpu(InferenceDeviceType.CUDA, "CUDAExecutionProvider") with
+        {
+            PaddleOcrCpu = new() { UseCpuForRecognition = true, ReadWordsInParallel = parallel }
+        };
 
     /// <summary>Decide at the actual detector resolution, after resizing and padding a crop.</summary>
     [Theory]

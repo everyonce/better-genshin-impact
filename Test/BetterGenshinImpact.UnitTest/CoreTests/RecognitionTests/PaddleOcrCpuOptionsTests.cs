@@ -7,6 +7,29 @@ namespace BetterGenshinImpact.UnitTest.CoreTests.RecognitionTests;
 
 public sealed class PaddleOcrCpuOptionsTests
 {
+    /// <summary>Keep the gameplay preset's existing limit on recognition threads.</summary>
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 2)]
+    [InlineData(12, 3)]
+    [InlineData(24, 4)]
+    public void SharesThreadBudgetAcrossWords(int logicalProcessors, int workers)
+    {
+        var original = new PaddleOcrCpuOptions();
+        var parallel = original with { ReadWordsInParallel = true };
+        Assert.Equal(1, original.WordWorkers(logicalProcessors));
+        Assert.Equal(workers, parallel.WordWorkers(logicalProcessors));
+        Assert.NotEqual(original.SignatureSuffix, parallel.SignatureSuffix);
+        Assert.Equal(parallel, PaddleOcrCpuConfig.FromOptions(parallel).ToOptions());
+
+        foreach (var mode in new[] { PaddleOcrCpuMode.Custom, PaddleOcrCpuMode.FollowGlobal, PaddleOcrCpuMode.RuntimeAuto })
+        {
+            var other = parallel with { Mode = mode };
+            Assert.Equal(1, other.WordWorkers(logicalProcessors));
+            Assert.Equal(other.SignatureSuffix, (other with { ReadWordsInParallel = false }).SignatureSuffix);
+        }
+    }
+
     /// <summary>Only recognition moves to the CPU in split mode. Device validation exercises both GPU models.</summary>
     [Theory]
     [InlineData(false, false)]
@@ -15,7 +38,7 @@ public sealed class PaddleOcrCpuOptionsTests
     [InlineData(true, true)]
     public void HonorsStagePreferences(bool allOnCpu, bool recognitionOnCpu)
     {
-        var options = new PaddleOcrCpuOptions { UseCpuForRecognition = recognitionOnCpu };
+        var options = new PaddleOcrCpuOptions { ReadWordsInParallel = true, UseCpuForRecognition = recognitionOnCpu };
         var runtime = ResolvedInferenceRuntime.Cpu(paddleOcrCpu: options) with
         {
             CpuOcr = allOnCpu, Engine = InferenceDeviceType.CUDA
@@ -28,6 +51,18 @@ public sealed class PaddleOcrCpuOptionsTests
             var recognition = model.Name.StartsWith("PpOcrRec", StringComparison.Ordinal);
             Assert.Equal(allOnCpu || (recognitionOnCpu && recognition), factory.RunsOcrOnCpu(model));
             Assert.False(validation.RunsOcrOnCpu(model));
+
+            // Validation on CUDA and the detector itself never parallelize this way.
+            var cpuRecognition = (allOnCpu || recognitionOnCpu) && recognition;
+            Assert.Equal(cpuRecognition ? options.WordWorkers() : 1, factory.WordWorkers(model));
+            Assert.Equal(1, validation.WordWorkers(model));
+            if (cpuRecognition)
+            {
+                using var session = new SessionOptions();
+                factory.ConfigurePaddleOcrCpu(session, model, true);
+                // The regular session still reads small HUD crops at its normal speed.
+                Assert.Equal(options.Resolve(false)!.IntraOpThreads, session.IntraOpNumThreads);
+            }
         }
     }
 

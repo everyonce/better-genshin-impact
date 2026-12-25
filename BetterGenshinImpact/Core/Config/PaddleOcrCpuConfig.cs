@@ -12,6 +12,8 @@ public partial class PaddleOcrCpuConfig : ObservableObject
     [ObservableProperty] private int _recognitionThreads = Math.Min(2, Environment.ProcessorCount);
     /// <summary>Keep text recognition on the CPU when using an accelerated text detector.</summary>
     [ObservableProperty] private bool _useCpuForRecognition;
+    /// <summary>Let the gameplay preset read several words at once on the CPU.</summary>
+    [ObservableProperty] private bool _readWordsInParallel;
     [ObservableProperty] private int _interOpThreads = 1;
     [ObservableProperty] private bool _parallelExecution;
     [ObservableProperty] private bool _allowSpinning = true;
@@ -19,6 +21,7 @@ public partial class PaddleOcrCpuConfig : ObservableObject
     public PaddleOcrCpuOptions ToOptions() => new()
     {
         UseCpuForRecognition = UseCpuForRecognition,
+        ReadWordsInParallel = ReadWordsInParallel,
         Mode = Mode, DetectionThreads = DetectionThreads, RecognitionThreads = RecognitionThreads,
         InterOpThreads = InterOpThreads, ParallelExecution = ParallelExecution, AllowSpinning = AllowSpinning
     };
@@ -26,6 +29,7 @@ public partial class PaddleOcrCpuConfig : ObservableObject
     public static PaddleOcrCpuConfig FromOptions(PaddleOcrCpuOptions options) => new()
     {
         UseCpuForRecognition = options.UseCpuForRecognition,
+        ReadWordsInParallel = options.ReadWordsInParallel,
         Mode = options.Mode, DetectionThreads = options.DetectionThreads, RecognitionThreads = options.RecognitionThreads,
         InterOpThreads = options.InterOpThreads, ParallelExecution = options.ParallelExecution, AllowSpinning = options.AllowSpinning
     };

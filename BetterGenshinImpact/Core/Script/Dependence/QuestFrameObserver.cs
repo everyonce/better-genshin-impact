@@ -26,6 +26,9 @@ public sealed class QuestFrameObserver(GameRuntime runtime, CancellationToken sc
     /// <summary>Cancels a pending accept, read, write or cadence wait when the script exits.</summary>
     private CancellationTokenSource? _stop;
 
+    /// <summary>Optional single-image HUD reader sharing this observer's game and cancellation scope.</summary>
+    public WalkingFrameReader Walking { get; } = new((pid, token) => WalkingFrame.Read(runtime, pid, token));
+
     /// <summary>Open a same-user pipe only for the verified RDP process and the game owned by this script.</summary>
     public void Start(string session, int processId, int windowsSessionId, int gameProcessId)
     {
@@ -51,6 +54,7 @@ public sealed class QuestFrameObserver(GameRuntime runtime, CancellationToken sc
             try { operation = ScriptHostOperations.Enter(); }
             catch { first.Dispose(); stop.Dispose(); throw; }
             _stop = stop;
+            Walking.Bind(session!, gameProcessId, stop.Token);
             _listener = Task.Run(async () =>
             {
                 using (operation)
@@ -63,6 +67,7 @@ public sealed class QuestFrameObserver(GameRuntime runtime, CancellationToken sc
                         lock (_gate)
                         {
                             _stop = null;
+                            Walking.Close();
                             stop.Dispose();
                         }
                     }
@@ -78,6 +83,7 @@ public sealed class QuestFrameObserver(GameRuntime runtime, CancellationToken sc
         lock (_gate)
         {
             _stop?.Cancel();
+            Walking.Close();
             listener = _listener;
         }
         if (listener is null) return;

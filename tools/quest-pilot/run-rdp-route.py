@@ -592,6 +592,8 @@ def run_worker(config, *, control, rdp, execute=execute_route, game_probe=foregr
             not_stopped()
             identity = dict(session=session, processId=expected['processId'], windowsSessionId=expected['windowsSessionId'],
                             gameProcessId=game['processId'], expectedUid=config['expectedUid'])
+            if config.get('measureMovingFrames') is True:
+                identity['measureMovingFrames'] = True
             goal = config.get('gpuGoalEmbedding')
             calibration = dict(minimum_tap_ms=200) if config.get('patrolLaps') else {}
             goal_args = () if goal is None else (goal,)
@@ -786,6 +788,8 @@ def parse_args(argv=None):
     parser.add_argument('--progress', type=Path, required=True)
     parser.add_argument('--expected-uid', required=True)
     parser.add_argument('--allow-field-combat', action='store_true')
+    parser.add_argument('--measure-moving-frames', action='store_true',
+                        help='Sample the HUD and position during forward movement. Does not change steering.')
     parser.add_argument('--gpu-adviser', action='store_true', help='Run one local Open P2P GPU adviser during the owned route.')
     parser.add_argument('--gpu-goal-embedding', type=Path, metavar='FILE',
                         help='Use this local precomputed Open P2P goal with --gpu-adviser.')
@@ -1223,6 +1227,8 @@ def run(args, *, expected_owner=None, dependencies=None):
     progress = args.progress.resolve()
     require(not progress.exists(), 'Existing progress is never replayed.')
     use_gpu = getattr(args, 'gpu_adviser', False)
+    moving_samples = getattr(args, 'measure_moving_frames', False)
+    require(not moving_samples or use_gpu, '--measure-moving-frames requires --gpu-adviser.')
     goal_file = getattr(args, 'gpu_goal_embedding', None)
     goal = None
     if goal_file is not None:
@@ -1274,6 +1280,8 @@ def run(args, *, expected_owner=None, dependencies=None):
         # Capture the selected bytes once so moving or editing the original cannot change this run.
         (output/'gpu-goal-embedding.json').write_bytes(goal_bytes)
         config['gpuGoalEmbedding'] = goal
+    if moving_samples:
+        config['measureMovingFrames'] = True
     if warm:
         config.update(patrolPaths=args.patrol_paths, brokerDeadline=time.monotonic() + PATHS.BROKER_SECONDS)
     if 'patrolLaps' in config:

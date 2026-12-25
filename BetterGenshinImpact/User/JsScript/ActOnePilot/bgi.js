@@ -3815,6 +3815,51 @@ function createActOneAdapter(sessionId,options) {
         if(!fedKaeya) return feedTarget?'feedKaeya':null;
         return null;
     }
+    // Queue one extra observation on long, clear forward steps. Begin only
+    // schedules work: the release deadline and GPU polling continue as before.
+    function sampleForward(stream,receipt,deadline){
+        if(!adviser||adviser.measureMovingFrames!==true||receipt.movingFrame||!stream.sourceEpoch)return;
+        var now=Date.now(),p=stream.frame.map;
+        if(now-receipt.keyDownAtUnixMs<200||deadline-now<130||deadline-now>250||
+            !p||!(Math.hypot(stream.target.x-p.x,stream.target.y-p.y)>=12))return;
+        var experiment=receipt.movingFrame={requestedAt:now,queued:false};
+        try{
+            experiment.queued=questFrames.walking.begin(request.session,request.id,receipt.frameId)===true;
+        }catch(error){experiment.unavailable=String(error).slice(0,200);}
+        experiment.submittedAt=Date.now();
+    }
+
+    // Passive measurement only. Never send input or replace the route image.
+    function finishForwardSample(stream,receipt){
+        var result=receipt.movingFrame;
+        if(!result||!result.queued)return;
+        var sample=null;
+        try{
+            sample=questFrames.walking.tryTake(request.session,request.id,receipt.frameId);
+            result.ready=!!sample;
+            if(!sample)return;
+            var captured=Number(sample.capturedAt);
+            result.capturedAt=captured;
+            result.source=String(sample.source);
+            result.epoch=String(sample.epoch);
+            if(result.epoch!==stream.sourceEpoch||!Number.isInteger(captured)||
+                captured<receipt.keyDownAtUnixMs+100||captured>receipt.keyUpAtUnixMs)return;
+            var hud=JSON.parse(sample.hud),image=sample.image;
+            result.readAt=hud.readAt;
+            result.fullOcrMs=hud.full.elapsedMs;
+            result.trackerOcrMs=hud.tracker.elapsedMs;
+            result.accountMatched=actTwoOriginalAccount(actOneCanonicalUidRows(hud.full.rows));
+            var p=stream.frame.map;
+            var pos=genshin.getPositionFromImage(image,'Teyvat',host.toSingle(p.x),host.toSingle(p.y));
+            if(pos)result.position={x:Number(pos.x),y:Number(pos.y),
+                cameraAngle:Number(genshin.getCameraOrientationFromImage(image))};
+            result.localizedAt=Date.now();
+        }catch(error){result.unavailable=String(error).slice(0,200);}
+        finally{
+            questFrames.walking.discard();
+            if(sample)sample.dispose();
+        }
+    }
     async function boundedKey(key, ms, frameId, sourceGuard, stream) {
         // A failed earlier key-up must be retried before a new key can replace
         // the held-key record, including during failure cleanup.
@@ -3850,10 +3895,15 @@ function createActOneAdapter(sessionId,options) {
                 if (remaining <= 0) break;
                 await sleep(Math.min(stream?25:50,remaining)); checkStop();
                 if(receipt && Date.now()<deadline)deadline=pollHeldForward(stream,receipt,deadline);
+                if(receipt&&Date.now()<deadline)sampleForward(stream,receipt,deadline);
             }
             if(receipt)receipt.reason=deadline<receipt.nativeDeadlineUnixMs?'model_pulse_expired':'native_deadline';
         } catch (e) {
             if(receipt)receipt.reason='interrupted';
+            if(receipt&&receipt.movingFrame&&receipt.movingFrame.queued){
+                release();
+                questFrames.walking.discard();
+            }
             throw e;
         } finally {
             release(); event.finishedAt=Date.now();
@@ -3863,7 +3913,10 @@ function createActOneAdapter(sessionId,options) {
                 event.durationMs=Math.max(0,deadline-down);
             }
         }
-        if(receipt)return receipt.actualHoldMs;
+        if(receipt){
+            finishForwardSample(stream,receipt);
+            return receipt.actualHoldMs;
+        }
     }
     // Restrict the warning-color measurement to one compact group of ambiguous components.
     function readHostileDirection(img,c,parts){

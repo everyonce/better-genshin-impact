@@ -295,7 +295,10 @@ var ActOneMission = (function () {
         while(true){
             if(!clear()||!pathToGoal(current.map))return finish('Lost clear path after turning');
             var start=current, distance=gap(start.map,target);
-            if(distance<=1.7||proof.steps.length>=4)return finish();
+            if(distance<=1.7)return finish();
+            // Kaeya covered six of the eight remaining metres in four steps.
+            // Finish a short tower approach from the clear view of the platform.
+            if(proof.steps.length>=5||proof.steps.length===4&&(!atTower||distance>2.5))return finish();
             if(proof.steps.length){
                 var from=current;
                 nextYaw=normalize(bearing(from.map,target)+(lookLeft?-90:90));

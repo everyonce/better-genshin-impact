@@ -90,11 +90,18 @@ async function byTent(scene, tent='right', road='tent'){
         x=-1188.8;y=2205.6;
     }
     let yaw=mission.bearing({x,y},goal),id=1,turned=false,raises=0;
+    // Values from the last eight metres of the tower approach on SIREN.
+    const sunset=scene.startsWith('sunset');
+    const recorded=[
+        [-1185.8,2205.6],[-1185.1,2206.2,287.5],[-1183.1,2206.7,277],
+        [-1181.2,2207.3,283.5],[-1180.2,2207.9,292.5]
+    ];
     const canopy=scene.startsWith('canopy');
     const sideKeys=[],turns=[];
     function see(now){
         const crossed=id>1;
-        const f=frame(++id,now,y,crossed&&(!turned||canopy&&(!raises||scene==='canopy remains'))?'ambiguous':'clear');
+        const facesRidge=sunset && crossed && Math.abs(yaw-210)<20;
+        const f=frame(++id,now,y,facesRidge||crossed&&(!turned||canopy&&(!raises||scene==='canopy remains'))?'ambiguous':'clear');
         f.ocr.push({text:plan.expectedUid,x:1710,y:1050});
         Object.assign(f.map,{x,y,cameraAngle:yaw});
         if(f.hud.enemyBarObservation.state==='ambiguous'){
@@ -116,6 +123,7 @@ async function byTent(scene, tent='right', road='tent'){
             Object.assign(f.hud.enemyBarObservation,{state:'threat',acceptedCount:1,candidateCount:1});
         }
         if(turned&&sideKeys.length&&scene==='enemy')f.hud.enemyBars=[{x:800}];
+        if(scene==='sunset enemy'&&sideKeys.length===4)f.hud.enemyBars=[{x:800}];
         return f;
     }
     function walk(angle,units){
@@ -123,7 +131,10 @@ async function byTent(scene, tent='right', road='tent'){
         x-=units*Math.cos(r);y-=units*Math.sin(r);
     }
     const {result}=await run(see(8000),see,{
-        forward(){walk(yaw,scene==='across block' ? .5:6);},
+        forward(){
+            if(sunset){[x,y]=recorded[0];yaw=215.5;}
+            else walk(yaw,scene==='across block' ? .5:6);
+        },
         rotate(dx,guard){
             guard();turns.push(dx);
             if(sideKeys.length){
@@ -142,6 +153,14 @@ async function byTent(scene, tent='right', road='tent'){
         stepSideways(f,side,ms,guard){
             guard();assert.equal(f.frameId,id);
             sideKeys.push(side);
+            if(sunset){
+                if(sideKeys.length<recorded.length)[x,y,yaw]=recorded[sideKeys.length];
+                else if(scene!=='sunset blocked'){
+                    assert(ms<=250);
+                    walk(yaw+(side==='right'?90:-90),ms*.004);
+                }
+                return;
+            }
             if(scene!=='blocked')walk(yaw+(side==='right'?90:-90),ms/125);
             if(scene.startsWith('drift')) yaw+=side==='left'?-11:11;
         }
@@ -174,6 +193,18 @@ test('stay on the road while Genshin swings the camera behind the character',asy
             assert.equal(stopped.sideKeys.length,1);
         }
     }
+});
+
+test('finish the last metre with the platform still in view',async()=>{
+    const pass=await byTent('sunset','left','tower');
+    assert.equal(pass.result.status,'arrived',pass.result.reason);
+    assert.equal(pass.sideKeys.length,5);
+    const blocked=await byTent('sunset blocked','left','tower');
+    assert.equal(blocked.sideKeys.length,5);
+    assert.equal(blocked.result.status,'stopped');
+    const enemy=await byTent('sunset enemy','left','tower');
+    assert.equal(enemy.sideKeys.length,4);
+    assert.equal(enemy.result.status,'stopped');
 });
 
 test('look toward the tower platform, even with red fragments to the right',async()=>{

@@ -241,8 +241,22 @@ var ActOneMission = (function () {
         if(!agrees(lastClear)||gap(lastClear.map,image.map)>8||!pathToGoal(image.map)||
            Math.abs(waypointHeadingError(image.map,target))>12||api.now()+10000>=deadline)return null;
         function finish(error){return {error:error,field:current,proof:proof};}
-        if(!await read(1)||Math.abs(difference(current.map.cameraAngle,image.map.cameraAngle))>4)
-            return finish('Road view changed');
+        if(!await read(1))return finish('Road view changed');
+
+        // After a turn the camera may still be moving while Kaeya is stationary.
+        // Give it one more image to settle before deciding which way to look.
+        if(Math.abs(difference(current.map.cameraAngle,image.map.cameraAngle))>4){
+            if(!fieldNeedsRelook(request,current,api.now()) ||
+               gap(current.map,lastClear.map)>8 || !pathToGoal(current.map) ||
+               Math.abs(waypointHeadingError(current.map,target))>12)
+                return finish('Road view changed');
+            var first=image;
+            image=current;
+            proof.settlingFrameId=image.frameId;
+            if(!await read(1) || gap(first.map,current.map)>1 ||
+               Math.abs(difference(current.map.cameraAngle,image.map.cameraAngle))>4)
+                return finish('Road view changed');
+        }
         proof.pairedFrameId=current.frameId;
         if(clear())return finish();
 
@@ -654,7 +668,7 @@ var ActOneMission = (function () {
         }
         var began = api.now(), initialHealth = observation.hud.health, totalInputMs = 0, turns = 0, movements = 0;
         var current = observation, afterForward = null, stalled = 0, turnAttempts = 0, jumpRecoveries = 0, climbReleases=0, climbSteps=0, climbEpisodeSteps=0, climbLimit=null, climbIsVerified=false, waypointIndex=0;
-        var lastMeasured=null, refreshFrames=[], fountainFrames=[];
+        var lastMeasured=null, refreshFrames=[], fountainFrames=[], burstFrames=[];
         var archTrack=[];
         var strafeProof=[];
         var mapFixes=[];
@@ -700,21 +714,36 @@ var ActOneMission = (function () {
                 h.world===true && h.groundControls===true && !h.climbing && !h.auto && !h.loading && !h.unknownHud &&
                 !h.swimming && !h.tutorialStep && !frame.mapPositionInherited && plausibleMap(frame,target);
         }
+        function besideAmberBurst(fragments) {
+            var names=current.ocr.filter(r=>r&&r.text==='Amber'&&r.x>=1665&&r.x<=1710&&
+                r.y>=220&&r.y<=560&&r.height>=15&&r.height<=40);
+            if(names.length!==1)return false;
+
+            // Three captures on the guild walk each had a fleck at the left
+            // rim of her button. This only requests a stationary recheck.
+            var nameCenter=names[0].y+names[0].height/2;
+            return fragments.every(c=>c.width<=4&&c.height<=4&&
+                Math.abs(c.x-1593)<=4&&Math.abs(c.y-nameCenter)<=25);
+        }
         // The oven flickers between the waypoint and the fountain. A short stationary
         // recheck avoids closing and reopening inventory. It never changes the scan result.
-        async function refreshFountain(reason,target) {
+        async function refreshFlickeringScene(reason,target) {
             var h=current.hud, scan=h.enemyBarObservation;
-            if(!exploring||!lastMeasured||fountainFrames.length>=3||
-                Math.hypot(target.x+882.15,target.y-2262.4)>1||
+            if(!exploring||!lastMeasured||fountainFrames.length+burstFrames.length>=3||
                 !relookField(current,request,api.now(),false)||h.interact||!refreshableField(current,target)||
                 current.frameId<=lastMeasured.frameId||h.captureStamp.capturedAt<=lastMeasured.hud.captureStamp.capturedAt||
                 h.health.max!==lastMeasured.hud.health.max||h.health.current!==lastMeasured.hud.health.current||
-                Math.hypot(current.map.x+879,current.map.y-2268)>7||
                 scan.state!=='ambiguous'||scan.reason!=='unanchored_bar_shaped_components'||scan.acceptedCount!==0||
                 !gridRelookFragments(h)||scan.candidateCount<1||scan.candidateCount>3||
-                !h.enemyBarDiagnostic.fieldCandidates.every(c=>c.width<=14&&c.height<=10&&c.rectangularity<=.35&&
-                    Math.abs(Math.hypot(c.x-960,c.y-540)-495)>55)||
                 api.now()+1200>=began+request.deadlineMs)return reason;
+
+            var fragments=h.enemyBarDiagnostic.fieldCandidates;
+            var atFountain=Math.hypot(target.x+882.15,target.y-2262.4)<=1&&
+                Math.hypot(current.map.x+879,current.map.y-2268)<=7&&
+                fragments.every(c=>c.width<=14&&c.height<=10&&c.rectangularity<=.35&&
+                    Math.abs(Math.hypot(c.x-960,c.y-540)-495)>55);
+            if(!atFountain&&!besideAmberBurst(fragments))return reason;
+
             var previous=current;
             api.checkStop();await api.sleep(100);api.checkStop();
             current=await observe();
@@ -722,7 +751,7 @@ var ActOneMission = (function () {
                 current.hud.captureStamp.capturedAt<=previous.hud.captureStamp.capturedAt||
                 current.hud.health.current!==previous.hud.health.current||current.hud.health.max!==previous.hud.health.max||
                 Math.hypot(current.map.x-previous.map.x,current.map.y-previous.map.y)>1)return reason;
-            fountainFrames.push(current.frameId);
+            (atFountain?fountainFrames:burstFrames).push(current.frameId);
             return null; // Recheck the new scan, objective and deadline at the top of the loop.
         }
         // A field accepted at the start of a leg can expire before its first input.
@@ -810,6 +839,7 @@ var ActOneMission = (function () {
             if (headingSamples.length) result.walkedHeadings=headingSamples;
             if (refreshFrames.length) result.passiveGroundRefreshFrames=refreshFrames.slice();
             if (fountainFrames.length) result.fountainRecheckFrames=fountainFrames.slice();
+            if (burstFrames.length) result.burstRecheckFrames=burstFrames.slice();
             if (mapFixes.length) result.mapFixes=mapFixes;
             if (reason==='Clear ground capture expired after passive refresh')
                 result.expiredGroundCapture={frameId:current.frameId,capturedAt:current.hud.captureStamp.capturedAt,checkedAt:api.now()};
@@ -898,7 +928,7 @@ var ActOneMission = (function () {
                     var groundStop = groundScanStopReason(current, api.now());
                     if (groundStop) {
                         groundStop=groundStop==='Ground enemy scan did not establish clear ground'?
-                            await refreshFountain(groundStop,target):await refreshExpiredGround(groundStop,target);
+                            await refreshFlickeringScene(groundStop,target):await refreshExpiredGround(groundStop,target);
                         if (groundStop && !triedStrafe) {
                             var detour=await walkSideways(api,observe,request,current,lastMeasured,target,began+request.deadlineMs);
                             if(detour){
@@ -1209,6 +1239,7 @@ var ActOneMission = (function () {
         if (headingSamples.length) arrival.walkedHeadings=headingSamples;
         if (refreshFrames.length) arrival.passiveGroundRefreshFrames=refreshFrames.slice();
         if (fountainFrames.length) arrival.fountainRecheckFrames=fountainFrames.slice();
+        if (burstFrames.length) arrival.burstRecheckFrames=burstFrames.slice();
         if (mapFixes.length) arrival.mapFixes=mapFixes;
         return arrival;
         } finally {

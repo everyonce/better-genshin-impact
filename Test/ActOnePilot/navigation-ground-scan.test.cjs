@@ -100,10 +100,18 @@ async function byTent(scene, tent='right', road='tent'){
         [-1185.8,2205.6],[-1185.1,2206.2,287.5],[-1183.1,2206.7,277],
         [-1181.2,2207.3,283.5],[-1180.2,2207.9,292.5]
     ];
+    const settling=scene.startsWith('sunset settle');
+    let whileTurning=0;
+    if(settling)recorded[0]=[-1186.3,2206.14];
     const canopy=scene.startsWith('canopy');
     const sideKeys=[],turns=[];
     function see(now){
         const crossed=id>1;
+        if(settling&&crossed&&!turned){
+            yaw=++whileTurning===1?212:206.5;
+            if(whileTurning===3&&scene.endsWith('drift'))yaw-=6;
+            if(whileTurning===3&&scene.endsWith('moved'))x-=1.5;
+        }
         const facesRidge=sunset && crossed && Math.abs(yaw-210)<20;
         const f=frame(++id,now,y,facesRidge||crossed&&(!turned||canopy&&(!raises||scene==='canopy remains'))?'ambiguous':'clear');
         f.ocr.push({text:plan.expectedUid,x:1710,y:1050});
@@ -203,6 +211,18 @@ test('stay on the road while Genshin swings the camera behind the character',asy
             assert.equal(stopped.result.status,'stopped');
             assert.equal(stopped.sideKeys.length,1);
         }
+    }
+});
+
+test('pair two still views after the camera finishes its turn at the tower',async()=>{
+    const {result}=await byTent('sunset settle','left','tower');
+    assert.equal(result.status,'arrived',result.reason);
+    const proof=result.sideSteps[0];
+    assert(proof.sourceFrameId<proof.settlingFrameId&&proof.settlingFrameId<proof.pairedFrameId);
+    for(const change of ['drift','moved']){
+        const stopped=await byTent('sunset settle '+change,'left','tower');
+        assert.equal(stopped.result.status,'stopped');
+        assert.deepEqual(stopped.sideKeys,[]);
     }
 });
 
@@ -805,9 +825,16 @@ test('unmeasured, stale, or mismatched ground stops before a movement', async ()
 });
 
 // Recorded oven flicker near the fountain. No movement may follow an ambiguous capture.
-test('fountain flicker permits three stationary rechecks and still requires a measured clear frame',async()=>{
+for(const burst of [null,
+    {x:1591.5,y:347.5,width:3,height:3,rectangularity:0},
+    {x:1594,y:375,width:2,height:4,rectangularity:.83},
+    {x:1593,y:368.5,width:2,height:3,rectangularity:1}
+])test((burst?'Pyro button at y='+burst.y:'fountain flicker')+' still requires a fresh clear scan after a stationary recheck',async()=>{
     const goal={map:'Teyvat',x:-882.15,y:2262.4},req={...request,expectedUid:'123456789',waypoints:[goal]};
-    for(const mode of ['clear','threat','warning','persistent','damage']){
+    if(burst)Object.assign(goal,{x:-853.3,y:2199.1});
+    const modes=['clear','threat','warning','persistent','damage'];
+    if(burst)modes.push('wrong place','big','no name');
+    for(const mode of modes){
         let t=8000,n=2,moves=0;
         function street(state,start=false){
             const o=frame(n,t,0,state);
@@ -816,6 +843,13 @@ test('fountain flicker permits three stationary rechecks and still requires a me
             if(state==='ambiguous'){
                 o.hud.enemyBarObservation.reason='unanchored_bar_shaped_components';
                 o.hud.enemyBarDiagnostic={fieldCandidates:[{x:1188.5,y:467,width:11,height:6,rectangularity:.07}]};
+                if(burst){
+                    if(mode!=='no name')o.ocr.push({text:'Amber',x:1690,y:347,width:71,height:23});
+                    const fleck={...burst};
+                    if(mode==='wrong place')fleck.x-=15;
+                    if(mode==='big')fleck.width=18;
+                    o.hud.enemyBarDiagnostic.fieldCandidates=[fleck];
+                }
                 if(mode==='warning')o.hud.hostileDirectionArrow={side:'right'};
             }
             if(n===4&&mode==='damage')o.hud.health.current--;
@@ -831,10 +865,11 @@ test('fountain flicker permits three stationary rechecks and still requires a me
         });
         assert.equal(moves,1);
         assert.equal(r.status,mode==='clear'?'arrived':'stopped');
-        if(mode==='clear')assert.deepEqual(r.fountainRecheckFrames,[4]);
+        const rechecks=burst?r.burstRecheckFrames:r.fountainRecheckFrames;
+        if(mode==='clear')assert.deepEqual(rechecks,[4]);
         if(mode==='threat')assert.equal(r.reason,'Enemy observed during exploration');
         if(mode==='warning')assert.equal(n,3);
-        if(mode==='persistent')assert.deepEqual(r.fountainRecheckFrames,[4,5,6]);
+        if(mode==='persistent')assert.deepEqual(rechecks,[4,5,6]);
     }
 });
 

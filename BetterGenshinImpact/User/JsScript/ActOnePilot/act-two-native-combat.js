@@ -168,7 +168,12 @@
     if(!close.length&&api.towerCandidate&&api.towerCandidate(current)){
      // A separate ranged receipt keeps the archer's EXP distinct from the nearby melee defeats.
      if(turns.length){reason='tower_ready_after_melee';break;}
-     const ranged=await api.runTower(current,index,deadline);turns.push(...ranged.turns);current=ranged.current;
+     // Reuse this encounter's approach budget and leave time for a confirmed volley.
+     const followLabel=(before,missing,bar,canFollow,observe,verifyTarget)=>followTurnLabel(before,missing,bar,{
+      ...scope,observe,verifyTarget,deadline:deadline-7000,emptyField:o=>api.emptyField(o)&&canFollow(o)
+     });
+     const ranged=await api.runTower(current,index,deadline,followLabel);
+     turns.push(...ranged.turns);current=ranged.current;
      towerResult=ranged.result;error=towerResult.error||null;reason=error||'Gate tower shot: '+towerResult.assessment;break;
     }
     const before=current,turn={actionId:api.actionId(index),beforeFrameId:before.frameId,beforeHealth:before.hud.health,beforeBars:close.length?close:targets(before),startedAt:api.now(),nativeAttempted:true,nativeReturned:false};turns.push(turn);
@@ -200,16 +205,22 @@
  // An idle enemy can hide its red bar while leaving its world level visible. Use that
  // label for bounded approach only. The native attack still needs a fresh accepted bar.
  async function followTurnLabel(before,current,bar,api){
+  // Return no projection if the two captures are too far apart to track the same label.
+  function projectedX(prior,current,mark){
+   const yaw=(current.map.cameraAngle-prior.map.cameraAngle+540)%360-180;
+   if(!Number.isFinite(yaw)||Math.abs(yaw)>35||Math.hypot(current.map.x-prior.map.x,current.map.y-prior.map.y)>4||
+      Math.hypot(current.map.x-api.origin.x,current.map.y-api.origin.y)>12)return null;
+   // A positive camera yaw shifts the world left. Center a local OCR crop on that projection.
+   return mark.x-yaw*19;
+  }
   const budget=api.approachBudget;
   let mark=api.levelAt(before,bar.x,bar.y-20),prior=before;
   for(let poll=0;mark&&poll<4;poll++){
    api.checkStop();
    if(api.eligible(current)||!api.emptyField(current)||api.now()+650>=api.deadline)break;
-   const yaw=(current.map.cameraAngle-prior.map.cameraAngle+540)%360-180;
-   if(!Number.isFinite(yaw)||Math.abs(yaw)>35||Math.hypot(current.map.x-prior.map.x,current.map.y-prior.map.y)>4||
-      Math.hypot(current.map.x-api.origin.x,current.map.y-api.origin.y)>12)break;
-   // A positive camera yaw shifts the world left. Center a local OCR crop on that projection.
-   mark=api.levelAt(current,mark.x-yaw*19,mark.y,mark.level);
+   const x=projectedX(prior,current,mark);
+   if(x===null)break;
+   mark=api.levelAt(current,x,mark.y,mark.level);
    if(!mark||!api.emptyField(current)||api.now()+650>=api.deadline)break;
    const offset=mark.x-960;
    if(Math.abs(offset)>180){
@@ -222,6 +233,11 @@
    prior=current;await api.sleep(200);current=await api.observe();
    if(!current||current.session!==before.session||!Number.isInteger(current.frameId)||current.frameId<=prior.frameId)
     throw new Error('Tracked level approach needs a new field capture');
+   if(api.verifyTarget&&api.towerCandidate(current)){
+    const x=projectedX(prior,current,mark);
+    if(x===null||!api.verifyTarget(current,x,mark.y))
+     throw new Error('Tower bar did not follow the tracked level');
+   }
   }
   return current;
  }

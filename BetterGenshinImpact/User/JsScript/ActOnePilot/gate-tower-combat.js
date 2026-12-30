@@ -379,18 +379,42 @@
    budget(7000);
    if(!candidate(current,api))throw Error('Healthy recognized party member and one surveyed tower target required');
    const startAvatar=selected(current,'Kaeya')?'Kaeya':'Amber';result.startedAs=startAvatar;
-   // The red rail vanishes briefly during the enemy's attack. Reacquire the same
-   // hostile at the same pose before switching; an empty capture never permits a shot.
-   let repeated=false;
-   for(let probe=0;probe<(api.aimed?4:1);probe++){
-    await fresh(probe?150:100);
-    if(!base(current,api)||initial.hud.health.max!==current.hud.health.max||!samePose(initial,current))break;
-    if(!selected(current,startAvatar))continue;
-    repeated=candidate(current,api)&&scan(current,'threat',1)&&associated(bar(initial),bar(current),40);
-    // At the same position the rail can be three pixels high, then six, then three again.
-    // Stop on a different position. If only its thickness changed, let the
-    // existing probe loop seek a strict match before sending any input.
-    if(repeated||bar(current)&&!sameEdge(bar(initial),bar(current),40))break;
+   async function confirmAt(anchor){
+    // The red rail vanishes briefly during the enemy's attack. Reacquire the same
+    // hostile at the same pose before switching; an empty capture never permits a shot.
+    let repeated=false;
+    for(let probe=0;probe<(api.aimed?4:1);probe++){
+     await fresh(probe?150:100);
+     if(!base(current,api)||anchor.hud.health.max!==current.hud.health.max||!samePose(anchor,current))break;
+     if(!selected(current,startAvatar))continue;
+     repeated=candidate(current,api)&&scan(current,'threat',1)&&associated(bar(anchor),bar(current),40);
+     // At the same position the rail can be three pixels high, then six, then three again.
+     // Stop on a different position. If only its thickness changed, let the
+     // existing probe loop seek a strict match before sending any input.
+     if(repeated||bar(current)&&!sameEdge(bar(anchor),bar(current),40))break;
+    }
+    return repeated;
+   }
+   let repeated=await confirmAt(initial);
+   function canFollow(o){
+    return base(o,api)&&selected(o,'Kaeya')&&initial.hud.health.max===o.hud.health.max&&scan(o,'clear',0);
+   }
+   // Far from the platform the red bar can disappear while the archer's
+   // level stays visible. Its label permits approach only. Confirm the
+   // reacquired tower normally on two frames before switching or shooting.
+   if(!repeated&&api.aimed&&api.followLabel&&startAvatar==='Kaeya'&&scan(initial,'threat',1)&&
+      canFollow(current)&&samePose(initial,current)){
+    budget(9000);
+    const target=bar(initial),missing=current;
+    await api.followLabel(initial,missing,target,canFollow,()=>fresh(0),(o,x,y)=>{
+     const b=bar(o);
+     return b&&Math.abs(b.x-x)<=80&&Math.abs(b.y-y-20)<=40;
+    });
+    result.labelApproach={targetFrameId:initial.frameId,missingFrameId:missing.frameId,afterFrameId:current.frameId};
+    if(current!==missing&&candidate(current,api)&&scan(current,'threat',1)&&selected(current,'Kaeya')&&
+       initial.hud.health.max===current.hud.health.max){
+     repeated=await confirmAt(current);
+    }
    }
    if(!repeated)throw Error('Tower hostile did not repeat on the independent ground scan');
    if(wideSideView(current,bar(current))){

@@ -603,6 +603,7 @@ public sealed partial class ChildSessionService : IDisposable
         _desktopWindow = _serviceProvider.GetRequiredService<ChildSessionWindow>();
         _desktopWindow.RdpHost.BeforeConnect = VerifyUpgradeSession;
         _desktopWindow.RdpHost.UseSavedWindowsSignIn = _config.UseSavedWindowsSignIn;
+        _desktopWindow.RdpHost.UnattendedWindowsSignIn = _config.UnattendedWindowsSignIn;
         _desktopWindow.StateChanged += OnAutomationWindowStateChanged;
         _desktopWindow.IsVisibleChanged += OnDesktopWindowVisibilityChanged;
         _desktopWindow.RdpHost.ConnectionFailed += OnRdpConnectionFailed;
@@ -812,6 +813,15 @@ public sealed partial class ChildSessionService : IDisposable
         ChildSessionConnectionFailedEventArgs e)
     {
         _lastConnectionFailure = e;
+
+        // A server disconnect does not tell the client whether Windows rejected a
+        // sign-in. Allow the controller to inspect the failure before any retry.
+        if (_config.UnattendedWindowsSignIn)
+        {
+            _pendingRdpSettingChanges = RdpSettingChange.None;
+            CompleteConnectionFailure(e);
+            return;
+        }
 
         if (_pendingRdpSettingChanges != RdpSettingChange.None)
         {
@@ -1094,12 +1104,20 @@ public sealed partial class ChildSessionService : IDisposable
     {
         var builder = new StringBuilder();
 
-        if (ChildSessionNativeMethods.TryGetChildSessionId() is null)
+        try
         {
-            builder.AppendLine().AppendLine();
-            builder.Append(
-                "No usable Desktop Clone session was found. Windows has not completed the RDP session setup. "
-                + "This can reflect session creation or authentication; inspect the Windows sign-in prompt and the RDP diagnostic above.");
+            if (ChildSessionNativeMethods.TryGetChildSessionId() is null)
+            {
+                builder.AppendLine().AppendLine("Windows did not finish setting up the child desktop.");
+                builder.Append(_config.UnattendedWindowsSignIn
+                    ? "Sign-in prompts are disabled. Check the Winlogon result in Event Viewer."
+                    : "Check the Windows sign-in prompt and the connection details above.");
+            }
+        }
+        catch (Win32Exception error)
+        {
+            // Preserve the original RDP failure even if Windows cannot inspect the session.
+            builder.AppendLine().AppendLine(error.Message);
         }
 
         if (_environmentIssues.Count > 0)

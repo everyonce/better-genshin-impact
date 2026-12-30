@@ -36,6 +36,16 @@ internal static class ChildSessionNativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool WTSGetChildSessionId(out uint sessionId);
 
+    /// <summary>Ask Windows whether the reported child session still exists.</summary>
+    [DllImport("wtsapi32.dll", EntryPoint = "WTSQuerySessionInformationW", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSQuerySessionInformation(
+        IntPtr serverHandle, uint sessionId, int informationClass, out IntPtr buffer, out int bytes);
+
+    /// <summary>Release the buffer returned by WTSQuerySessionInformation.</summary>
+    [DllImport("wtsapi32.dll", ExactSpelling = true)]
+    private static extern void WTSFreeMemory(IntPtr buffer);
+
     [DllImport("wtsapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool WTSLogoffSession(
@@ -138,11 +148,34 @@ internal static class ChildSessionNativeMethods
         return enabled;
     }
 
+    /// <summary>Return the current child id only if Windows can still find its session.</summary>
     internal static uint? TryGetChildSessionId()
     {
-        return WTSGetChildSessionId(out var sessionId) && sessionId != NoChildSessionId
-            ? sessionId
-            : null;
+        if (!WTSGetChildSessionId(out var sessionId))
+            return MissingSessionOrThrow(Marshal.GetLastPInvokeError());
+
+        if (sessionId == NoChildSessionId)
+            return null;
+
+        // Windows can keep the parent's child id after a failed sign-in. Ask for
+        // its state to check existence. A disconnected child may have a running game.
+        const int wtsConnectState = 8;
+        if (!WTSQuerySessionInformation(CurrentServerHandle, sessionId, wtsConnectState, out var buffer, out _))
+            return MissingSessionOrThrow(Marshal.GetLastPInvokeError());
+
+        WTSFreeMemory(buffer);
+        return sessionId;
+    }
+
+    /// <summary>Only an explicit missing-session error allows a fresh launch.</summary>
+    internal static uint? MissingSessionOrThrow(int error)
+    {
+        const int fileNotFound = 2;
+        const int stationNotFound = 7022;
+        if (error is fileNotFound or ErrorNotFound or stationNotFound)
+            return null;
+
+        throw new Win32Exception(error, $"Windows could not verify the RDP child session (error {error}).");
     }
 
     internal static uint? TerminateChildSession()
@@ -171,23 +204,8 @@ internal static class ChildSessionNativeMethods
     /// <param name="wait">是否等待注销操作完成。</param>
     private static uint? TerminateChildSession(uint? expectedSessionId, bool wait)
     {
-        if (!WTSGetChildSessionId(out var childSessionId))
-        {
-            var error = Marshal.GetLastPInvokeError();
-            if (error == ErrorNotFound)
-            {
-                return null;
-            }
-
-            throw new Win32Exception(
-                error,
-                $"Could not get the RDP child session ID (Win32 error {error}).");
-        }
-
-        if (childSessionId == NoChildSessionId)
-        {
+        if (TryGetChildSessionId() is not uint childSessionId)
             return null;
-        }
 
         if (expectedSessionId is { } expected && childSessionId != expected)
         {

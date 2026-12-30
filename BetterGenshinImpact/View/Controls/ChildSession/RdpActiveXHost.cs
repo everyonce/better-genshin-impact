@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -13,7 +14,7 @@ namespace BetterGenshinImpact.View.Controls.ChildSession;
 internal sealed class RdpActiveXHost : AxHost
 {
     // Windows 10+ 自带的非脚本化 RDP ActiveX 控件（MsRdpClient10）。
-    private const string RdpClientClsid = "A0C63C30-F08D-4AB4-907C-34905D770C7D";
+    internal const string RdpClientClsid = "A0C63C30-F08D-4AB4-907C-34905D770C7D";
     private const short VariantFalse = 0;
     private const short VariantTrue = -1;
     private const int RedirectAudioToClient = 0;
@@ -121,7 +122,7 @@ internal sealed class RdpActiveXHost : AxHost
         RunComStep(I18nService.Instance.Translate("设置显示缩放"), () =>
             SetComProperty(advancedSettings, "SmartSizing", _smartSizingEnabled));
 
-        ApplySavedCredentials(client);
+        ConfigureWindowsSignIn(client);
 
         object connectToChildSession = true;
         RunComStep(I18nService.Instance.Translate("设置 ConnectToChildSession"), () =>
@@ -145,6 +146,26 @@ internal sealed class RdpActiveXHost : AxHost
             StopRetryingSavedCredentials();
             throw;
         }
+    }
+
+    /// <summary>Prevent RDP from interrupting the main desktop with a sign-in dialog.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool UnattendedWindowsSignIn { get; set; }
+
+    /// <summary>Select one sign-in method before connecting the native client.</summary>
+    internal void ConfigureWindowsSignIn(object client)
+    {
+        if (UnattendedWindowsSignIn)
+        {
+            // Verify the installed native client can suppress prompts before it
+            // receives any credentials or starts a connection.
+            var settings = (IMsRdpClientNonScriptable5)client;
+            settings.put_AllowPromptingForCredentials(false);
+            if (settings.get_AllowPromptingForCredentials())
+                throw new InvalidOperationException("This RDP client could display a sign-in prompt.");
+        }
+
+        ApplySavedCredentials(client);
     }
 
     private void ApplySavedCredentials(object client)
@@ -1139,6 +1160,23 @@ internal sealed class RdpActiveXHost : AxHost
             int numKeys,
             [In] ref short keyUpStates,
             [In] ref int keyData);
+    }
+
+    /// <summary>The installed Windows RDP client's unattended sign-in option.</summary>
+    [ComImport]
+    [Guid("4F6996D5-D7B1-412C-B0FF-063718566907")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IMsRdpClientNonScriptable5
+    {
+        /// <summary>Skip the 60 methods that precede this property after IUnknown in mstscax.dll.</summary>
+        void _VtblGap1_60();
+
+        /// <summary>Allow or suppress Windows credential dialogs for this connection.</summary>
+        void put_AllowPromptingForCredentials([MarshalAs(UnmanagedType.VariantBool)] bool value);
+
+        /// <summary>Check that Windows applied the option before connecting.</summary>
+        [return: MarshalAs(UnmanagedType.VariantBool)]
+        bool get_AllowPromptingForCredentials();
     }
 
     private readonly record struct RemoteKey(int ScanCode, bool IsExtended);

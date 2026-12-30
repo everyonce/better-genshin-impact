@@ -1,4 +1,6 @@
+using System.ComponentModel;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Runtime.ExceptionServices;
 using System.Windows.Controls;
 using BetterGenshinImpact.Core.Config;
@@ -33,6 +35,61 @@ public sealed class ChildSessionCredentialTests
             var apply = typeof(RdpActiveXHost).GetMethod("ApplySavedCredentials", BindingFlags.Instance | BindingFlags.NonPublic)!;
             apply.Invoke(host, [new object()]);
             apply.Invoke(host, [new object()]);
+        });
+    }
+
+    /// <summary>A stale child id must not suppress automatic startup after a failed sign-in.</summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(1168)]
+    [InlineData(7022)]
+    public void KnownMissingSessionAllowsFreshStart(int error)
+    {
+        Assert.Null(ChildSessionNativeMethods.MissingSessionOrThrow(error));
+    }
+
+    /// <summary>An access failure or RPC timeout cannot establish that a current game has ended.</summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(1722)]
+    [InlineData(0)]
+    public void AmbiguousSessionErrorsPreventLaunch(int error)
+    {
+        var failure = Assert.Throws<Win32Exception>(() => ChildSessionNativeMethods.MissingSessionOrThrow(error));
+        Assert.Equal(error, failure.NativeErrorCode);
+    }
+
+    /// <summary>Check the installed native client's settings without making an RDP connection.</summary>
+    [Fact]
+    public void UnattendedSignInDoesNotPrompt()
+    {
+        OnStaThread(() =>
+        {
+            var type = Type.GetTypeFromCLSID(new Guid(RdpActiveXHost.RdpClientClsid))!;
+            var client = Activator.CreateInstance(type)!;
+            try
+            {
+                // Check the opt-in on both the configuration and a real COM object.
+                Assert.False(new ChildSessionConfig().UnattendedWindowsSignIn);
+                var options = (RdpActiveXHost.IMsRdpClientNonScriptable5)client;
+                options.put_AllowPromptingForCredentials(true);
+                Assert.True(options.get_AllowPromptingForCredentials());
+                using var host = new RdpActiveXHost { UseSavedWindowsSignIn = false };
+                host.ConfigureWindowsSignIn(client);
+                Assert.True(options.get_AllowPromptingForCredentials());
+
+                host.UnattendedWindowsSignIn = true;
+                Assert.Throws<InvalidCastException>(() => host.ConfigureWindowsSignIn(new object()));
+                host.ConfigureWindowsSignIn(client);
+                Assert.False(options.get_AllowPromptingForCredentials());
+                dynamic settings = client;
+                Assert.True(string.IsNullOrEmpty((string?)settings.UserName));
+                Assert.True(string.IsNullOrEmpty((string?)settings.Domain));
+            }
+            finally
+            {
+                Marshal.FinalReleaseComObject(client);
+            }
         });
     }
 

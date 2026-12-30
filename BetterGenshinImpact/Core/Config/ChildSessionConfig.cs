@@ -69,6 +69,10 @@ public partial class ChildSessionConfig : ObservableObject
     /// <summary>Allow the local RDP client to use a previously saved Windows sign-in.</summary>
     [ObservableProperty]
     private bool _useSavedWindowsSignIn = true;
+
+    /// <summary>Suppress credential prompts when running minimized, unattended RDP sessions.</summary>
+    [ObservableProperty]
+    private bool _unattendedWindowsSignIn;
 }
 
 public enum ChildSessionResolution

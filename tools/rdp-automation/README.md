@@ -12,6 +12,18 @@ If a Windows password changes, close the idle BetterGI host and set `childSessio
 
 Existing installations use their saved sign-in by default. **Control Center > More > Remember Windows sign-in** saves a new credential and turns the preference back on for the next connection. You can also set the preference to `true` with the host closed to reuse the existing entry.
 
+For a run that must stay in the background, close the idle host and set
+`childSessionConfig.unattendedWindowsSignIn` to `true`. BetterGI verifies
+that Windows has disabled credential prompts for this connection. It honors
+your saved sign-in preference and stops on a connection failure so you can
+inspect the cause. This also stops automatic retries after network failures.
+The setting leaves saved passwords and machine policy unchanged.
+
+Wait for `childReady`. A session id alone does not confirm a signed-in
+desktop. After a failed connection, Windows can still report the id of a
+session it has removed. BetterGI checks that Windows can find the session
+and preserves disconnected desktops that may contain a running game.
+
 ## Approve stable launch shortcuts once
 
 The optional approved launcher uses one fixed Windows scheduled task, `\BetterGI Automation\StartHost`. Its action is an administrator-owned helper in `C:\Program Files\BetterGI Automation`, running with the current user's `InteractiveToken` and highest available privilege. It accepts no caller arguments, stores no password, and launches only the newest verified numbered BetterGI package from this workspace with `--automation --desktopClone`. It never invokes workspace PowerShell/Python scripts while elevated. Protected helper/config/task ownership belongs to Administrators; the ordinary user receives read/execute permission.

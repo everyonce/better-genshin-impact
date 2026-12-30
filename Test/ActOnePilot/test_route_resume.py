@@ -704,6 +704,61 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         pilot.execute = execute
         return pilot
 
+    def test_mondstadt_turn_completed_before_a_controller_delay(self):
+        """Use a new capture before walking even if a disk write delayed the completed look."""
+        target = dict(map='Teyvat', x=-869, y=2278)
+        field = controller_scene(objective='')
+        field['map'].update(x=-867.68, y=2281.37, cameraAngle=50)
+        self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE, waypoints=[target])
+        step = 'explorationWaypointRelook'
+        for case in ('delay', 'stale publication', 'old pixels', 'missing timestamp',
+                     'future receipt', 'long interruption', 'borrowed capture', 'no new render', 'stop'):
+            with self.subTest(case=case):
+                self.progress = Path(self.temp.name)/f'{case}.json'
+                turn = dict(step=step, waypoint=target, turnSent=True, loweredCityView=True,
+                            viewChanged=True, measuredClear=True, postScan='clear')
+                pilot = ReplayPilot(self.clock, [
+                    dict(mission='questStep', frames=4, result=turn),
+                    dict(mission='navigation', pending=True)], source=field)
+                pilot.supports_continuous_navigation = lambda _: True
+                replay, terminal = pilot.execute, None
+
+                def execute(mission, source, fields, *args, **kwargs):
+                    nonlocal terminal
+                    out = replay(mission, source, fields, *args, **kwargs)
+                    image, receipt = out['observation'], out['receipt']
+                    if fields.get('step') == step:
+                        record_ground_scan(image)
+                        terminal = image['frameId']
+                        receipt['details']['result'].update(sourceFrameId=terminal-2, frameId=terminal-1,
+                                                             capturedAt=image['timestamp'])
+                        offset = {'stale publication': 1001, 'future receipt': 1189}.get(case, 10)
+                        if case != 'missing timestamp':
+                            receipt['timestamp'] = image['timestamp'] + offset
+                        stamp = image['hud']['captureStamp']
+                        if case == 'old pixels':
+                            stamp['capturedAt'] -= 1001
+                        if case == 'borrowed capture':
+                            stamp['frameId'] -= 1
+                        self.clock.advance(12 if case == 'long interruption' else 1.188)
+                        pilot.stop = case == 'stop'
+                    elif case == 'no new render' and terminal and mission == 'observe':
+                        pilot.source['hud']['captureStamp']['capturedAt'] -= 1000
+                    return out
+
+                pilot.execute = execute
+                report = self.run_controller(pilot, allow_field_combat=True, continuous_ground='world')
+                calls = [q.get('step', q['mission']) for q in pilot.calls]
+                self.assertEqual(calls.count(step), 1, report.get('reason'))
+                self.assertEqual('navigation' in calls, case == 'delay', report.get('reason'))
+                if case == 'delay':
+                    self.assertEqual(calls, ['observe', step, 'observe', 'navigation'])
+                    look, = report['explorationWaypointRelooks']
+                    self.assertEqual(look['receiptDelayMs'], 1178)
+                    self.assertEqual(look['postFrameId'], terminal)
+                    self.assertGreater(look['independentFrameId'], terminal)
+                    self.assertEqual(pilot.calls[-1]['expectedFrameId'], look['independentFrameId'])
+
     def test_aligned_city_look_only_checks_roofs_toward_the_fountain(self):
         field = controller_scene(objective='')
         field['map'].update(x=-867.68, y=2281.37, cameraAngle=53)

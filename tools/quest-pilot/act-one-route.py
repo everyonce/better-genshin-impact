@@ -1796,6 +1796,32 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 newFrameId=image['frameId'], capturedAt=capture['capturedAt']))
         return image, now
 
+    def finished_waypoint_look(look):
+        """Verify a completed camera turn. Its image cannot authorize new input."""
+        # submit matched this exact image to the native receipt. If the
+        # controller was delayed, verify what the game saw at completion.
+        # The next iteration always requests a fresh, independent observation.
+        record = state['records'][-1]
+        image, now = record['observation'], clock_ms()
+        try:
+            require_fresh_source(image, pilot.session, now)
+            return image
+        except ExpiredInputSource:
+            settled = record['receipt'].get('timestamp')
+            if type(settled) is not int or not 0 <= now - settled <= 10000:
+                raise
+            require_fresh_source(image, pilot.session, settled)
+
+            # In this delayed case also require the actual pixels to have
+            # been fresh at completion. A new JSON timestamp alone won't do.
+            stamp = image['hud'].get('captureStamp') or {}
+            if (stamp.get('source') != 'game-capture-start' or stamp.get('session') != pilot.session
+                    or stamp.get('frameId') != image['frameId'] or type(stamp.get('capturedAt')) is not int
+                    or not settled - 1000 <= stamp['capturedAt'] <= image['timestamp']):
+                raise
+            look['receiptDelayMs'] = now - settled
+            return image
+
     def ground_at_receipt(image, now, receipt):
         """Was the image fresh when the engine finished its request?"""
         settled = receipt.get('timestamp')
@@ -2411,8 +2437,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                         look['interruptedWalk'] = interrupted_navigation
                     save()
                     turn = dispatch('questStep', source, fields)
-                    post = pilot.current()
-                    require_fresh_source(post, pilot.session, clock_ms())
+                    post = finished_waypoint_look(look)
                     settled_pending = (isinstance(turn, dict) and turn.get('loweredCityView') is True
                                        and turn.get('postScan') == 'ambiguous' and turn.get('viewChanged') is False
                                        and turn.get('awaitSettledView') is True and turn.get('measuredClear') is False)

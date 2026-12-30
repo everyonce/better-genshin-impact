@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Reflection;
+using System.Security.Principal;
 using System.Runtime.InteropServices;
 using System.Runtime.ExceptionServices;
 using System.Windows.Controls;
@@ -13,6 +14,43 @@ namespace BetterGenshinImpact.EnglishTest;
 
 public sealed class ChildSessionCredentialTests
 {
+    /// <summary>The verified mode requires separately opting into prompt suppression.</summary>
+    [Fact]
+    public void VerifiedLoginCannotBeUsedForAnInteractiveConnection()
+    {
+        Assert.False(new ChildSessionConfig().UseVerifiedWindowsSignIn);
+        OnStaThread(() =>
+        {
+            using var host = new RdpActiveXHost { UseVerifiedWindowsSignIn = true };
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var apply = typeof(RdpActiveXHost).GetMethod("ApplySavedCredentials", flags)!;
+
+            // Both cases must stop before accessing any credential or COM client.
+            void CheckRejected()
+            {
+                var error = Assert.Throws<TargetInvocationException>(() => apply.Invoke(host, [new object()]));
+                Assert.IsType<InvalidOperationException>(error.InnerException);
+                Assert.StartsWith("Restart in unattended mode", error.InnerException!.Message);
+            }
+
+            CheckRejected();
+            host.UnattendedWindowsSignIn = true;
+            typeof(RdpActiveXHost).GetField("_skipSavedCredentials", flags)!.SetValue(host, true);
+            CheckRejected();
+        });
+    }
+
+    /// <summary>The verified login always uses an account-specific target separate from the original.</summary>
+    [Fact]
+    public void VerifiedLoginCannotOverwriteTheOriginalTarget()
+    {
+        using var owner = WindowsIdentity.GetCurrent();
+        var target = VerifiedLoginTarget.ForUser(owner);
+        Assert.NotEqual(target, ChildSessionCredentials.TargetName);
+        Assert.Equal("BetterGI/VerifiedRdp/" + owner.User!.Value, target);
+    }
+
+
     /// <summary>Older settings keep their saved sign-in behavior. An explicit opt-out is portable.</summary>
     [Fact]
     public void SavedSignInPreferenceSurvivesConfigurationReload()

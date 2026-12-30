@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Security.Principal;
 using System.Threading;
 using BetterGenshinImpact.Helpers.Win32;
 using Meziantou.Framework.Win32;
@@ -12,6 +13,19 @@ public static class ChildSessionCredentials
     public const string TargetName = "BetterGenshinImpact.DesktopClone";
     private static int _revision;
     public static int Revision => Volatile.Read(ref _revision);
+
+    /// <summary>Read the separate credential provisioned for this exact Windows account.</summary>
+    internal static ChildSessionCredential ReadVerified()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var saved = CredentialManagerHelper.ReadCredential(VerifiedLoginTarget.ForUser(identity));
+        if (saved == null || string.IsNullOrEmpty(saved.Password))
+            throw new InvalidOperationException("Open Set up BetterGI RDP login to verify this Windows account.");
+        if (!string.Equals(identity.Name, saved.UserName, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The verified RDP login belongs to a different Windows account.");
+
+        return new ChildSessionCredential(identity.Name, saved.Password);
+    }
 
     /// <summary>Read only when connecting; do not retain the result in configuration or UI state.</summary>
     public static ChildSessionCredential? Read()

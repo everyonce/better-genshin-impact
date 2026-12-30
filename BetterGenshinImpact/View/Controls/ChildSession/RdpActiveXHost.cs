@@ -155,6 +155,10 @@ internal sealed class RdpActiveXHost : AxHost
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool UnattendedWindowsSignIn { get; set; }
 
+    /// <summary>Use only the separate login verified by the owner for an unattended connection.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool UseVerifiedWindowsSignIn { get; set; }
+
     /// <summary>Select one sign-in method before connecting the native client.</summary>
     internal void ConfigureWindowsSignIn(object client)
     {
@@ -173,6 +177,17 @@ internal sealed class RdpActiveXHost : AxHost
 
     private void ApplySavedCredentials(object client)
     {
+        if (UseVerifiedWindowsSignIn)
+        {
+            // Never fall back to the old entry or a prompt on this connection.
+            if (!UnattendedWindowsSignIn || _skipSavedCredentials)
+                throw new InvalidOperationException("Restart in unattended mode to try the verified login.");
+
+            var saved = ChildSessionCredentials.ReadVerified();
+            ApplyCredential(client, (IMsRdpClientNonScriptable)client, saved);
+            return;
+        }
+
         // A new client has no cached password. Leave all authentication fields untouched
         // so Windows can use the parent's logon when a saved password is out of date.
         if (!UseSavedWindowsSignIn && _savedCredentialsRevision < 0) return;
@@ -209,6 +224,12 @@ internal sealed class RdpActiveXHost : AxHost
             return;
         }
 
+        ApplyCredential(client, nonScriptable, credential);
+    }
+
+    /// <summary>Give the RDP control the account and password only when connecting.</summary>
+    private void ApplyCredential(object client, IMsRdpClientNonScriptable nonScriptable, ChildSessionCredential credential)
+    {
         var separator = credential.UserName.IndexOf('\\');
         var userName = separator >= 0 ? credential.UserName[(separator + 1)..] : credential.UserName;
         var domain = separator >= 0 ? credential.UserName[..separator] : "";

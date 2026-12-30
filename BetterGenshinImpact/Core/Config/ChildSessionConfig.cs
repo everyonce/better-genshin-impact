@@ -73,6 +73,10 @@ public partial class ChildSessionConfig : ObservableObject
     /// <summary>Suppress credential prompts when running minimized, unattended RDP sessions.</summary>
     [ObservableProperty]
     private bool _unattendedWindowsSignIn;
+
+    /// <summary>Opt in to the separately provisioned and verified unattended login.</summary>
+    [ObservableProperty]
+    private bool _useVerifiedWindowsSignIn;
 }
 
 public enum ChildSessionResolution

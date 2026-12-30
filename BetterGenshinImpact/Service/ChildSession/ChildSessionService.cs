@@ -622,6 +622,7 @@ public sealed partial class ChildSessionService : IDisposable
         _desktopWindow.RdpHost.BeforeConnect = VerifyUpgradeSession;
         _desktopWindow.RdpHost.UseSavedWindowsSignIn = _config.UseSavedWindowsSignIn;
         _desktopWindow.RdpHost.UnattendedWindowsSignIn = _config.UnattendedWindowsSignIn;
+        _desktopWindow.RdpHost.UseVerifiedWindowsSignIn = _config.UseVerifiedWindowsSignIn;
         _desktopWindow.StateChanged += OnAutomationWindowStateChanged;
         _desktopWindow.IsVisibleChanged += OnDesktopWindowVisibilityChanged;
         _desktopWindow.RdpHost.ConnectionFailed += OnRdpConnectionFailed;

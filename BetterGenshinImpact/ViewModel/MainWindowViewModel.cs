@@ -119,6 +119,9 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel, IDispos
     /// </summary>
     public bool HasConnectedInstanceOverflow => ConnectedInstanceOverflowCount > 0;
 
+    /// <summary>Allow ordinary launches to take focus when the window first appears.</summary>
+    public bool ActivateOnStartup { get; } = true;
+
     [ObservableProperty] private WindowState _windowState = WindowState.Normal;
 
     [ObservableProperty] private WindowBackdropType _currentBackdropType = WindowBackdropType.Auto;
@@ -176,6 +179,15 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel, IDispos
         _configService = configService;
         _childSessionService = childSessionService;
         _instanceService = instanceService;
+
+        // Only the unattended host on the main desktop starts in the background.
+        // Initialize the bound values before WPF shows the settings window.
+        if (CommandLineOptions.Instance.AutomationMode && instanceService.Context.IsRoot)
+        {
+            ActivateOnStartup = false;
+            WindowState = WindowState.Minimized;
+        }
+
         Config = _configService.Get();
         _logger = App.GetLogger<MainWindowViewModel>();
         // 订阅通用配置变更：设置页修改背景图路径或开关后，主窗口背景实时刷新

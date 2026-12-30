@@ -700,7 +700,13 @@ public partial class ChildSessionWindowViewModel : ViewModel
         NotificationTitle = title;
         NotificationMessage = message;
         NotificationSeverity = severity;
-        IsNotificationOpen = true;
+
+        // A popup has its own HWND and can appear even when RDP is minimized.
+        // The controller still receives connection status and failure details.
+        IsNotificationOpen = !_childSessionService.IsBackgroundConnection;
+        if (!IsNotificationOpen)
+            return;
+
         _notificationTimer.Interval = duration ?? TimeSpan.FromSeconds(5);
         _notificationTimer.Start();
     }

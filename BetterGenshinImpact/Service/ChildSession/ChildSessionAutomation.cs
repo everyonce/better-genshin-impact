@@ -33,6 +33,9 @@ public sealed partial class ChildSessionService
     public string? AutomationError { get; private set; }
     /// <summary>Current/last explicit child startup intent; null means no automated operation has been admitted.</summary>
     public string? AutomationStartupMode => _automationStartup?.Mode;
+    /// <summary>Keep transient RDP notifications off the main desktop during a background run.</summary>
+    internal bool IsBackgroundConnection => _automationKeepMinimized;
+
     /// <summary>Whether the host window is currently minimized; query only on the UI dispatcher.</summary>
     public bool IsWindowMinimized => _desktopWindow?.WindowState == WindowState.Minimized;
 

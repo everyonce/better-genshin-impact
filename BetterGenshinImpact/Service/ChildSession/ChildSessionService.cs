@@ -49,6 +49,8 @@ public sealed partial class ChildSessionService : IDisposable
     private int _rdpSettingsReconnectRetriesRemaining;
     private bool _rdpSettingsReconnectRetryInProgress;
     private bool _statusTickInProgress;
+    /// <summary>Measure desktop setup separately from the time spent inside Connect().</summary>
+    private readonly Stopwatch _signInTime = new();
     private bool _disposed;
     private string? _lastOperationMessage;
     private IReadOnlyList<ChildSessionEnvironmentCheck.Issue> _environmentIssues = [];
@@ -131,7 +133,8 @@ public sealed partial class ChildSessionService : IDisposable
         }
 
         RefreshState();
-        return ChildSessionId is not null;
+        // A desktop still being created is also busy.
+        return ConnectedState == 2 || ChildSessionId is not null;
     }
 
     public ChildSessionService(
@@ -488,9 +491,21 @@ public sealed partial class ChildSessionService : IDisposable
 
         try
         {
+            var host = _desktopWindow?.RdpHost;
+            if (host?.SigningIn == true)
+            {
+                // Windows may be waiting for this dispatcher while initializing
+                // the desktop. Publish "connecting" without another round trip.
+                ConnectedState = 2;
+                ChildSessionId = null;
+                StatusText = T("Waiting for Windows to finish signing in.");
+                StateChanged?.Invoke(this, EventArgs.Empty);
+                return;
+            }
+
             var enabled = ChildSessionNativeMethods.IsChildSessionsEnabled();
             ChildSessionId = ChildSessionNativeMethods.TryGetChildSessionId();
-            ConnectedState = _desktopWindow?.RdpHost.ConnectedState ?? 0;
+            ConnectedState = host?.ConnectedState ?? 0;
 
             var connectionText = ConnectedState switch
             {
@@ -580,7 +595,10 @@ public sealed partial class ChildSessionService : IDisposable
             _initialConnectionRetriesRemaining = _autoLaunchBetterGiPending
                 ? InitialConnectionRetryCount
                 : 0;
+            _signInTime.Restart();
+            _logger.LogInformation("Requesting the Windows child desktop.");
             window.RdpHost.ConnectToChildSession(GetDesktopSize(DesktopResolution));
+            _logger.LogInformation("RDP Connect returned after {ElapsedMs} ms.", _signInTime.ElapsedMilliseconds);
         }
 
         RefreshState(operationMessage);
@@ -812,6 +830,12 @@ public sealed partial class ChildSessionService : IDisposable
         object? sender,
         ChildSessionConnectionFailedEventArgs e)
     {
+        if (_signInTime.IsRunning)
+        {
+            _signInTime.Stop();
+            _logger.LogWarning("RDP disconnected before sign-in, after {ElapsedMs} ms.", _signInTime.ElapsedMilliseconds);
+        }
+
         _lastConnectionFailure = e;
 
         // A server disconnect does not tell the client whether Windows rejected a
@@ -854,6 +878,9 @@ public sealed partial class ChildSessionService : IDisposable
     // 使用 OnLoginComplete 等待实际登录完成，避免依赖固定时长的延时。
     private async void OnRdpLoginCompleted(object? sender, EventArgs e)
     {
+        _signInTime.Stop();
+        _logger.LogInformation("Windows signed in after {ElapsedMs} ms.", _signInTime.ElapsedMilliseconds);
+
         // Capture before any await: a delayed callback must not launch a newer
         // operation or clear the newer connection's pending state in finally.
         var startup = _autoLaunchStartup;

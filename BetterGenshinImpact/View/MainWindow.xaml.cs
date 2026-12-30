@@ -51,7 +51,12 @@ public partial class MainWindow : FluentWindow, INavigationWindow
 
         AddHandler(PreviewMouseWheelEvent, new MouseWheelEventHandler(OnGlobalPreviewMouseWheel), true);
 
-        Loaded += (s, e) => Activate();
+        // Honor the startup activation policy after the window loads as well.
+        Loaded += (s, e) =>
+        {
+            if (ShowActivated)
+                Activate();
+        };
     }
 
     private void OnGlobalPreviewMouseWheel(object sender, MouseWheelEventArgs e)

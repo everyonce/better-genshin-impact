@@ -23,6 +23,7 @@
                  Visibility="{Binding IsVisible, Mode=TwoWay, Converter={StaticResource BooleanToVisibilityConverter}}"
                  WindowBackdropType="Auto"
                  WindowStartupLocation="CenterScreen"
+                 ShowActivated="{Binding ActivateOnStartup, Mode=OneWay}"
                  WindowState="{Binding WindowState, Mode=TwoWay}"
                  mc:Ignorable="d">
     <Window.Resources>

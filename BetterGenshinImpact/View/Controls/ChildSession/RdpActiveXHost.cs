@@ -52,6 +52,9 @@ internal sealed class RdpActiveXHost : AxHost
         Dock = DockStyle.Fill;
     }
 
+    /// <summary>Windows has yet to report either a completed sign-in or a disconnect.</summary>
+    internal bool SigningIn => _connectionAttemptInProgress;
+
     internal int ConnectedState
     {
         get

@@ -63,7 +63,11 @@ class SteeringTests(unittest.TestCase):
                 hybridNavigation=dict(routeId=STREET_PATROL_ROUTE),
                 policyMetadata=dict(implementation='fixture',parameterCount=150_000_000,precision='float16'))
             (folder/'patrol-segments/00001.json').write_text(json.dumps(part))
-            (recording/'observations.jsonl').write_text(json.dumps(frame)+'\n')
+            # Exercise the real journal reader. Preserve both the multibyte
+            # scene text and the original line ending in the evidence digest.
+            row=dict(frame, scene='café')
+            raw=(json.dumps(row,ensure_ascii=False)+'\r\n').encode('utf-8')
+            (recording/'observations.jsonl').write_bytes(raw)
             proof=dict(verifiedLegs=1,files=[],humanExpertDemonstration=False)
             with patch('training_itinerary.qualified_edges',return_value=([edge],proof)) as qualified:
                 run=read_run(path)
@@ -71,6 +75,10 @@ class SteeringTests(unittest.TestCase):
             self.assertEqual(len(run.samples),1)
             self.assertEqual(run.samples[0][3],PATROL_STATIONS[edge[1]])
             self.assertEqual(run.meta['directedItinerary'],proof)
+            segment=folder/'patrol-segments/00001.json'
+            inputs=path.read_bytes()+segment.read_bytes()+raw
+            inputs+=json.dumps(proof,sort_keys=True,separators=(',',':')).encode('utf-8')
+            self.assertEqual(run.meta['evidenceSha256'],hashlib.sha256(inputs).hexdigest())
             from episode_split import reserve_split
             reserve_split(folder,'run','holdout')
             with patch('training_itinerary.qualified_edges',return_value=([edge],proof)):

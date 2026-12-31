@@ -116,7 +116,7 @@ def read_run(path):
             receipts[k] = receipt
         with open_recording_jsonl(path.with_name(path.stem+'-recording')/num/'observations.jsonl') as rows:
             for line in rows:
-                digest.update(line)
+                digest.update(line.encode('utf-8'))
                 f = json.loads(line)
                 if f.get('continuityContext'):
                     continue

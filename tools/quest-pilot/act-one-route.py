@@ -900,7 +900,11 @@ def start_regional_map(source):
                and type(r.get('y')) in (int, float) and 995 <= r['y'] <= 1050) == 1
 
 
-def ground_scan_matches(source, now_ms, state, count, *, candidate_count=None, max_age_ms=1000):
+# Maximum age for acting on an enemy scan, measured from screen capture.
+GROUND_SCAN_MAX_AGE_MS = 1000
+
+
+def ground_scan_matches(source, now_ms, state, count, *, candidate_count=None, max_age_ms=GROUND_SCAN_MAX_AGE_MS):
     """Match the requested count to native evidence from this exact, still-fresh ground frame."""
     hud = source['hud']
     scan = hud.get('enemyBarObservation')
@@ -960,7 +964,7 @@ def ground_scan_is_clear(source, now_ms):
     return ground_scan_matches(source, now_ms, 'clear', 0)
 
 
-def unanchored_ground_scan(source, expected_uid, now_ms):
+def unanchored_ground_scan(source, expected_uid, now_ms, *, max_age_ms=GROUND_SCAN_MAX_AGE_MS):
     """Allow passive reacquisition only when unanchored red fragments are the sole refusal."""
     if (source.get('fastSample') or source.get('mapPositionInherited')
             or route_phase(source, expected_uid, [EXPLORATION_OBJECTIVE], allow_dialogue=False,
@@ -971,7 +975,24 @@ def unanchored_ground_scan(source, expected_uid, now_ms):
     count = scan.get('candidateCount') if isinstance(scan, dict) else None
     return (type(count) is int and 1 <= count <= 64
             and scan.get('reason') == 'unanchored_bar_shaped_components'
-            and ground_scan_matches(source, now_ms, 'ambiguous', 0, candidate_count=count))
+            and ground_scan_matches(source, now_ms, 'ambiguous', 0, candidate_count=count, max_age_ms=max_age_ms))
+
+
+def map_delayed_ground_scan(source, expected_uid, now_ms):
+    """Request another image if locating the player made this scan expire."""
+    timing = source.get('timings')
+    map_ms = timing.get('mapMs') if isinstance(timing, dict) else None
+    if type(map_ms) is not int or map_ms <= 0:
+        return False
+
+    def readable(max_age):
+        return (ground_scan_matches(source, now_ms, 'clear', 0, max_age_ms=max_age)
+                or unanchored_ground_scan(source, expected_uid, now_ms, max_age_ms=max_age))
+
+    # The capture stamp is validated by readable(). Charge only time actually
+    # spent on this image, never time when the controller wasn't responding.
+    return (not readable(GROUND_SCAN_MAX_AGE_MS) and readable(GROUND_SCAN_MAX_AGE_MS + map_ms)
+            and map_ms <= source['timestamp'] - source['hud']['captureStamp']['capturedAt'])
 
 
 MARKET_WALK = [
@@ -1861,7 +1882,8 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                               and source_account_matches(image, expected_uid))
             late_ground = (not ground_scan_is_clear(image, now)
                            and positive_parking_field(image, pilot.session, expected_uid)
-                           and ground_scan_matches(image, now, 'clear', 0, max_age_ms=5000))
+                           and (ground_scan_matches(image, now, 'clear', 0, max_age_ms=5000)
+                                or map_delayed_ground_scan(image, expected_uid, now)))
             if monotonic() >= cutoff or pilot.stopped() or not (late_inventory or late_ground):
                 break
             # The longer window only qualifies the image for replacement. Input eligibility
@@ -2148,7 +2170,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             protection['requestIds'] = [r['request']['id'] for r in state['records'][protection['originalRecordCount']:]]
             protection['finishedAt'] = int(clock_ms())
 
-    def travel_source(until=deadline):
+    def travel_source(until=deadline, *, landing_inventory=False):
         """Read after each menu transition. Under load even a settled observation can arrive late."""
         source = pilot.current()
         for attempt in range(3):
@@ -2161,6 +2183,17 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             require_fresh_source(source, pilot.session, stamp)
             try:
                 require_fresh_source(source, pilot.session, clock_ms())
+                if landing_inventory and not pilot.inventory_ready(source):
+                    # Check why the close was denied. Scanning and delivering
+                    # the image can outlive the native inventory proof, even
+                    # while the more recent HUD publication is still fresh.
+                    # If the proof expired in transit, spend this same retry
+                    # budget getting a new look. Only current permission on
+                    # that new image can let the character leave inventory.
+                    if (inventory_capture(source, pilot.session, stamp)
+                            and not inventory_capture(source, pilot.session, clock_ms())):
+                        raise ExpiredInputSource('Inventory image expired after landing.')
+                    raise RouteError('Fresh inventory at the teleport destination is unavailable.')
                 return source
             except ExpiredInputSource:
                 # Each observation above has its own settled receipt. Leave all
@@ -2235,9 +2268,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
         state['teleportArrival'] = dict(destination=destination, requestId=state['records'][-1]['request']['id'],
                                         fieldFrameId=result.get('fieldFrameId'), position=result.get('fieldPosition'))
         save()
-        source = travel_source()
-        if not pilot.inventory_ready(source):
-            raise RouteError('Fresh inventory at the teleport destination is unavailable.')
+        source = travel_source(landing_inventory=True)
         dispatch('questStep', source, dict(step='worldInventoryClose'))
 
     try:

@@ -93,3 +93,25 @@ test('overlapping printed UID labels at full and crop scales can differ in colon
    assert.equal(ctx.actOneCanonicalUidRows([full,crop,{...full}]).length,3);
  }
 });
+
+test('different OCR padding on the same label at the guild desk',()=>{
+ const vm=require('node:vm'),ctx=vm.createContext({});
+ vm.runInContext(fs.readFileSync(require.resolve('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js'),'utf8'),ctx);
+
+  // Full-frame and 3x crop boxes from a live city departure. Use a dummy ID.
+  const full={text:'UID: 123456789',x:1686,y:1048,width:177,height:29};
+  const roi={text:'UID:123456789',x:1,y:37,width:543,height:38};
+  const join=tile=>ctx.actOneMergeControlCropRows([full],tile,1680,1040);
+  const merged=join([roi]);
+  assert.equal(merged.length,1);
+  assert.equal(merged[0],full);
+
+  // The extra tolerance requires independent sources. Preserve conflicts.
+  const overlay={...roi,x:1680+roi.x/3,y:1040+roi.y/3,width:roi.width/3,height:roi.height/3};
+  assert.equal(ctx.actOneCanonicalUidRows([full,overlay]).length,2);
+  assert.equal(ctx.actOneMergeControlCropRows([],[
+      {...full,x:18,y:24,width:531,height:87}, roi],1680,1040).length,2);
+  for(const change of [{text:'UID:123456788'},{y:93},{x:-36,width:579}]){
+    assert.equal(join([{...roi,...change}]).length,2);
+  }
+});

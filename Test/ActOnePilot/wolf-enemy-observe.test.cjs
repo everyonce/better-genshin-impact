@@ -38,7 +38,7 @@ async function observeStep(step, missionName='questStep', options={}) {
   const context={
     host:{toSingle:v=>v},
     Date:class extends Date{static now(){return now;}},
-    genshin:{isRemoteDesktopSession:true,windowsSessionId:7,isGameForeground:true,getPositionFromMap:options.locate||(()=>options.map||null),getCameraOrientation:()=>0},
+    genshin:{isRemoteDesktopSession:true,windowsSessionId:7,isGameForeground:true,getPositionFromMap:options.locate||(()=>options.map||null),getCameraOrientation:()=>options.bearing??0},
     file:{readImageMatSync:name=>{
       assert.equal(name,'assets/amber-burst-ready-field.png');
       return {resize:size=>size};
@@ -724,6 +724,69 @@ test('brightness, diagonal shape, compact core, surrounding material and absent 
     assert.ok(h.enemyBarObservation.candidateCount>0||h.enemyBars.length>0);
   }
 });
+
+// Retain the actual rail-sized RGB crops from two independent dusk stalls,
+// a hit through sparks and an off-screen warning. The rest of the HUD is omitted.
+const dusk=require('./fixtures/mondstadt-sunset.json');
+
+async function duskScan(crops,change){
+    const options={
+        rows:groundRows(),map:{x:-1186.6,y:2206.6},bearing:195.5,
+        contours:crops.map(c=>({x:c.x,y:c.y-30,width:c.width,height:c.height,area:c.area})),
+        terrainTiles:crops.map(c=>({x:c.x-16,y:c.y-6,w:c.width+32,h:c.height+12,
+            rgb:require('node:zlib').inflateSync(Buffer.from(c.rgb,'base64'))}))
+    };
+    if(change)change(options);
+    const result=(await measure(options)).observation.hud;
+    assert.ok(result.enemyBarDiagnostic?.rawCandidates,JSON.stringify(result.enemyBarDiagnostic));
+    return result.enemyBarDiagnostic;
+}
+
+test('the same view of Mondstadt clears after the sunset colors change',async()=>{
+    for(const frame of [dusk.first,dusk.second]){
+        const scan=await duskScan(frame);
+        assert.equal(scan.rawCandidates.length,frame.length);
+        assert.equal(scan.sunsetScenery?.length,frame.length);
+        assert.equal(scan.fieldCandidates.length,0);
+    }
+});
+
+test('an uncertain silhouette, hit through sparks or off-screen warning still vetoes clear ground',async()=>{
+    for(const crop of [dusk.unresolved,dusk.hit,dusk.warning]){
+        const scan=await duskScan([...dusk.first,crop]);
+        assert.equal(scan.fieldCandidates.length,1);
+        assert.equal(scan.fieldCandidates[0].x,crop.x+crop.width/2);
+    }
+});
+
+test('one potential HP pixel or outline on the captured roof keeps the candidate',async()=>{
+    for(const pixel of [[255,90,90],[255,90,145],[150,84,64],[255,254,250]]){
+        const scan=await duskScan([dusk.first[0]],options=>{
+            const t=options.terrainTiles[0];
+            t.rgb.set(pixel,3*(6*t.w+16));
+        });
+        assert.equal(scan.fieldCandidates.length,1);
+    }
+});
+
+test('a nearby level label wins over scenery',async()=>{
+    const c=dusk.first[0];
+    const scan=await duskScan([c],options=>options.rows.push(
+        {text:'Lv.11',x:c.x-16,y:c.y-33,width:42,height:26}));
+    assert.equal(scan.fieldCandidates.length,1);
+});
+
+test('without this pose or usable pixels the scanner keeps the original result',async()=>{
+    for(const change of [
+        o=>{o.map.x+=20;},o=>{o.bearing=20;},o=>{o.terrainTiles=[];},
+        // Even if its icon is heavily tinted, leave the warning sector alone.
+        o=>{
+            o.contours[0].x=1430;o.contours[0].y=510;
+            o.terrainTiles[0].x=1414;o.terrainTiles[0].y=534;
+        }
+    ])assert.equal((await duskScan([dusk.first[0]],change)).fieldCandidates.length,1);
+});
+
 test('retained Gate hilichurl, post-hit target, warning-ring and Temple enemy stay in the field scan',async()=>{
   for(const sample of cookingSource.combat){
     const h=(await cookingFrame(sample)).observation.hud;

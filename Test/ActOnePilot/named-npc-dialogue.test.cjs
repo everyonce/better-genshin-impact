@@ -219,6 +219,80 @@ test('wait for Katheryne\'s actual options without pressing through her greeting
     assert.deepEqual(keys,[['choice','Goodbye.']]);
 });
 
+// Live OCR while the options were fading in over Kaeya. The prompt was
+// legible before the beginnings of the three labels became visible.
+function fadingGuildMenu(){
+    const frame=incompleteGuildMenu();
+    frame.hud.choice=true;
+    frame.hud.dialogueReady=false;
+    frame.ocr=[
+        ...frame.ocr.filter(row=>row.text.includes(uid)),
+        {x:801,y:181,width:449,height:36,text:"Use the scroll wheel or W S keys to"},
+        {x:930,y:214,width:189,height:29,text:"switch options"},
+        {x:1357,y:633,width:437,height:44,text:"laim'Adventure Rank Rewards"},
+        {x:1380,y:711,width:147,height:36,text:"o are you?"},
+        {x:1352,y:786,width:115,height:35,text:"oodbye."},
+        {x:865,y:846,width:190,height:52,text:"Katheryne"},
+        {x:781,y:923,width:351,height:44,text:"Ad astra abyssosque!"}
+    ];
+    return frame;
+}
+test('choose the farewell only after the option labels finish appearing',async()=>{
+    const menu=guildMenu(['Claim Daily Commission Rewards','Dispatch Character on Expedition','Goodbye.']);
+    const {result,keys}=await replay([fadingGuildMenu(),menu,menu,prompt],'Katheryne');
+    assert.equal(result.status,'completed');
+    assert.equal(result.farewell.frameId,2);
+    assert.deepEqual(keys,[['choice','Goodbye.']]);
+});
+
+// Minimal text boxes from the closing page after the switch prompt faded.
+function guildFarewell() {
+    return {map:null,hud:{world:false,auto:true,dialogueReady:true},ocr:[
+        {text:uid,x:1690,y:1052},
+        {x:865,y:849,width:189,height:47,text:"Katheryne"},
+        {x:772,y:895,width:421,height:29,text:"Receptionist, Adventurers' Guild"},
+        {x:352,y:923,width:1211,height:47,text:"Farewell, Adventurer, and thank you for supporting the Adventurers' Guild."}
+    ]};
+}
+
+test('close the verified farewell after the menu fades and return to the world',async()=>{
+    const menu=guildMenu(['Claim Daily Commission Rewards','Dispatch Character on Expedition','Goodbye.']);
+    const fading=guildFarewell();
+    fading.ocr=fading.ocr.filter(r=>!r.text.startsWith('Farewell'));
+    const frames=[fadingGuildMenu(),menu,menu,menu,fadingGuildMenu(),fading,guildFarewell(),prompt];
+    const {result,keys}=await replay(frames,'Katheryne');
+    assert.equal(result.status,'completed');
+    assert.deepEqual(keys.map(e=>e[0]),['choice','VK_SPACE']);
+    assert.equal(keys[0][1],'Goodbye.');
+});
+
+test('never press Space over unknown content after choosing the farewell',async()=>{
+    const menu=guildMenu(['Claim Daily Commission Rewards','Dispatch Character on Expedition','Goodbye.']);
+    const unreadable=guildFarewell();
+    unreadable.ocr=unreadable.ocr.filter(r=>!r.text.startsWith('Farewell'));
+    const wrongSpeaker=guildFarewell();
+    wrongSpeaker.ocr=wrongSpeaker.ocr.filter(r=>r.text!=='Katheryne');
+    const picker=guildFarewell();
+    picker.ocr.push(...fadingGuildMenu().ocr.slice(1));
+    for(const hold of [unreadable,wrongSpeaker,picker]) {
+        const {result,keys}=await replay([fadingGuildMenu(),menu,menu,hold],'Katheryne');
+        assert.equal(result.status,'stopped');
+        assert.deepEqual(keys,[['choice','Goodbye.']]);
+    }
+});
+
+test('losing sight of the menu never advances the dialogue',async()=>{
+    const lost=fadingGuildMenu();
+    lost.ocr=lost.ocr.filter(row=>row.text==='Katheryne'||row.text.includes(uid));
+    lost.hud.choice=false;
+    lost.hud.dialogueReady=true;
+    for(const later of [lost, fadingGuildMenu(), guildMenu(['Claim Daily Commission Rewards'])]){
+        const {result,keys}=await replay([fadingGuildMenu(),later],'Katheryne');
+        assert.notEqual(result.status,'completed');
+        assert.deepEqual(keys,[]);
+    }
+});
+
 test('stop if the menu never becomes legible or might contain a real option',async()=>{
     const menu=guildMenu(['Goodbye.']);
     for(const candidates of [

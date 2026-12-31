@@ -1480,11 +1480,7 @@ var ActOneMission = (function () {
         var h=frame&&frame.hud, rows=frame&&frame.ocr;
         if(!h||frame.session!==request.session||frame.map!==null||h.world!==false||h.health||h.journal||h.bigMap||
             h.tutorialStep||!Array.isArray(rows)||!namedDialogueAccount(frame,request.expectedUid)||!namedSpeakerVisible(frame,request.talkTo))return null;
-        function one(text,x1,x2,y1,y2){
-            return rows.filter(r=>r.text.replace(/\s+/g,'')===text.replace(/\s+/g,'')&&r.x>=x1&&r.x<=x2&&r.y>=y1&&r.y<=y2).length===1;
-        }
-        // The complete guide names both keys even when OCR misses a separate keycap.
-        if(!one('Use the scroll wheel or WS keys to',600,1050,120,240)||!one('switch options',750,1150,180,280))return null;
+        if(!optionPromptVisible(rows))return null;
         var options=rows.filter(r=>r.x>=1260&&r.x<=1780&&r.y>=430&&r.y<820&&r.text.trim()&&Number.isFinite(r.height)).sort((a,b)=>a.y-b.y);
         var labels=options.map(r=>r.text.trim());
         var markers=rows.filter(r=>r.text.trim()==='F'&&r.x>=1150&&r.x<=1260&&r.y>=430&&r.y<820&&Number.isFinite(r.height));
@@ -1690,10 +1686,22 @@ var ActOneMission = (function () {
         }
         return {status:'stopped', reason:'Requested NPC greeting was not observed', interactionFrameId:openingFrame};
     }
+    // The game renders this prompt before the option labels finish fading in.
+    function optionPromptVisible(rows) {
+        if(!Array.isArray(rows))return false;
+        function one(text,x1,x2,y1,y2){
+            return rows.filter(r=>r.text.replace(/\s+/g,'')===text.replace(/\s+/g,'')&&r.x>=x1&&r.x<=x2&&r.y>=y1&&r.y<=y2).length===1;
+        }
+        // The complete guide names both keys even when OCR misses a separate keycap.
+        return one('Use the scroll wheel or WS keys to',600,1050,120,240)&&one('switch options',750,1150,180,280);
+    }
+
     // Katheryne's name and greeting appear before her menu does. While the text is
     // appearing, OCR sometimes reads two letters in the scenery (e.g. on a boot).
     function pendingGuildMenu(current,name,options) {
-        if(name!=='Katheryne'||current.hud.choice||!namedSpeakerVisible(current,name))return false;
+        if(name!=='Katheryne'||!namedSpeakerVisible(current,name))return false;
+        if(optionPromptVisible(current.ocr))return true;
+        if(current.hud.choice)return false;
         return options.length>0&&options.every(row=>/^[a-z]{1,2}$/i.test(row.text.trim()))&&
             current.ocr.some(row=>{
                 var text=row.text.trim();
@@ -1703,7 +1711,7 @@ var ActOneMission = (function () {
     }
 
     async function runDialogue(api, observe, options) {
-        var menuWaits=0;
+        var menuWaits=0,menuSeen=false;
         options=options||{};
         if (options.talkTo) return runNamedDialogue(api, observe, options);
         var deadlineMs=Number.isInteger(options.deadlineMs)&&options.deadlineMs>=1000?Math.min(60000,options.deadlineMs):60000;
@@ -1785,7 +1793,18 @@ var ActOneMission = (function () {
             }
             // A short option can be readable even when the general HUD detector misses the menu.
             var namedOptions = options.namedRequest ? namedMenuOptions(current) : [];
-            if (current.hud.choice || namedOptions.length) {
+            // Once the game has shown a menu, a missed OCR read must never
+            // fall through to "advance dialogue" and activate the first item.
+            var atGuild = options.namedRequest && options.namedRequest.talkTo==='Katheryne';
+            var switchPrompt = atGuild && optionPromptVisible(current.ocr);
+            if(switchPrompt)menuSeen=true;
+            // After the click the picker fades into a final line of speech.
+            // Prove that transition from the current image. Losing sight of
+            // the picker alone is never permission to press Space.
+            var closingGuild = atGuild && farewell;
+            var readingFarewell = closingGuild && !switchPrompt &&
+                guildLine(current,options.namedRequest,api.now(),true);
+            if (current.hud.choice || namedOptions.length || ((menuSeen || closingGuild) && !readingFarewell)) {
                 var choice;
                 if (options.namedRequest) {
                     if (farewell) { // A slow closing menu must never receive a second selection.

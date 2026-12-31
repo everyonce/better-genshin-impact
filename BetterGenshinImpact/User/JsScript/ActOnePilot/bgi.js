@@ -176,7 +176,7 @@ function actTwoIndoorSafe(o,now,session){
     return !!(o&&o.session===session&&Number.isFinite(o.timestamp)&&now>=o.timestamp&&now-o.timestamp<=1000&&actTwoOriginalAccount(o.ocr)&&h&&h.groundControls&&!h.climbing&&!h.auto&&!h.dialogueReady&&!h.choice&&!h.journal&&!h.bigMap&&!(h.enemyBars||[]).length&&(original||hint));
 }
 // Collapse two readings of the same printed UID only when their boxes agree in the fixed HUD crop.
-function actOneCanonicalUidRows(rows) {
+function actOneCanonicalUidRows(rows,fullRows) {
     var ids=(rows||[]).filter(function(r){return r&&typeof r.text==='string'&&r.x>1600&&r.y>1020&&/^(?:UID)?[: ]*[0-9]{9,10}$/.test(String(r.text||'').trim());});
     if(ids.length!==2)return rows;
     // A split label can leave its colon on the digits row at the guild desk.
@@ -196,8 +196,14 @@ function actOneCanonicalUidRows(rows) {
     // The scaled crop may also print the prefix and omit its padding. Require both printed
     // labels, the same complete digits, nearly identical edges and the two distinct OCR heights.
     var labels=ids.map(r=>/^UID: *([0-9]{9,10})$/.exec(r.text.trim()));
+    // When OCR reads the *same label* at different scales it can add
+    // padding on the left. Accept it only across the two sources, and
+    // only when nearly all of both boxes cover the same horizontal span.
+    var independent=Array.isArray(fullRows)&&(fullRows.includes(a)!==fullRows.includes(b));
+    var sharedWidth=Math.min(a.x+a.width,b.x+b.width)-Math.max(a.x,b.x);
+    var sameSpan=independent&&sharedWidth>=.95*Math.max(a.width,b.width);
     if(!labels[0]||!labels[1]||labels[0][1]!==labels[1][1]||
-        Math.abs(Math.round(a.x)-Math.round(b.x))>5||Math.min(a.height,b.height)>18||Math.max(a.height,b.height)<1.5*Math.min(a.height,b.height))return rows;
+        (Math.abs(Math.round(a.x)-Math.round(b.x))>5&&!sameSpan)||Math.min(a.height,b.height)>18||Math.max(a.height,b.height)<1.5*Math.min(a.height,b.height))return rows;
     // Only the scaled row was read through the crop. A full-screen box can start
     // left of it. Its edges still have to match that second reading within 5 pixels.
     var shorter=a.height<b.height?a:b;
@@ -1124,7 +1130,7 @@ function actOneMergeControlCropRows(fullRows, cropRows, x, y) {
             if(crop.x>=1680&&crop.y>=1040&&/^(?:UID)?[: ]*[0-9]{9,10}$/.test(crop.text.trim()))uidAdded=true;
         }
     });
-    return uidAdded?actOneCanonicalUidRows(merged):merged;
+    return uidAdded?actOneCanonicalUidRows(merged,fullRows):merged;
 }
 function actOneGroundControlEvidence(rows) {
     var controls=(rows||[]).filter(function(r){return /^(E|Q|Space)$/.test(String(r.text||'').trim())&&r.x>1500&&r.x<1880&&r.y>=990&&r.y<=1045;});
@@ -4523,6 +4529,29 @@ function createActOneAdapter(sessionId,options) {
             }finally{dispose(gold);dispose(tile);}
         }
         // Count the orange body immediately above or below a possible flame tip.
+        // At dusk, the roof above the Mondstadt wall can resemble even a *horizontal* HP bar.
+        // Include both ends of the would-be rail, its outline and any nearby level text.
+        // Every pixel must have the sunset tint. Keep the candidate if even one pixel
+        // could be health-bar red or warning pink. Never infer empty ground from size.
+        function sunsetEvidence(bar){
+            var w=bar.width+32,h=bar.height+12;
+            var x=bar.x-w/2,y=bar.y-h/2;
+            if(![x,y,w,h].every(Number.isInteger)||bar.width<1||bar.height<1||w>64||h>24||
+               x<0||y<0||x+w>1920||y+h>1080)return null;
+            // Stay outside both measured warning-arrow sectors, with room for their tips.
+            if(Math.abs(bar.x-960)>=360&&Math.abs(bar.y-540)<=250)return null;
+            var patch=null,warm=null,red=null;
+            try{
+                var C=OpenCvSharp.OpenCvSharp;
+                patch=img.deriveCrop(x,y,w,h);
+                warm=patch.srcMat.inRange(new C.Scalar(32,64,192),new C.Scalar(160,216,255,255));
+                if(Number(C.Cv2.countNonZero(warm))!==w*h)return null;
+                red=patch.srcMat.inRange(new C.Scalar(0,0,250),new C.Scalar(255,110,255,255));
+                if(Number(C.Cv2.countNonZero(red))!==0)return null;
+                return {candidate:bar,crop:{x:x,y:y,width:w,height:h},sunsetPixels:w*h,hudRedPixels:0};
+            }catch(_){return null;}
+            finally{dispose(red);dispose(warm);dispose(patch);}
+        }
         function flamePixels(x,y) {
             var patch=null,color=null;
             try {
@@ -4591,6 +4620,11 @@ function createActOneAdapter(sessionId,options) {
                 enemyBarDiagnostic.flameTips=[];
                 var guildBudget={remaining:12};
                 var terrainReads=0,glowReads=0;
+                var sunsetReads=0;
+                // Measured on the final approach, looking back toward Mondstadt.
+                var facingCity=position&&position.map==='Teyvat'&&
+                    [position.x,position.y,position.cameraAngle].every(Number.isFinite)&&
+                    Math.hypot(position.x+1186.6,position.y-2206.6)<=16&&Math.abs(position.cameraAngle-196)<=12;
                 // Only the city waypoint, fountain and guild corridor share this roof palette.
                 var cityStreet=position&&position.map==='Teyvat'&&Number.isFinite(position.x)&&Number.isFinite(position.y)&&
                     position.x>=-919&&position.x<=-863&&Math.abs(position.y-position.x-3149)<=9;
@@ -4649,6 +4683,15 @@ function createActOneAdapter(sessionId,options) {
                         if(!enemyBarDiagnostic.warmTerrain)enemyBarDiagnostic.warmTerrain=[];
                         enemyBarDiagnostic.warmTerrain.push(guild);
                         return false;
+                    }
+                    if(groundObservation===true&&facingCity&&sunsetReads<16){
+                        sunsetReads++;
+                        var sunset=sunsetEvidence(bar);
+                        if(sunset){
+                            if(!enemyBarDiagnostic.sunsetScenery)enemyBarDiagnostic.sunsetScenery=[];
+                            enemyBarDiagnostic.sunsetScenery.push(sunset);
+                            return false;
+                        }
                     }
                     return bar.x>=350&&bar.x<=1600||bar.width/bar.height>=3.5;
                 });

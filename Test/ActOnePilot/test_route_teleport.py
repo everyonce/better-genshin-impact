@@ -68,6 +68,85 @@ class TeleportRouteTests(unittest.TestCase):
                 self.assertEqual(calls,['actTwoWorldMap','actTwoCityTeleport','worldInventoryClose',
                                         'explorationWaypointRelook'],report.get('reason'))
 
+    def replay_inventory_delivery(self, *, late_count=1, change=None, cancelled=False):
+        """Control the interval between taking the image and delivering its receipt."""
+        from unittest.mock import patch
+        send, can_close = ReplayPilot.execute, ReplayPilot.inventory_ready
+        landed = False
+        scans, closes = [], []
+
+        def deliver(pilot, mission, source, fields, deadline, save_pending):
+            nonlocal landed
+            record = send(pilot, mission, source, fields, deadline, save_pending)
+            step = (fields or {}).get('step')
+            if step == 'actTwoLionTeleport':
+                landed = True
+            elif landed and mission == 'observe':
+                image = pilot.source
+                scans.append(image['frameId'])
+                hud = image['hud'].copy()
+                captured = image['timestamp'] - 394
+                hud['captureStamp'] = dict(capturedAt=captured, source='game-capture-start',
+                                           session=pilot.session, frameId=scans[-1])
+                hud['inventoryCheck'] = dict(version=1, session=pilot.session, frameId=scans[-1],
+                                             canClose=True, capturedAt=captured)
+                if change:
+                    change(hud['inventoryCheck'])
+                pilot.source['hud'] = hud
+                record['observation']['hud'] = hud
+                if len(scans) <= late_count:
+                    # On the observed landing the image was 1033 ms old on
+                    # delivery. Its HUD publication was only 639 ms old.
+                    self.clock.advance(.639)
+                if cancelled:
+                    pilot.stopped = lambda: True
+            elif landed and step == 'worldInventoryClose':
+                landed = False
+                closes.append(source['frameId'])
+            return record
+
+        def ready(pilot, source):
+            if source['hud'].get('inventoryCheck') is not None:
+                return route_tool.inventory_capture(source, pilot.session, self.clock.milliseconds())
+            return can_close(pilot, source)
+
+        script = [self.step(self.inventory), self.step(self.map_screen), self.landed('actTwoLionTeleport'),
+                  self.step(self.field), dict(mission='navigation', source=self.field,
+                                              result=dict(status='arrived', nextWaypointIndex=1))]
+        with patch.object(ReplayPilot, 'execute', deliver), patch.object(ReplayPilot, 'inventory_ready', ready):
+            result, calls = self.run_route(self.field, script)
+        self.assertEqual(calls.count('actTwoLionTeleport'), 1)
+        return result, scans, closes
+
+    def test_close_inventory_using_new_image_after_slow_landing(self):
+        result, scans, closes = self.replay_inventory_delivery()
+        self.assertEqual(result['status'], 'arrived', result.get('reason'))
+        self.assertEqual(len(scans), 2)
+        self.assertEqual(closes, scans[-1:])
+        self.assertGreater(scans[1], scans[0])
+
+    def test_expiring_inventory_on_every_look_stops_without_a_close(self):
+        result, scans, closes = self.replay_inventory_delivery(late_count=3)
+        self.assertEqual(result['reason'], 'Inventory image expired after landing.')
+        self.assertEqual(len(scans), 3)
+        self.assertEqual(closes, [])
+
+    def test_cancellation_after_landing_prevents_another_look(self):
+        result, scans, closes = self.replay_inventory_delivery(cancelled=True)
+        self.assertEqual(result['status'], 'stopped')
+        self.assertEqual(len(scans), 1)
+        self.assertEqual(closes, [])
+
+    def test_unverified_landing_is_not_explained_by_a_slow_delivery(self):
+        for field, value in [('session','other'), ('frameId',0), ('canClose',False)]:
+            with self.subTest(field=field):
+                self.progress = Path(self.temp.name) / f'{field}.json'
+                result, scans, closes = self.replay_inventory_delivery(
+                    change=lambda check: check.update({field:value}))
+                self.assertEqual(result['reason'], 'Fresh inventory at the teleport destination is unavailable.')
+                self.assertEqual(len(scans), 1)
+                self.assertEqual(closes, [])
+
     def test_world_opens_inventory_and_map_then_walks_after_verified_landing(self):
         script = [self.step(self.inventory), self.step(self.map_screen), self.landed('actTwoLionTeleport'),
                   self.step(self.field), dict(mission='navigation', source=self.field,

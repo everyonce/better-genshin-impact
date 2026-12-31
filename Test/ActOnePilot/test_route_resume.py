@@ -1964,6 +1964,35 @@ class SupervisedRouteControllerTests(unittest.TestCase):
 
     def test_ocr_delay_replaces_the_whole_image_before_any_input(self):
         """Reproduce the 1,002 ms gate scan, both transiently and with sustained overload."""
+        self.check_delayed_scan(cold_map=False)
+
+    def test_map_duration_belongs_to_this_scan(self):
+        """Elapsed time outside the map read doesn't justify retrying."""
+        scene = controller_scene(objective='')
+        record_ground_scan(scene)
+        scene['timestamp'] += 5927
+        now = scene['timestamp'] + 50
+        renew = route_tool.map_delayed_ground_scan
+
+        for duration in [None, '5770', True, -1, 1000, 60000]:
+            scene['timings'] = dict(mapMs=duration)
+            self.assertFalse(renew(scene, None, now))
+
+        scene['timings'] = dict(mapMs=5770)
+        self.assertTrue(renew(scene, None, now))
+        self.assertFalse(renew(scene, None, now + 1000))
+        scene['hud']['enemyBars'] = [dict(width=16)]
+        self.assertFalse(renew(scene, None, now))
+        scene['hud']['enemyBars'] = []
+        scene['frameId'] += 1
+        self.assertFalse(renew(scene, None, now))
+
+    def test_cold_map_match_replaces_the_image_before_any_input(self):
+        """The first map match after a live child replacement took 5,770 ms."""
+        self.check_delayed_scan(cold_map=True)
+
+    def check_delayed_scan(self, cold_map):
+        """A fresh scan can resume the walk. Repeated slow scans must stop."""
         self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
         for scene, late in [('transient',1), ('busy',2), ('overloaded',3)]:
             with self.subTest(scene=scene):
@@ -1985,7 +2014,12 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                     if mission == 'observe':
                         images.append(frame['frameId'])
                         if len(images) <= late:
-                            self.clock.advance(1.002)
+                            if cold_map:
+                                frame['hud']['enemyBarObservation'].update(
+                                    state='ambiguous', candidateCount=1, reason='unanchored_bar_shaped_components')
+                                pilot.source['hud']['enemyBarObservation'] = frame['hud']['enemyBarObservation']
+                                pilot.source['timings'] = frame['timings'] = dict(mapMs=5770)
+                            self.clock.advance(5.927 if cold_map else 1.002)
                             pilot.source['timestamp'] = frame['timestamp'] = self.clock.milliseconds()
                     else:
                         inputs.append((mission,source['frameId']))

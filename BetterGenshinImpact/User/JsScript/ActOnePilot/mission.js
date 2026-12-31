@@ -1465,16 +1465,19 @@ var ActOneMission = (function () {
             return o.ocr.filter(r=>readsLine(r)&&r.width>100&&Math.abs(r.x+r.width/2-960)<=30&&
                 Math.abs(r.y-y)<=12).length===1;
         }
-        return request.talkTo==='Katheryne'&&o&&o.session===request.session&&o.map===null&&
+        var speaking = request.talkTo==='Katheryne'&&o&&o.session===request.session&&o.map===null&&
             Array.isArray(o.ocr)&&o.ocr.every(Boolean)&&namedDialogueAccount(o,request.expectedUid)&&
             t&&t.session===o.session&&Number.isInteger(t.frameId)&&t.frameId===o.frameId&&
             t.source==='game-capture-start'&&Number.isFinite(t.capturedAt)&&now>=t.capturedAt&&now-t.capturedAt<=1000&&
             h.world===false&&!h.health&&!h.bigMap&&!h.journal&&!h.choice&&!h.loading&&!h.tutorialStep&&!h.unknownHud&&
-            h.auto===true&&h.dialogueReady===true&&centered('Katheryne',850)&&
-            centered("Receptionist, Adventurers' Guild",893)&&
-            (closing?centered("Farewell, Adventurer, and thank you for supporting the Adventurers' Guild.",925):
-                centered('Ad astra abyssosque!',929)&&
-                centered("Welcome to the Adventurers' Guild.",965));
+            h.auto===true&&h.dialogueReady===true&&centered('Katheryne',850);
+        if(!speaking || optionPromptVisible(o.ocr) || namedMenuOptions(o).length)return false;
+        // Sunlight can hide the small receptionist title. Her name and
+        // complete closing sentence still identify the farewell.
+        if(closing)return centered("Farewell, Adventurer, and thank you for supporting the Adventurers' Guild.",925);
+        return centered("Receptionist, Adventurers' Guild",893)&&
+            centered('Ad astra abyssosque!',929)&&
+            centered("Welcome to the Adventurers' Guild.",965);
     }
     function keyboardFarewell(frame, request, waitingForMarker) {
         var h=frame&&frame.hud, rows=frame&&frame.ocr;

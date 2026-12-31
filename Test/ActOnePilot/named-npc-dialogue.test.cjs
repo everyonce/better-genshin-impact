@@ -266,6 +266,20 @@ test('close the verified farewell after the menu fades and return to the world',
     assert.equal(keys[0][1],'Goodbye.');
 });
 
+test('finish her closing line when the role below Katheryne is too faint to read',async()=>{
+    const menu=guildMenu(['Claim Daily Commission Rewards','Dispatch Character on Expedition','Goodbye.']);
+    const sunny=guildFarewell();
+    sunny.ocr=sunny.ocr.filter(r=>!r.text.startsWith('Receptionist'));
+    const {result,keys}=await replay([fadingGuildMenu(),menu,menu,sunny,prompt],'Katheryne');
+    assert.equal(result.status,'completed');
+    assert.deepEqual(keys.map(e=>e[0]),['choice','VK_SPACE']);
+    const partial=structuredClone(sunny);
+    partial.ocr.find(r=>r.text.startsWith('Farewell')).text='Farewell, Adventurer,';
+    const hold=await replay([fadingGuildMenu(),menu,menu,partial],'Katheryne');
+    assert.equal(hold.result.status,'stopped');
+    assert.deepEqual(hold.keys,[['choice','Goodbye.']]);
+});
+
 test('never press Space over unknown content after choosing the farewell',async()=>{
     const menu=guildMenu(['Claim Daily Commission Rewards','Dispatch Character on Expedition','Goodbye.']);
     const unreadable=guildFarewell();
@@ -446,6 +460,12 @@ test('a guild greeting resume witnesses both lines before advancing to the farew
         text:"Farewell, Adventurer, and thank you for supporting the Adventurers' Guild."})};
     const close=frames=>replay(frames,'Katheryne',10000,{resumeGuildLine:'farewell'});
     const closed=await close([spoken,spoken,prompt]);
+    const sunny={...spoken,ocr:spoken.ocr.filter(r=>!r.text.startsWith('Receptionist'))};
+    const persisted=await close([sunny,sunny,prompt]);
+    assert.equal(persisted.result.status,'completed');
+    assert.deepEqual(persisted.keys,closed.keys);
+    const picker={...sunny,ocr:sunny.ocr.concat(fadingGuildMenu().ocr.slice(1))};
+    assert.deepEqual((await close([sunny,picker])).keys,[]);
     assert.equal(closed.result.status,'completed');
     assert.equal(closed.result.farewell,null);
     assert.deepEqual(closed.result.spokenFarewellFrames,[1,2]);

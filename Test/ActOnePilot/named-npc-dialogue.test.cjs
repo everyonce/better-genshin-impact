@@ -204,6 +204,34 @@ function guildMenu(labels, choice=true, speaker='Katheryne') {
     labels.forEach((text,i)=>scene.ocr.push({text,x:1280,y:475+55*i,width:250,height:36}));
     return scene;
 }
+// Recorded as her greeting was being typed. The "DL" row was on Kaeya's boot.
+function incompleteGuildMenu(text='DL', choice=false) {
+    const o=guildMenu([],choice);
+    o.ocr.push({text,x:1148,y:708}, {text:'Ad astra ab',x:788,y:927});
+    return o;
+}
+
+test('wait for Katheryne\'s actual options without pressing through her greeting',async()=>{
+    const menu=guildMenu(['Claim Daily Commission Rewards','Dispatch Character on Expedition','Goodbye.']);
+    const {result,keys}=await replay([incompleteGuildMenu(),menu,menu,prompt],'Katheryne');
+    assert.equal(result.status,'completed');
+    assert.equal(result.farewell.frameId,2);
+    assert.deepEqual(keys,[['choice','Goodbye.']]);
+});
+
+test('stop if the menu never becomes legible or might contain a real option',async()=>{
+    const menu=guildMenu(['Goodbye.']);
+    for(const candidates of [
+        Array.from({length:9},()=>incompleteGuildMenu()),
+        [incompleteGuildMenu('Claim Daily Commission Rewards')],
+        [incompleteGuildMenu('DL',true)]
+    ]){
+        const {result,keys}=await replay([...candidates,menu,menu,prompt],'Katheryne');
+        assert.equal(result.reason,'named_dialogue_no_farewell');
+        assert.deepEqual(keys,[]);
+    }
+});
+
 test('Katheryne chooses the exact farewell after Daily and Expedition and waits through a slow closing menu',async()=>{
     const menu=guildMenu(['Claim Daily Commission Rewards','Dispatch Character on Expedition','Goodbye.']);
     const {result,keys}=await replay([menu,menu,prompt],'Katheryne');

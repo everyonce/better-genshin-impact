@@ -458,6 +458,26 @@ class PatrolTests(unittest.TestCase):
         self.assertEqual(detail['lastAction'],'worldInventory')
         self.assertEqual(patrol.stop_reason(detail,'Unknown'),f'street / explorationWaypointRelook / {cause}')
 
+    def test_explain_which_desktop_check_stopped_the_patrol(self):
+        root = dict(processId=10, windowsSessionId=1, instanceNonce='before')
+        owner = dict(root=root, child=dict(windowsSessionId=2))
+        base = dict(root, childConnectedState=1, childSessionId=2, childWindowMinimized=True)
+        unknown = dict(childConnectedState=0, childSessionId=None, childWindowMinimized=False,
+                       automationState='unresponsive')
+        for cause, detail in (
+            (dict(instanceNonce='after'), 'original BetterGI host'),
+            (dict(unknown, uiStatus='timeout'), 'timed out'),
+            (unknown, 'could not read RDP status'),
+            (dict(childConnectedState=0), 'connected desktop'),
+            (dict(childSessionId=3), 'session does not match'),
+        ):
+            with self.subTest(detail=detail):
+                server = Mock()
+                server.exchange.return_value = {**base, **cause}
+                with self.assertRaisesRegex(RuntimeError, detail):
+                    patrol.check_desktop(server, owner, False)
+                server.mutate.assert_not_called()
+
     def test_minimize_rdp_without_relocking_the_console(self):
         """A user can keep working at the console while the patrol runs in the background."""
         server = Mock()

@@ -135,8 +135,16 @@ def check_desktop(rdp, owner, keep_private):
     if keep_private:
         patrol_console.verify(root['windowsSessionId'], keep_locked=True)
     now = rdp.exchange('status', root['processId'], root['windowsSessionId'])
-    require(launcher.same_owner(now, root) and now.get('childConnectedState') == 1
-            and now.get('childSessionId') == owner['child']['windowsSessionId'], 'RDP host or connection changed.')
+    # A timed-out UI read reports the same zeroed fields as a disconnected client.
+    # Stop on either, but preserve the distinction for the operator.
+    require(launcher.same_owner(now, root), 'The original BetterGI host did not answer.')
+    require(now.get('uiStatus') != 'timeout',
+            'The host UI timed out reading RDP status. Connection state is unknown.')
+    require(now.get('automationState') != 'unresponsive',
+            'The host could not read RDP status. Connection state is unknown.')
+    require(now.get('childConnectedState') == 1, 'RDP client did not report a connected desktop.')
+    require(now.get('childSessionId') == owner['child']['windowsSessionId'],
+            'RDP child session does not match the patrol.')
     if now.get('childWindowMinimized') is False:
         rdp.mutate('minimizeChildSession', now)
         now = rdp.wait_status(root, lambda s: s.get('childWindowMinimized') is True, 5)

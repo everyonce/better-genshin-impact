@@ -1690,7 +1690,20 @@ var ActOneMission = (function () {
         }
         return {status:'stopped', reason:'Requested NPC greeting was not observed', interactionFrameId:openingFrame};
     }
+    // Katheryne's name and greeting appear before her menu does. While the text is
+    // appearing, OCR sometimes reads two letters in the scenery (e.g. on a boot).
+    function pendingGuildMenu(current,name,options) {
+        if(name!=='Katheryne'||current.hud.choice||!namedSpeakerVisible(current,name))return false;
+        return options.length>0&&options.every(row=>/^[a-z]{1,2}$/i.test(row.text.trim()))&&
+            current.ocr.some(row=>{
+                var text=row.text.trim();
+                return row.x>=740&&row.x<=980&&row.y>=910&&row.y<=945&&
+                    text.startsWith('Ad astra')&&'Ad astra abyssosque!'.startsWith(text);
+            });
+    }
+
     async function runDialogue(api, observe, options) {
+        var menuWaits=0;
         options=options||{};
         if (options.talkTo) return runNamedDialogue(api, observe, options);
         var deadlineMs=Number.isInteger(options.deadlineMs)&&options.deadlineMs>=1000?Math.min(60000,options.deadlineMs):60000;
@@ -1786,6 +1799,21 @@ var ActOneMission = (function () {
                         continue;
                     }
                     choice = namedFarewell(current, options.namedRequest.talkTo, namedOptions);
+                    if(!choice && pendingGuildMenu(current,options.namedRequest.talkTo,namedOptions)
+                            && menuWaits<6) {
+                        // Keep the unknown text as an input veto and wait for a new,
+                        // independently readable menu within the dialogue's original limits.
+                        menuWaits++;
+                        await api.sleep(180);
+                        api.checkStop();
+                        var next=await observe();
+                        if(next.session===current.session && next.frameId>current.frameId && next.timestamp>current.timestamp &&
+                                next.hud.captureStamp && current.hud.captureStamp &&
+                                next.hud.captureStamp.capturedAt>current.hud.captureStamp.capturedAt) {
+                            current=next;
+                            continue;
+                        }
+                    }
                     if (!choice) return {status:'stopped', reason:'named_dialogue_no_farewell', menuFrameId:current.frameId,
                         presses:presses, inputMs:inputMs};
                     if(options.namedRequest.resumeMenuOnly){

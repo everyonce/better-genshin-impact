@@ -39,6 +39,73 @@ class FakeClock:
         self.on_poll(request)
 
 
+class TowerRoadTests(unittest.TestCase):
+    """The minimap didn't scroll after the last sidestep. Reopening revealed Kaeya was there."""
+
+    def view(self, i, x=-1181.0566, y=2207.9102):
+        frame = controller_scene(objective=route_tool.EXPLORATION_OBJECTIVE)
+        frame.update(session='local', frameId=i, timestamp=i*1000,
+                     map=dict(map='Teyvat', x=x, y=y, cameraAngle=293.5))
+        record_ground_scan(frame)
+        return frame
+
+    def setUp(self):
+        self.frames = {i: self.view(i) for i in (750, 751, 752)}
+        self.uid = self.frames[750]['ocr'][0]['text'].split()[-1]
+        self.fresh = self.view(759, -1180.15, 2208.31)
+        point = dict(map='Teyvat', x=-1178.748, y=2208.937)
+        self.request = dict(waypoints=[point])
+        self.result = dict(reason='No progress along road', nextWaypointIndex=0,
+            sideSteps=[dict(waypoint=point, steps=[dict(to=751, **{'from': 750})])],
+            pauseProof=dict(sourceFrameId=752))
+        self.events = [dict(type='key', key='VK_A', frameId=750, durationMs=250),
+                       dict(type='key', key='VK_B', frameId=752)]
+        self.receipt = dict(frameId=754, details=dict(inputEvents=self.events))
+
+    def inspect(self):
+        return route_tool.unmeasured_tower_arrival(
+            self.request, self.receipt, self.result, 'local', self.uid, self.frames.__getitem__)
+
+    def arrived(self, now=759010):
+        return route_tool.tower_arrival_after_reopen(self.frames[750], self.fresh, 'local', self.uid, now)
+
+    def test_reentered_at_the_waypoint(self):
+        self.assertIs(self.inspect(), self.frames[750])
+        self.assertTrue(self.arrived())
+
+    def test_still_blocked(self):
+        self.assertIsNotNone(self.inspect())
+        self.fresh['map'] = self.frames[752]['map']
+        self.assertFalse(self.arrived())
+
+    def test_any_unexpected_last_movement_disallows_reopen(self):
+        self.events.insert(1, dict(type='key', key='VK_W', frameId=752))
+        self.assertIsNone(self.inspect())
+
+    def test_missing_pause_source(self):
+        del self.frames[752]
+        self.assertIsNone(self.inspect())
+
+    def test_only_the_original_tower_destination(self):
+        self.request['waypoints'][0]['x'] -= 1
+        self.assertIsNone(self.inspect())
+
+    def test_allow_neither_damage_nor_a_different_account(self):
+        self.fresh['hud']['health']['current'] -= 1
+        self.assertFalse(self.arrived())
+        self.frames[751]['ocr'] = []
+        self.assertIsNone(self.inspect())
+
+    def test_known_threat(self):
+        self.frames[751]['hud']['enemyBarObservation']['state'] = 'present'
+        self.assertIsNone(self.inspect())
+
+    def test_old_scene_or_wrong_session(self):
+        self.assertFalse(self.arrived(now=800000))
+        self.fresh['session'] = 'other'
+        self.assertFalse(self.arrived())
+
+
 class ActOneRouteResumeTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

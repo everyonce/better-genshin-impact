@@ -208,3 +208,9 @@ python -B tools/quest-pilot/update-idle-pilot.py --completed-run artifacts/route
 To add a module and update its callers together, list every changed script, for example `gate-tower-combat.js bgi.js`. Each new name must be absent from the old commit and the installed pilot directory and present as a regular file in the new commit. The updater installs new modules in the order listed before replacing existing callers. List dependencies first among new modules.
 
 The next pilot launch loads the new scripts. The command prints its evidence directory under `artifacts/pilot-updates`. It stores the original bytes and SHA-256 hashes for replacements, and records the absent originals and new hashes for additions. A partial update rolls back in reverse order while the same owner is idle. The updater removes an added script only if its file identity and contents still match the installation. A `recovery_required` receipt lists any files restored before ownership or file verification failed. The remaining leases keep public routes from starting with a partial installation.
+
+## If Kaeya stops at the last point beside the watchtower
+
+Sometimes the minimap stops scrolling just before Kaeya arrives. The route controller can reopen the world once after a short final sidestep to check whether he made it. It needs the original command and inventory pause, the images before and after the step, a clear road, unchanged health and the same account throughout.
+
+No movement is allowed during the check. Two fresh views must agree that Kaeya moved at least half a metre closer and reached the original 1.7 m arrival radius. If he is still blocked, BetterGI parks there. Look for `towerRecheck` in the leg's progress file and the original “No progress along road” result in its history.

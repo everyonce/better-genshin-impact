@@ -1531,6 +1531,72 @@ def continuous_ground_ready(source, session, uid, now, *, max_age_ms=1000):
             and source_account_matches(source, uid))
 
 
+def tower_distance(point):
+    """Distance to the last surveyed point on the watchtower road."""
+    if (not isinstance(point, dict) or point.get('map') != 'Teyvat'
+            or any(type(point.get(k)) not in (int, float) or not math.isfinite(point[k]) for k in ('x', 'y'))):
+        return math.inf
+    return math.hypot(point['x'] + 1178.748, point['y'] - 2208.937)
+
+
+def tower_field(source, session, expected_uid, now):
+    """Require a clear, healthy, identified measurement within one short step of the target."""
+    health = (source.get('hud') or {}).get('health') or {}
+    return (source.get('session') == session and source_account_matches(source, expected_uid)
+        and tower_distance(source.get('map')) <= 3 and ground_scan_is_clear(source, now)
+        and type(health.get('current')) is int and type(health.get('max')) is int
+        and 0 < health['max'] * .5 <= health['current'] <= health['max'])
+
+
+def unmeasured_tower_arrival(request, receipt, result, session, expected_uid, archive):
+    """Identify a short, settled last sidestep that warrants a read-only position check."""
+    if result.get('reason') != 'No progress along road':
+        return None
+    try:
+        proof = result['sideSteps'][-1]
+        step = proof['steps'][-1]
+        first, after = step['from'], step['to']
+        pause = result['pauseProof']['sourceFrameId']
+        keys = [e for e in receipt['details']['inputEvents'][::-1] if e['type'] in ('key', 'rotate')]
+        if not (0 < first < after <= pause < receipt['frameId'] and result['nextWaypointIndex'] == len(request['waypoints'])-1
+                and tower_distance(proof['waypoint']) <= .01 and tower_distance(request['waypoints'][-1]) <= .01
+                and keys[0]['key'] == 'VK_B' and keys[0]['frameId'] == pause
+                and keys[1]['key'] == 'VK_A' and keys[1]['durationMs'] == 250 and keys[1]['frameId'] == first):
+            return None
+
+        # The minimap must be flat even on the pause frame (when separate from the post-step read).
+        # Each image still has to qualify independently as safe ground.
+        start = None
+        previous = 0
+        for index in sorted({first, after, pause}):
+            shot = archive(index)
+            if shot['frameId'] != index or not tower_field(shot, session, expected_uid, shot['timestamp']):
+                return None
+            if start is None:
+                start = shot
+            pixels = shot['hud']['captureStamp']['capturedAt']
+            drift = math.hypot(*(start['map'][k] - shot['map'][k] for k in ('x', 'y')))
+            if pixels <= previous or drift > .25 or any(
+                    start['hud']['health'][k] != shot['hud']['health'][k] for k in ('current', 'max')):
+                return None
+            previous = pixels
+        return start
+    except (KeyError, IndexError, TypeError, AttributeError, OSError, RouteError):
+        return None
+
+
+def tower_arrival_after_reopen(start, source, session, expected_uid, now):
+    """The refreshed position must show actual progress and satisfy the original arrival radius."""
+    if not tower_field(source, session, expected_uid, now):
+        return False
+    before, after = tower_distance(start['map']), tower_distance(source['map'])
+    return (source['frameId'] > start['frameId']
+        and source['hud']['captureStamp']['capturedAt'] > start['hud']['captureStamp']['capturedAt']
+        and all(source['hud']['health'][k] == start['hud']['health'][k] for k in ('max', 'current'))
+        and before - after >= .5 and after <= 1.7
+        and math.hypot(*(source['map'][k]-start['map'][k] for k in ('x', 'y'))) <= 2.5)
+
+
 def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=False, allow_field_combat=False,
                    continuation_objectives=(), max_segments=MAX_SEGMENTS, deadline_ms=MAX_DEADLINE_MS,
                    continue_from_progress=None, continuous_ground=None,
@@ -1605,6 +1671,9 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 or type(result.get('nextWaypointIndex')) is not int):
             return False
         reason = result.get('reason')
+        if reason == 'No progress along road':
+            check = state.get('towerRecheck')
+            return bool(check and check['request'] == request['id'] and check['confirmed'] is False)
         if reason in ('Minimap position not confirmed while stationary','Travel view obscured before first step'):
             proof = result['pauseProof']
             return ('positionRecheck' not in state and request.get('groundHandoff') in ('world','park')
@@ -1696,6 +1765,14 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
     def submit(mission, source, fields, *, allow_deadline_checkpoint=False, expected_previous=None,
                  observation_deadline=None):
         """Keep the original request/receipt result, including a failed native handoff."""
+        check = state.get('towerRecheck')
+        if check and not check['confirmed'] and mission != 'observe':
+            if mission != 'questStep' or fields.get('step') not in ('worldInventory', 'worldInventoryClose'):
+                raise RouteError('Movement is suspended until the last tower waypoint is measured again.')
+            if fields['step'] == 'worldInventoryClose':
+                if check.get('reopenedFrom') is not None:
+                    raise RouteError('Already reopened the world once to measure the tower waypoint.')
+                check['reopenedFrom'] = source['frameId']
         options = {} if expected_previous is None else dict(expected_previous=expected_previous)
         # More time for the leg permits more settled phases, never a longer single request.
         active_deadline = min(deadline, monotonic() + MAX_DEADLINE_MS / 1000)
@@ -1739,6 +1816,13 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                     and type(cursor) is int and 0 <= cursor < len(fields['waypoints'])):
                 state['nextWaypointIndex'] += cursor
                 state['checkpointFromFailedRequest'] = request['id']
+                if (objective == EXPLORATION_OBJECTIVE and result.get('reason') == 'No progress along road'
+                        and 'towerRecheck' not in state and protected_inventory(result)):
+                    # Save the movement restriction in the same write as the original receipt.
+                    start = unmeasured_tower_arrival(
+                        request, receipt, result, pilot.session, expected_uid, getattr(pilot, 'archived_frame', None))
+                    if start is not None:
+                        state['towerRecheck'] = dict(request=request['id'], before=start['frameId'], confirmed=False)
         save()
         deadline_checkpoint = (allow_deadline_checkpoint and not outcome.get('cancelled')
             and receipt.get('status') in ('failed', 'stopped') and isinstance(result, dict)
@@ -2243,6 +2327,24 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             phase, value = route_phase(source, expected_uid, authorized_objectives,
                 allow_dialogue=allow_dialogue, journal_resume=journal_resume, now_ms=now_ms,
                 allow_field_combat=allow_field_combat)
+            check = state.get('towerRecheck')
+            if check and not check['confirmed']:
+                start_frame = pilot.archived_frame(check['before'])
+                pixels = ((source.get('hud') or {}).get('captureStamp') or {}).get('capturedAt')
+                if (phase != 'navigation' or not check.get('reopenedFrom')
+                        or not tower_arrival_after_reopen(start_frame, source, pilot.session, expected_uid, clock_ms())):
+                    # A real obstruction still leaves us outside the waypoint. Park the game
+                    # without repeating the sidestep. The native pause rechecks the field.
+                    if source_account_matches(source, expected_uid) and phase == 'navigation':
+                        dispatch('questStep', source, dict(step='worldInventory'))
+                    raise RouteError('The refreshed minimap did not confirm arrival at the tower.')
+
+                if 'first' not in check:
+                    check.update(first=source['frameId'], firstPixels=pixels)
+                    continue
+                if not (source['frameId'] > check['first'] and pixels > check['firstPixels']):
+                    raise RouteError('No independent image to confirm tower arrival.')
+                check.update(confirmed=True, second=source['frameId'])
             if phase == 'navigation' and value == EXPLORATION_OBJECTIVE and ground_scan_is_clear(source, now_ms):
                 unresolved_field_threat = False
             grid_looks = state.get('explorationWaypointRelooks', [])

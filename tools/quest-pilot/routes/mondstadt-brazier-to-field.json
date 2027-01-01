@@ -1,0 +1,37 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1358.27,
+    "y": 2002.03,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1345.08,
+      "y": 2006.7
+    },
+    {
+      "map": "Teyvat",
+      "x": -1337.94,
+      "y": 2015.06
+    },
+    {
+      "map": "Teyvat",
+      "x": -1343.25,
+      "y": 2024.46
+    },
+    {
+      "map": "Teyvat",
+      "x": -1335.74,
+      "y": 2035.07
+    },
+    {
+      "map": "Teyvat",
+      "x": -1328.24,
+      "y": 2045.69
+    }
+  ],
+  "provenance": "From the brazier, take the open grass to the left and return to the upper field."
+}

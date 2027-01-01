@@ -14,13 +14,18 @@
     },
     {
       "map": "Teyvat",
-      "x": -1357.96,
-      "y": 2003.9
+      "x": -1358.27,
+      "y": 2002.03
     },
     {
       "map": "Teyvat",
-      "x": -1354.49,
-      "y": 2010.35
+      "x": -1345.08,
+      "y": 2006.7
+    },
+    {
+      "map": "Teyvat",
+      "x": -1337.94,
+      "y": 2015.06
     },
     {
       "map": "Teyvat",
@@ -38,5 +43,5 @@
       "y": 2045.69
     }
   ],
-  "provenance": "Leave the fire archer's camp through the same opening Kaeya walked in, then return to the upper field."
+  "provenance": "Leave the archer's camp through the opening, keep the brazier on the right, and turn back toward the upper field in the grass."
 }

@@ -155,12 +155,14 @@ test('resume the lake conversation and verify who is at the statue before healin
         row('UID: 693306810', 1684, 1050, 183, 29)
     ];
     const x = actual({lake:true, idleBootstrap:true, throwGps:true, captureCostMs:25,
-        fieldRowsSequence:[intro, intro, dialogue(), panel(), panel()]});
+        fieldRowsSequence:[intro, intro, dialogue(), ...Array(5).fill([row('UID: 693306810', 1680, 1046, 185, 27)]), panel(), panel()]});
     await x.run();
 
     const receipt = JSON.parse(x.f.getVirtualFiles().get('receipt.json'));
     const statueActions = receipt.details.inputEvents.map(e => e.type).filter(t => t.startsWith('statue'));
     assert.deepEqual(statueActions, ['statueBlessingIntroAdvance', 'statueBlessingOpen'], JSON.stringify(receipt.details.result || receipt.details.reason));
+
+    assert(receipt.details.inputEvents.some(e => e.key === 'VK_ESCAPE'));
 
     // Without a field view, leave the portrait alone.
     assert.deepEqual(x.calls.map(c => [c.x, c.y]), [[1411, 588]]);

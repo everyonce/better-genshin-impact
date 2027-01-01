@@ -7859,15 +7859,17 @@ function createActOneAdapter(sessionId,options) {
                 event.finishedAt=Date.now();
             }
             if(event.finishedAt<event.startedAt)throw new Error('Statue Blessing click clock moved backwards');
-            var deadline=introDeadline===null?event.finishedAt+3000:introDeadline,current=null,lastFrame=source.frameId,
+            // Allow the portrait panel its own transition time after the intro
+            // has used most of its budget. Don't click the dialogue again.
+            var deadline=lake?Math.min(request.createdAt+30000,event.finishedAt+3000):introDeadline===null?event.finishedAt+3000:introDeadline,current=null,lastFrame=source.frameId,
                 result={status:'stopped',step:'statueBlessingOpen',action:'openBlessingPanel',clicks:1,
                     sourceFrameId:source.frameId,panelReady:false,healingAttempted:false,offeringAttempted:false,
                     questComplete:false,physicalInputDeliveryVerified:false};
             if(introEvent){result.introAdvanceAttempted=true;result.introSourceFrameId=introEvent.frameId;}
             // These are passive observations only. The existing strict panel predicate remains unchanged.
-            for(var poll=introPolls;poll<6;poll++){
+            for(var firstPoll=lake?0:introPolls,poll=firstPoll;poll<6;poll++){
                 checkStop();
-                await sleep(poll===introPolls?350:250);
+                await sleep(poll===firstPoll?350:250);
                 checkStop();
                 if(Date.now()>deadline)break;
                 current=await observe();

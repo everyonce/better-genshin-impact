@@ -2097,11 +2097,19 @@ var ActOneMission = (function () {
 
         var checkHealth=!!(h.lowHealth && p.max>before.max && measuredGroundScene(current,request,false) &&
             !measuredGroundIssue(h));
+        var needKatheryne=false;
         if(!checkHealth) {
             var scan=h.enemyBarObservation;
             if(h.groundControls!==false || !recognizedGroundScene(current,request,false) ||
-                h.lowHealth || p.max!==before.max || !namedNpcPrompt(current,request.talkTo).selected ||
-                scan.state!=='unavailable' || scan.reason!=='not_recognized_overworld_ground')return null;
+                h.lowHealth || p.max!==before.max || scan.state!=='unavailable' || scan.reason!=='not_recognized_overworld_ground')return null;
+
+            if(!namedNpcPrompt(current,request.talkTo).selected){
+                // On lap twelve the minimap and HP came back while the action
+                // icons and F prompt were still fading in. Wait for both.
+                if(request.talkTo!=='Katheryne'||!atKatheryneCounter(entry)||h.interact||
+                    current.ocr.some(r=>r.x>=1080&&r.x<=1500&&r.y>=450&&r.y<=620))return null;
+                needKatheryne=true;
+            }
         }
 
         // Even an old frame can tell us to discard its reading. Only a fresh
@@ -2117,9 +2125,11 @@ var ActOneMission = (function () {
         if(now<end && atCounter(next) && freshGroundScanIdentity(next,now) &&
             next.frameId>current.frameId && next.hud.captureStamp.capturedAt>h.captureStamp.capturedAt &&
             healthyGroundScene(next,request,false) && !measuredGroundIssue(next.hud) && next.hud.health.current===before.current &&
-            next.hud.health.max===before.max)return {frame:next};
+            next.hud.health.max===before.max && (!needKatheryne||atKatheryneCounter(next)))return {frame:next};
         return {failure:{status:'stopped',reason:checkHealth?
             'Could not confirm health at the NPC after saying goodbye':
+            needKatheryne ?
+            'Could not confirm clear ground at Katheryne after saying goodbye' :
             'Ground controls did not return after saying goodbye'}};
     }
 

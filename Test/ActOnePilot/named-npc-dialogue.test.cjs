@@ -324,12 +324,32 @@ test('wait for ground controls when Katheryne’s prompt returns first', async (
     const normal = await talk([ready]);
     assert.equal(normal.result.worldFrameId, 5, normal.result.reason);
 
+    // On lap twelve even the F prompt was still translucent.
+    const faint = structuredClone(fading);
+    faint.map = {map:'Teyvat', x:-914.55, y:2232.97, cameraAngle:28};
+    faint.hud.interact = false;
+    faint.ocr = faint.ocr.filter(r=>r.y>990); // Health and UID
+    faint.processingMs = 2151;
+
+    const atGuild = structuredClone(ready);
+    atGuild.hud.interact = true;
+    const back = await talk([faint,atGuild]);
+    assert.equal(back.result.worldFrameId, 6, back.result.reason);
+    assert.deepEqual(back.keys, normal.keys);
+
+    // If Katheryne isn't there or somebody else has a prompt, stop.
+    const blank = await talk([faint,ready]);
+    assert.equal(blank.result.status, 'stopped');
+    assert.deepEqual(blank.keys, normal.keys);
+    const anotherNpc = {...faint, ocr:faint.ocr.concat({text:'Marjorie',x:1220,y:536})};
+    assert.equal((await talk([anotherNpc,atGuild])).result.status, 'stopped');
+
     const settled = await talk([fading,ready]);
     assert.equal(settled.result.worldFrameId, 6, settled.result.reason);
     assert.deepEqual(settled.keys, normal.keys);
     assert.deepEqual(settled.anchors, [null, null, 1, 1, 1, 1]);
 
-    for (const [label, change] of Object.entries({
+    const changes = {
         controls: f => { f.hud.groundControls = false; },
         stale: f => { f.processingMs = 1801; },
         enemy: f => f.hud.enemyBars.push({x:960,y:430,width:60}),
@@ -337,12 +357,15 @@ test('wait for ground controls when Katheryne’s prompt returns first', async (
         account: f => { f.ocr = []; },
         damage: f => { f.hud.health.current--; },
         tutorial: f => { f.hud.tutorialStep = 'jump'; }
-    })) {
-        const unsafe = structuredClone(ready);
-        change(unsafe);
-        const stopped = await talk([fading,unsafe,ready]);
-        assert.equal(stopped.result.status, 'stopped', label);
-        assert.deepEqual(stopped.keys, normal.keys, label);
+    };
+    for (const [early, clear] of [[fading,ready], [faint,atGuild]]) {
+        for (const [label, change] of Object.entries(changes)) {
+            const unsafe = structuredClone(clear);
+            change(unsafe);
+            const stopped = await talk([early,unsafe,clear]);
+            assert.equal(stopped.result.status, 'stopped', label);
+            assert.deepEqual(stopped.keys, normal.keys, label);
+        }
     }
 });
 

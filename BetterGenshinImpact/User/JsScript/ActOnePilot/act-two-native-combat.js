@@ -371,7 +371,28 @@
   return dx;
  }
 
+ // Only wait at the end of an approach when the enemy is visibly
+ // close and another frame could resolve melee range.
+ function almostWithinReach(view, bar) {
+  return inEastRoadCamp(view.map) && view.hud?.enemyBars?.length === 1 &&
+    bar.height === 7 && bar.width >= 90 && bar.y >= 430;
+ }
+
+ // Recheck that same bar with the camera and character still in place.
+ // The approach loop checks eligibility and range on the new frame.
+ function sameTargetAfterStep(before, after, bar) {
+  const now = after?.hud?.captureStamp?.capturedAt;
+  const next = after?.hud?.enemyBars?.[0];
+  if (!next || !after.map || after.hud.enemyBars.length !== 1) return false;
+  return after.session === before.session && Number.isInteger(after.frameId) &&
+    after.frameId > before.frameId && now > before.hud.captureStamp?.capturedAt &&
+    Math.hypot(after.map.x - before.map.x, after.map.y - before.map.y) <= 1 &&
+    Math.abs((after.map.cameraAngle - before.map.cameraAngle + 540) % 360 - 180) <= 3 &&
+    Math.hypot(next.x - bar.x, next.y - bar.y) <= 25 && Math.abs(next.width - bar.width) <= 12;
+ }
+
  async function approachFieldTarget(initial,api){
+  let canSettle = true;
   let current=initial,turns=api.approachBudget?api.approachBudget.turns:0,steps=api.approachBudget?api.approachBudget.steps:0;
   const started=api.now(),origin=api.origin||initial.map;
   const routeApproach=api.pack&&Number.isFinite(api.encounterDeadline);
@@ -392,7 +413,18 @@
    const inReach=(api.pack&&bar.damageTrail)||bar.height>=8||bar.y>=620||
     (routeApproach&&bar.y>=490&&bar.height>=4);
    if(dx===0&&(inReach||!routeApproach&&steps>=4))return current;
-   if(routeApproach&&dx===0&&steps>=8)throw new Error('Field target stayed outside measured attack range');
+   if (routeApproach && dx === 0 && steps >= 8) {
+    if (!canSettle || steps !== 8 || !almostWithinReach(current, bar))
+     throw new Error('Field target stayed outside measured attack range');
+    canSettle = false;
+    // At the torch the archer's bar grew from seven pixels high to
+    // eight in 228 ms after Kaeya stopped walking.
+    const stopped = await api.observe();
+    if (!sameTargetAfterStep(current, stopped, bar))
+     throw new Error('Lost sight of the nearby enemy after the last step');
+    current = stopped;
+    continue;
+   }
    if(api.now()-started>=approachMs)throw new Error('Field combat approach time expired');
    if(api.pack&&api.now()+600>=api.deadline)throw new Error('Field combat approach lacks input headroom');
    if(dx!==0){

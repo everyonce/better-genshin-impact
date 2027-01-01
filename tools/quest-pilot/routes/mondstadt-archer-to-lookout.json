@@ -1,0 +1,22 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1314.25,
+    "y": 2093.9619140625,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1311.6,
+      "y": 2101
+    },
+    {
+      "map": "Teyvat",
+      "x": -1309.5,
+      "y": 2110.5
+    }
+  ],
+  "provenance": "Walk from the archer's barrels past the torch and rejoin the road at the lookout."
+}

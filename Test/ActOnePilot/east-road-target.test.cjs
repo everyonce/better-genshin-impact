@@ -316,3 +316,58 @@ test('the warning should move toward the front as Kaeya turns to face it', async
         assert.equal(turns.length, expected, JSON.stringify(marker));
     }
 });
+
+test('Kaeya reaches the archer when his last step registers', async () => {
+    const first = scene(poses[2]);
+    first.frameId = 34;
+    Object.assign(first.map, {x: -1314.25, y: 2093.96, cameraAngle: 32.5});
+    first.hud.enemyBars = [{x: 859.5, y: 449.5, width: 97, height: 7, rectangularity: 0.9809}];
+    const last = structuredClone(first);
+    last.frameId = 35;
+    last.timestamp += 228;
+    last.hud.captureStamp.capturedAt += 228;
+    last.hud.enemyBars = [{x: 861.5, y: 454, width: 99, height: 8, rectangularity: 0.95627}];
+
+    async function finish(after, start = first, expectReads = 1) {
+        let reads = 0;
+        try {
+            return await native.approachFieldTarget(start, {
+                approachBudget: {turns: 2, steps: 8},
+                pack: true, encounterDeadline: 35000, now: () => last.timestamp,
+                eligible: () => true, checkStop: () => {},
+                cameraDelta: acquisition.cameraDelta,
+                forward: () => assert.fail('ninth step'),
+                turn: () => assert.fail('already centered'),
+                observe: async () => {
+                    assert.ok(++reads <= expectReads, 'asked for more observations');
+                    return after;
+                }
+            });
+        } finally {
+            assert.equal(reads, expectReads);
+        }
+    }
+
+    assert.equal(await finish(last), last);
+    const stillShort = structuredClone(last);
+    stillShort.hud.enemyBars[0].height = 7;
+    await assert.rejects(finish(stillShort), /outside measured attack range/);
+    const fartherBack = structuredClone(first);
+    fartherBack.hud.enemyBars[0].width = 70;
+    await assert.rejects(finish(last, fartherBack, 0), /outside measured attack range/);
+
+    for (const change of [
+        o => o.session = 'other',
+        o => o.frameId = first.frameId,
+        o => o.hud.captureStamp.capturedAt -= 228,
+        o => o.hud.enemyBars[0].x += 30,
+        o => o.hud.enemyBars.push(first.hud.enemyBars[0]),
+        o => o.hud.enemyBars.pop(),
+        o => o.map.y += 4,
+        o => o.map.cameraAngle += 12
+    ]) {
+        const changed = structuredClone(last);
+        change(changed);
+        await assert.rejects(finish(changed), /Lost sight of the nearby enemy/);
+    }
+});

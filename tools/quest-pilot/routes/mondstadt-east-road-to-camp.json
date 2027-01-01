@@ -1,0 +1,62 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1197.5,
+    "y": 2067.5,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1220.5,
+      "y": 2065.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1238,
+      "y": 2067.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1255.5,
+      "y": 2075.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1276.5,
+      "y": 2088.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1285.96484375,
+      "y": 2099.568359375
+    },
+    {
+      "map": "Teyvat",
+      "x": -1299.412109375,
+      "y": 2105.7119140625
+    },
+    {
+      "map": "Teyvat",
+      "x": -1302,
+      "y": 2101.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1307,
+      "y": 2097.3
+    },
+    {
+      "map": "Teyvat",
+      "x": -1311,
+      "y": 2094.9
+    },
+    {
+      "map": "Teyvat",
+      "x": -1314.25,
+      "y": 2093.9619140625
+    }
+  ],
+  "provenance": "Explore for Adventure Rank"
+}

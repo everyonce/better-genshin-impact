@@ -173,6 +173,70 @@ class RootUpgradeTests(unittest.TestCase):
         self.assertIn('RDP disconnected', result['error'])
         self.assertEqual([1], [owner.closes for owner in self.owners])
 
+    def test_waits_for_the_same_starting_child_without_relaunching(self):
+        self.final_child['taskRunning'] = True
+        reads = []
+
+        def read(state):
+            if state.get('processId') == self.final_child['processId']:
+                reads.append(state)
+                return dict(state, taskRunning=len(reads) < 2)
+            return state.copy()
+
+        with patch.object(control, 'refresh', side_effect=read), patch.object(upgrade.time, 'sleep'):
+            receipt = self.run_upgrade()
+        self.assertTrue(receipt['success'], receipt)
+        self.assertFalse(receipt['pairAfter']['child']['taskRunning'])
+        self.assertGreaterEqual(len(reads), 2)
+        self.assertEqual(self.events.count('start-endpoint'), 1)
+        self.assertFalse(receipt['workResumed'])
+
+    def test_replacement_refuses_a_worker_substitution_during_the_idle_wait(self):
+        self.final_child['taskRunning'] = True
+
+        def refresh(status):
+            if status['processId'] == self.final_child['processId'] and 'waited' in self.events:
+                return dict(status, instanceNonce='different-child', taskRunning=False)
+            return status.copy()
+
+        with patch.object(control, 'refresh', side_effect=refresh), \
+                patch.object(upgrade.time, 'sleep', side_effect=lambda _: self.events.append('waited')):
+            receipt = self.run_upgrade()
+        self.assertFalse(receipt['success'])
+        self.assertIn('identity changed', receipt['error'])
+        self.assertEqual(self.events.count('start-endpoint'), 1)
+
+    def test_replacement_that_never_becomes_idle_uses_the_transaction_deadline(self):
+        self.final_child['taskRunning'] = True
+        with patch.object(upgrade.time, 'monotonic', return_value=0) as clock, \
+                patch.object(upgrade.time, 'sleep', side_effect=lambda _: setattr(clock, 'return_value', 301)):
+            receipt = self.run_upgrade()
+        self.assertFalse(receipt['success'])
+        self.assertEqual(receipt['phase'], 'endpoint_child_idle')
+        self.assertTrue(receipt['schedulingHeld'])
+        self.assertEqual(self.events.count('start-endpoint'), 1)
+
+    def test_only_explicit_resume_may_begin_reading_a_held_queue(self):
+        with patch.object(control, 'discover', return_value={'instances': [self.after, self.final_child], 'unavailable': []}), \
+                patch.object(control, 'mutate', return_value=dict(self.after, puloniaSchedulingHeld=False)) as dispatch:
+            self.after.update(taskRunning=True)
+            for permission in (None, False, 1, 'true'):
+                self.after.update(canPrepareUpgradeResume=permission)
+                with self.subTest(permission=permission), self.assertRaises(control.ControlError):
+                    upgrade.resume_root(control, self.after, 'new-root')
+            self.after.update(canPrepareUpgradeResume=True)
+            with self.assertRaises(control.ControlError):
+                upgrade._idle(control, self.after, child=False)
+
+            self.final_child.update(taskRunning=True)
+            with self.assertRaises(control.ControlError):
+                upgrade.resume_root(control, self.after, 'new-root')
+            dispatch.assert_not_called()
+
+            self.final_child.update(taskRunning=False)
+            self.assertTrue(upgrade.resume_root(control, self.after, 'new-root')['explicitResume'])
+            dispatch.assert_called_once_with('resumeRootAfterUpgrade', self.after)
+
     def test_complete_handoff_preserves_defaults_and_root_store_but_never_resumes(self):
         result = self.run_upgrade()
         self.assertTrue(result['success'], result)

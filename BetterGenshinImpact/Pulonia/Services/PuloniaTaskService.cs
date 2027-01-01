@@ -110,15 +110,22 @@ public sealed partial class PuloniaTaskService : IPuloniaTaskService, IAsyncDisp
     private bool _executingRun;
 
     /// <summary>Check when deciding whether to close admission, including runs still waiting in the queue.</summary>
-    internal bool HasPendingRuns
+    internal bool HasPendingRuns => QueueIsBusy(upgradeResume: false);
+
+    /// <summary>Resume initiates the held queue read and must await its result before releasing any work.</summary>
+    internal bool CanPrepareUpgradeResume => !QueueIsBusy(upgradeResume: true);
+
+    /// <summary>Queued and executing work always block. A read that has actually started also blocks resume.</summary>
+    private bool QueueIsBusy(bool upgradeResume)
     {
-        get
+        lock (_runsGate)
         {
-            lock (_runsGate)
+            if (!_initialization.IsCompleted && !(upgradeResume && _startupHold.IsInitializationHeld))
             {
-                return !_initialization.IsCompleted || _executingRun ||
-                       _runs.Values.Any(state => !state.Completion.Task.IsCompleted);
+                return true;
             }
+
+            return _executingRun || _runs.Values.Any(state => !state.Completion.Task.IsCompleted);
         }
     }
 

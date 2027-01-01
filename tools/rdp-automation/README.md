@@ -853,6 +853,18 @@ The existing preservation stager copies the original root's configuration and op
 
 A bounded package-local `root-upgrade-startup.json` binds final binary hashes, the original root session, protected game lifetime and a maximum five-minute expiry. The unchanged approved launcher still receives only its fixed `--automation --desktopClone` arguments. The new primary consumes this file once into `.consumed.json`; it connects only to the preserved existing session/game, starts the final endpoint-only child from the same root-staged package, and holds Pulonia initialization/execution. Every reconnect and manual child launch retains this guard. No child configuration is staged over the final root package.
 
+A worker can connect while it is still loading its queue. During that interval
+the installer reports `endpoint_child_idle`. It waits for the same worker
+within the original upgrade deadline. If the deadline expires, inspect
+`result.json` and the two live endpoints before taking further action. Do not
+repeat the retirement or launch.
+
+A held primary continues to report `taskRunning: true` until someone checks its
+saved queue. If it also reports `canPrepareUpgradeResume: true`, use the resume
+command below to request that check. This permission applies only to resume.
+Restart still requires an idle host. An unreadable queue keeps scheduling held
+and its original files intact.
+
 Successful upgrade ends with `schedulingHeld: true`, `workResumed: false` and `legacyStoreCoherenceVerified: false`. The root control endpoint remains usable. Initialization and scheduling resume only through a separate explicit command after fresh checks:
 
 ```powershell

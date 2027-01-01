@@ -201,7 +201,7 @@ def _same(control, current, original):
     return current
 
 
-def _idle(control, status, *, child):
+def _idle(control, status, *, child, for_resume=False):
     """Require current explicit idle state; this does not prove legacy multi-file store coherence."""
     from child_reconciliation import _current_ui, _legacy, _verified_status
     control.require_role(status, 'ChildSession' if child else 'Primary')
@@ -213,7 +213,11 @@ def _idle(control, status, *, child):
         directory = control.local_absolute(status['appDirectory'])
         _verified_status(control, status, directory.parent.parent)
         stream_idle = _legacy(status)
-    if (status.get('taskRunning') is not False
+    # Only resume may initiate the first read of a held queue. Retirement always requires ordinary idle.
+    task_idle = status.get('taskRunning') is False
+    if for_resume and not child and status.get('taskRunning') is True and status.get('puloniaSchedulingHeld') is True:
+        task_idle = status.get('canPrepareUpgradeResume') is True
+    if (not task_idle
             or status.get('runtimeRunning') is not False or not stream_idle
             or status.get('pilotState') not in ('idle', 'completed', 'failed', 'cancelled')
             or child and not control._control_endpoint_ready(status)):
@@ -384,10 +388,17 @@ def upgrade_root_child(control, args, *, process_factory=OwnedProcess, launch=_l
                 or os.path.normcase(str(control.local_absolute(new_root['appDirectory']))) != os.path.normcase(str(target))
                 or new_root.get('assemblySha256', '').lower() != package['dllSha256']):
             raise control.ControlError('The new root identity, session or final package was not confirmed.')
-        if (new_root.get('puloniaSchedulingHeld') is not True or new_root.get('upgradeSessionId') != game['windowsSessionId']
-                or new_root.get('upgradeGameProcessId') != game['processId']
-                or new_root.get('upgradeGameStartedFileTime') != game['startedFileTime']):
-            raise control.ControlError('The replacement root did not preserve its exact hold and existing lifetime binding.')
+        def require_hold(current):
+            """Recheck the scheduling hold and preserved game binding across the child launch."""
+            if (current.get('puloniaSchedulingHeld') is not True or current.get('upgradeSessionId') != game['windowsSessionId']
+                    or current.get('upgradeGameProcessId') != game['processId']
+                    or current.get('upgradeGameStartedFileTime') != game['startedFileTime']):
+                raise control.ControlError('The replacement root did not preserve its exact hold and existing lifetime binding.')
+            game_owner.require_alive()
+            return current
+
+        require_hold(new_root)
+        evidence['schedulingHeld'] = True
         evidence['phase'] = 'endpoint_child_launch'
         def selected_child(current_root, discovered):
             # Reuse the endpoint-only starter, but never its separate replacement/config-staging branch.
@@ -399,10 +410,7 @@ def upgrade_root_child(control, args, *, process_factory=OwnedProcess, launch=_l
 
         def held_root(_):
             current = _same(control, control.refresh(new_root), new_root)
-            if current.get('puloniaSchedulingHeld') is not True:
-                raise control.ControlError('The explicit scheduling hold is no longer present.')
-            game_owner.require_alive()
-            return current
+            return require_hold(current)
 
         def before_child(_):
             verified_package(control, target, artifacts, package)
@@ -411,11 +419,25 @@ def upgrade_root_child(control, args, *, process_factory=OwnedProcess, launch=_l
         final = control.start_child(new_root, remaining(), False, _candidate=selected_child,
                                     _read_root=held_root, startup_mode='controlEndpoint', _before_dispatch=before_child)
         evidence['pairAfter'] = final
-        current_root = _same(control, control.refresh(final['root']), new_root)
-        if (current_root.get('puloniaSchedulingHeld') is not True or current_root.get('childWindowMinimized') is not True
-                or not control._control_endpoint_ready(final['child'])):
-            raise control.ControlError('The held minimized root and endpoint-only child are not verified.')
-        game_owner.require_alive()
+        # The worker can connect before it finishes reading its queue. Wait for that same process only.
+        evidence['phase'] = 'endpoint_child_idle'
+        while True:
+            child = _same(control, control.refresh(final['child']), final['child'])
+            current = held_root(None)
+            evidence['pairAfter'] = dict(final, root=current, child=child)
+            if (current.get('childWindowMinimized') is not True or current.get('childConnectedState') != 1
+                    or child.get('rootProcessId') != current['processId']
+                    or current.get('childSessionId') != child.get('windowsSessionId')
+                    or child['windowsSessionId'] != game['windowsSessionId']
+                    or child.get('uiStatus') != 'current' or child.get('runtimeRunning') is not False
+                    or child.get('agentStreamRunning') is not False):
+                raise control.ControlError('The held minimized root and endpoint-only child are not verified.')
+            if control._control_endpoint_ready(child):
+                _idle(control, child, child=True)
+                break
+            if child.get('taskRunning') is not True or child.get('automationState') != 'idle':
+                raise control.ControlError('The selected child is no longer starting an idle endpoint.')
+            time.sleep(min(0.5, remaining()))
         remaining()
         evidence.update(success=True, phase='complete_scheduling_held', schedulingHeld=True,
                         copyAndProcessHandoffVerified=True, workResumed=False)
@@ -441,7 +463,7 @@ def resume_root(control, root, nonce):
     """Separate explicit operation; the upgrade path never calls this or infers resume permission."""
     if root.get('instanceNonce') != nonce:
         raise control.ControlError('Resume requires the exact current root nonce.')
-    root = _idle(control, _same(control, control.refresh(root), root), child=False)
+    root = _idle(control, _same(control, control.refresh(root), root), child=False, for_resume=True)
     if root.get('puloniaSchedulingHeld') is not True:
         raise control.ControlError('This root is not held for explicit upgrade resume.')
     child = control._startup_child(root, control.discover())

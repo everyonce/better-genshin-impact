@@ -374,7 +374,7 @@ public sealed partial class ExternalControlService : BackgroundService
                 var runtime = _serviceProvider.GetRequiredService<GameRuntimeService>();
                 return _restartReservation.TryLaunch(() => ReserveIdleRuntimeRestart(runtime),
                     () => ReleaseIdleRuntimeRestart(runtime),
-                    HasOtherRestartWork, () =>
+                    () => HasOtherRestartWork(), () =>
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         return Process.Start(startInfo);
@@ -451,8 +451,8 @@ public sealed partial class ExternalControlService : BackgroundService
     }
 
     /// <summary>Ordinary admission sees the reserved semaphore; only its owner excludes that one check.</summary>
-    private bool IsRestartBusy() => _applicationRestarting || _restartReservation.BlocksAdmission
-        || TaskControl.TaskSemaphore.CurrentCount == 0 || HasOtherRestartWork();
+    private bool IsRestartBusy(bool upgradeResume = false) => _applicationRestarting || _restartReservation.BlocksAdmission
+        || TaskControl.TaskSemaphore.CurrentCount == 0 || HasOtherRestartWork(upgradeResume);
 
     /// <summary>
     /// The host registers one Pulonia service per process. An unknown queue
@@ -462,10 +462,14 @@ public sealed partial class ExternalControlService : BackgroundService
     private bool IsPuloniaQueueIdle() =>
         _serviceProvider.GetService<IPuloniaTaskService>() is PuloniaTaskService { HasPendingRuns: false };
 
+    /// <summary>Check the scheduler used by the current host before an explicit upgrade resume.</summary>
+    internal static bool QueueAllowsUpgradeResume(IServiceProvider services) =>
+        services.GetService<IPuloniaTaskService>() is PuloniaTaskService { CanPrepareUpgradeResume: true };
+
     /// <summary>Work that must remain absent even after the restart owns the task semaphore.</summary>
-    private bool HasOtherRestartWork() =>
+    private bool HasOtherRestartWork(bool upgradeResume = false) =>
         IsOwnedTaskRunning()
-        || _workerActivity.HasActiveWork || !IsPuloniaQueueIdle()
+        || _workerActivity.HasActiveWork || !(upgradeResume ? QueueAllowsUpgradeResume(_serviceProvider) : IsPuloniaQueueIdle())
         || _agentStreamOwner.Snapshot().Running
         || _navigationResetOwner.Running
         || _navigationBaselineOwner.Running
@@ -886,6 +890,16 @@ public sealed partial class ExternalControlService : BackgroundService
             var age = DateTimeOffset.UtcNow - timestamp;
             var fresh = age >= TimeSpan.Zero && age <= HeartbeatFreshness;
             return new HeartbeatRead(heartbeat, fresh, IsHeartbeatIdentityMatch(heartbeat));
+        }
+        catch (FileNotFoundException)
+        {
+            // The pilot does not publish a heartbeat before its first observation.
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // No pilot is installed in this package.
+            return null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {

@@ -309,6 +309,8 @@ public sealed partial class ExternalControlService
             child.RefreshState();
             return current with { ChildSessionId = child.ChildSessionId, ChildConnectedState = child.ConnectedState,
                 ChildWindowMinimized = child.IsWindowMinimized, AutomationState = child.AutomationState,
+                CanPrepareUpgradeResume = current.PuloniaSchedulingHeld && current.UpgradeSessionId.HasValue
+                    && attached is null && !IsRestartBusy(upgradeResume: true),
                 ChildStartupMode = child.AutomationStartupMode, ChildAccountId = child.AutomationAccountId,
                 AutomationError = child.AutomationError };
         }, result, token);

@@ -18,6 +18,8 @@ public sealed class PuloniaStartupHold
     }
     /// <summary>Inspectable even while initialization is pending, failed or cancelled.</summary>
     public bool IsHeld => !_execution.Task.IsCompletedSuccessfully;
+    /// <summary>True only while the upgrade is explicitly preventing the first queue read.</summary>
+    internal bool IsInitializationHeld => !_initialization.Task.IsCompleted;
     /// <summary>Await execution permission, with service shutdown cancellation.</summary>
     public Task WaitAsync(CancellationToken token) => _execution.Task.WaitAsync(token);
     /// <summary>Await the explicit state-read phase without releasing work.</summary>

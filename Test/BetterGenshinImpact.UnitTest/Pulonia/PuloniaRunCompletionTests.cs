@@ -83,6 +83,7 @@ public sealed class PuloniaRunCompletionTests : IDisposable
         var id = await service.EnqueueAsync(request);
         await completion.Entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
         Assert.True(service.HasPendingRuns);
+        Assert.False(service.CanPrepareUpgradeResume);
         Assert.False(activity.TryRetire(() => !service.HasPendingRuns));
         await service.CancelAsync(id).WaitAsync(TimeSpan.FromSeconds(15));
     }
@@ -111,6 +112,7 @@ public sealed class PuloniaRunCompletionTests : IDisposable
                 await RunAsync(service, plan);
                 await publishing.Task.WaitAsync(TimeSpan.FromSeconds(15));
                 Assert.True(service.HasPendingRuns);
+                Assert.False(service.CanPrepareUpgradeResume);
                 Assert.False(activity.TryRetire(() => !service.HasPendingRuns));
             }
             finally

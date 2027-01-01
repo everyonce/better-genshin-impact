@@ -48,7 +48,7 @@ public sealed partial class ExternalControlService
         try
         {
             ThrowIfRestartReserved();
-            if (IsRestartBusy()) throw new InvalidOperationException("The root is not idle.");
+            if (IsRestartBusy(upgradeResume: true)) throw new InvalidOperationException("The root is not idle.");
             var child = RequireUpgradeChild(binding);
             using var process = Process.GetProcessById(child.ProcessId);
             // Keep the actual child lifetime across asynchronous state initialization and IPC status reads.

@@ -552,6 +552,8 @@ internal sealed record ExternalControlStatus
     [JsonPropertyName("rootUpgradeVersion")] public int RootUpgradeVersion { get; init; }
     /// <summary>The new root has not resumed persistent queues or trigger scheduling.</summary>
     [JsonPropertyName("puloniaSchedulingHeld")] public bool PuloniaSchedulingHeld { get; init; }
+    /// <summary>The primary can begin the queue check for explicit upgrade resume. Does not authorize retirement.</summary>
+    [JsonPropertyName("canPrepareUpgradeResume")] public bool CanPrepareUpgradeResume { get; init; }
     /// <summary>Existing-session-only startup binding; null on ordinary sessions.</summary>
     [JsonPropertyName("upgradeSessionId")] public int? UpgradeSessionId { get; init; }
     /// <summary>Protected game PID retained by the opt-in startup binding.</summary>

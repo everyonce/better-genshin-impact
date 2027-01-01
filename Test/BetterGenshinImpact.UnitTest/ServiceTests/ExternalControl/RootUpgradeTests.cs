@@ -80,6 +80,11 @@ public sealed class RootUpgradeTests
         stopped.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
         Assert.True(hold.IsHeld);
+        Assert.True(hold.IsInitializationHeld);
+        hold.AllowInitialization();
+        Assert.False(hold.IsInitializationHeld);
+        Assert.True(hold.IsHeld);
+        Assert.False(new PuloniaStartupHold(false).IsInitializationHeld);
         Assert.True(new PuloniaStartupHold(false).WaitAsync(CancellationToken.None).IsCompletedSuccessfully);
     }
 
@@ -102,6 +107,9 @@ public sealed class RootUpgradeTests
             // App registers the interface factory only. Resume must use that same coordinator, not another concrete owner.
             using var services = new ServiceCollection().AddSingleton<IPuloniaTaskService>(service).BuildServiceProvider();
             Assert.Same(service, ExternalControlService.UpgradeCoordinator(services));
+            // Normal restart cannot assume the contents of this queue. Resume owns the first read.
+            Assert.True(service.HasPendingRuns);
+            Assert.True(ExternalControlService.QueueAllowsUpgradeResume(services));
             await Assert.ThrowsAsync<InvalidOperationException>(() => service.EnqueueAsync(new PuloniaTaskRequest { PlanId = "plan" }));
             using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             // The held trigger host must wait before looking up any game or account service.

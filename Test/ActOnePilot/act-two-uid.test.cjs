@@ -203,6 +203,53 @@ test('overlapping printed UID labels at full and crop scales can differ in colon
  }
 });
 
+test('confirm that differently padded boxes enclose the same label at the city gate',()=>{
+ const vm=require('node:vm'),ctx=vm.createContext({});
+ vm.runInContext(fs.readFileSync(require.resolve('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js'),'utf8'),ctx);
+ // Two crop coordinates land between pixels when scaled back to the full image.
+ const full={text:'UID: 111222333',x:1684,y:1048,width:181,height:27};
+ const crop={text:'UID:111222333',x:5047/3,y:3158/3,width:177,height:21};
+ const img={srcMat:{width:1920,height:1080}};
+ // White letter and digit bounds in the original frame's lower-right corner.
+ let shapes=[
+  [5,3,13,16], [22,3,4,15], [30,3,13,15], [46,8,3,2], [46,15,3,3],
+  [59,3,11,16], [72,3,11,16], [85,3,11,16], [99,3,11,16], [114,3,12,16],
+  [130,3,11,16], [143,3,12,16], [157,3,5,16], [166,3,12,16]
+ ];
+ let checks=0,disposed=0;
+ const dispose=()=>disposed++;
+ ctx.OpenCvSharp={OpenCvSharp:{
+  Mat:function(){return {dispose,inRange(){checks++;return {dispose,findContoursAsArray:()=>shapes}}}},
+  Scalar:function(){},Rect:function(){},
+  Cv2:{boundingRect:([x,y,width,height])=>({x,y,width,height})},
+  RetrievalModes:{},ContourApproximationModes:{}
+ }};
+ const rows=[crop,full];
+ const merge=ctx.actOneCanonicalUidRows;
+ assert.equal(merge(rows,[full]),rows);
+ assert.equal(merge(rows,null,img),rows);
+ assert.equal(merge([full],[full],img).length,1);
+ assert.equal(checks,0);
+
+ const zoom={text:crop.text,x:7,y:38,width:531,height:63};
+ const merged=ctx.actOneMergeControlCropRows([full],[zoom],1680,1040,img);
+ assert.deepEqual(Array.from(merged),[full]);
+ assert.equal(checks,1);
+ assert.equal(disposed,2);
+
+ // On the following walk the account label had extra padding at the top.
+ const bridge={...full,x:1683,y:1044,height:33};
+ const bridgeZoom={...zoom,x:5,width:535,height:64};
+ assert.deepEqual(Array.from(ctx.actOneMergeControlCropRows([bridge],[bridgeZoom],1680,1040,img)),[bridge]);
+
+ // Require the account prefix too, even if every digit is still inside.
+ const cut={...full,x:full.x+4,width:full.width-4};
+ assert.equal(merge([cut,crop],[cut],img).length,2);
+ assert.equal(merge([full,{...crop,text:'UID:111222334'}],[full],img).length,2);
+ shapes.pop();
+ assert.equal(merge(rows,[full],img),rows);
+});
+
 test('different OCR padding on the same label at the guild desk',()=>{
  const vm=require('node:vm'),ctx=vm.createContext({});
  vm.runInContext(fs.readFileSync(require.resolve('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js'),'utf8'),ctx);

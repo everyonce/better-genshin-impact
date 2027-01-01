@@ -451,7 +451,6 @@ function actOneCanonicalUidRows(rows,fullRows,img) {
                 return rows.filter(r=>r!==bare);
         }
     }
-    if(edge>5)return rows;
     // The scaled crop may also print the prefix and omit its padding. Require both printed
     // labels, the same complete digits, nearly identical edges and the two distinct OCR heights.
     var labels=ids.map(r=>/^UID: *([0-9]{9,10})$/.exec(r.text.trim()));
@@ -462,11 +461,17 @@ function actOneCanonicalUidRows(rows,fullRows,img) {
     // allowing for OCR padding around the label.
     var sharedWidth=Math.min(a.x+a.width,b.x+b.width)-Math.max(a.x,b.x);
     var sameSpan=independent&&sharedWidth>=.95*Math.max(a.width,b.width);
-    if(sameSpan&&overlap>=.75*Math.max(a.height,b.height)){
+    if(sameSpan){
         var scaled=fullRows.includes(a)?b:a;
-        if(scaled.x>=1680)return rows.filter(r=>r!==scaled);
+        // The full-screen read can add padding at the top or right. When the
+        // boxes disagree, check that both enclose the printed label.
+        if(scaled.x>=1680 && (
+            edge<=5 && overlap>=.75*Math.max(a.height,b.height) ||
+            img && containsPrintedAccount(img.srcMat,a,b,labels[0][1],true)
+        ))return rows.filter(r=>r!==scaled);
     }
 
+    if(edge>5)return rows;
     // Older observations can lack the source. A shorter crop of the top of
     // the line is recognizable by its height and matching edges.
     if(Math.abs(Math.round(a.x)-Math.round(b.x))>5&&!sameSpan)return rows;
@@ -477,7 +482,7 @@ function actOneCanonicalUidRows(rows,fullRows,img) {
 
 // A box can include different amounts of blank space on each OCR pass.
 // Check that the two boxes enclose the same printed digits of a single UID.
-function containsPrintedAccount(frame,digitsBox,labelBox,number) {
+function containsPrintedAccount(frame,digitsBox,labelBox,number,bothReadPrefix) {
     let corner,ink;
     try {
         const cv=OpenCvSharp.OpenCvSharp;
@@ -494,7 +499,7 @@ function containsPrintedAccount(frame,digitsBox,labelBox,number) {
         for(let i=0;i<count;i++){
             const box=cv.Cv2.boundingRect(shapes[i]);
             const r={x:1680+Number(box.x),y:1053+Number(box.y),width:Number(box.width),height:Number(box.height)};
-            if(!contains(labelBox,r))return false;
+            if(!contains(labelBox,r)||(bothReadPrefix && !contains(digitsBox,r)))return false;
             letters.push(r);
         }
         letters.sort((a,b)=>a.x-b.x || a.y-b.y);

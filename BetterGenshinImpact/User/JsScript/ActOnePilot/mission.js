@@ -2163,7 +2163,14 @@ var ActOneMission = (function () {
                  keyboardFarewell(current,request))) {
                 var remaining = Math.floor(end - api.now());
                 if (remaining < 1000) break;
-                var result = await runDialogue(api, observe, {initial:current, deadlineMs:remaining, namedRequest:request, entryGround:entry});
+                // Use the stationary counter as the origin for minimap searches.
+                // The hint only lives for this conversation.
+                var read=observe;
+                if(request.talkTo==='Katheryne' && measuredGroundScene(entry,request,false) && atKatheryneCounter(entry)){
+                    const hints={counter:entry};
+                    read=()=>observe(hints);
+                }
+                var result = await runDialogue(api, read, {initial:current, deadlineMs:remaining, namedRequest:request, entryGround:entry});
                 result.talkTo = request.talkTo;
                 result.interactionFrameId = openingFrame;
                 result.greetingFrameId = current.frameId;
@@ -3686,6 +3693,6 @@ var ActOneMission = (function () {
             if(current&&current.hud&&current.hud.climbing) grounded=0;
         }
     }
-    return { isJournalButton:isJournalButton, needsArrivalImage:needsArrivalImage, pauseAtArrival:pauseAtArrival, keyboardFarewell:keyboardFarewell, guildNavigationFromInventory:guildNavigationFromInventory, travelHoldMs:travelHoldMs, reviewedClimbRelease:reviewedClimbRelease, settledClimbLanding:settledClimbLanding, statueHealingApproach:statueHealingApproach, navigationTurnPixels: navigationTurnPixels, runNavigation: runNavigation, runDialogue: runDialogue, runQuestStep:runQuestStep, bearing: bearing, objectiveMatches: objectiveMatches, selectDialogueChoice: selectDialogueChoice };
+    return { namedDialogueAccount:namedDialogueAccount, isJournalButton:isJournalButton, needsArrivalImage:needsArrivalImage, pauseAtArrival:pauseAtArrival, keyboardFarewell:keyboardFarewell, guildNavigationFromInventory:guildNavigationFromInventory, travelHoldMs:travelHoldMs, reviewedClimbRelease:reviewedClimbRelease, settledClimbLanding:settledClimbLanding, statueHealingApproach:statueHealingApproach, navigationTurnPixels: navigationTurnPixels, runNavigation: runNavigation, runDialogue: runDialogue, runQuestStep:runQuestStep, bearing: bearing, objectiveMatches: objectiveMatches, selectDialogueChoice: selectDialogueChoice };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = ActOneMission;

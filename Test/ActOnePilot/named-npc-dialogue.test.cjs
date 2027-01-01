@@ -92,12 +92,13 @@ const uid = '693306810';
 const session = 'arrival-amber';
 function replay(frames, name = 'Amber', budget = 6000, fields = {}) {
     let now = 1000, count = 0;
-    const keys = [];
+    const keys = [], anchors = [];
     const request = {id:'talk-test', mission:'dialogue', session, expectedFrameId:0, createdAt:now,
         talkTo:name, expectedUid:uid, deadlineMs:budget, ...fields};
     const api = {now:()=>now, checkStop(){}, sleep:async ms=>{ now += ms; },
         keyPress:async (key, source)=>keys.push([key, source && source.frameId]), chooseChoice:async label=>keys.push(['choice', label])};
-    async function observe() {
+    async function observe(hints) {
+        anchors.push(hints?.counter?.frameId ?? null);
         const frame = structuredClone(frames[Math.min(count, frames.length - 1)]);
         frame.frameId = ++count; frame.session = session; frame.timestamp = now;
         if(!frame.hud.world&&!frame.hud.captureStamp)
@@ -118,7 +119,7 @@ function replay(frames, name = 'Amber', budget = 6000, fields = {}) {
         frame.timestamp = now;
         return frame;
     }
-    return mission.runDialogue(api,observe,request).then(result=>({result,keys}));
+    return mission.runDialogue(api,observe,request).then(result=>({result,keys,anchors}));
 }
 
 test('a recorded selected Amber prompt and a recorded Amber greeting lead back to the world',async()=>{
@@ -326,6 +327,7 @@ test('wait for ground controls when Katheryne’s prompt returns first', async (
     const settled = await talk([fading,ready]);
     assert.equal(settled.result.worldFrameId, 6, settled.result.reason);
     assert.deepEqual(settled.keys, normal.keys);
+    assert.deepEqual(settled.anchors, [null, null, 1, 1, 1, 1]);
 
     for (const [label, change] of Object.entries({
         controls: f => { f.hud.groundControls = false; },

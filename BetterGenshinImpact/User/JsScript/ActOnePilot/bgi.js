@@ -3162,6 +3162,22 @@ function createActOneAdapter(sessionId,options) {
            !Number.isFinite(p.x)||!Number.isFinite(p.y)||!s||s.source!=='game-capture-start'||
            s.session!==previous.session||s.frameId!==previous.frameId||!Number.isInteger(s.capturedAt)||
            !(s.capturedAt<=previous.timestamp&&previous.timestamp<=started&&started-s.capturedAt<5000))return null;
+        return matchAt(p,positionHere);
+    }
+
+    // Katheryne's counter is the last place we saw the player before the
+    // conversation hid the map. Search there on the returning HUD image.
+    function locateCounter(entry,rows,health,started,positionHere) {
+        if(!request||request.mission!=='dialogue'||request.talkTo!=='Katheryne'||
+            request.session!==entry.session||!(entry.frameId>request.expectedFrameId)||
+            !(entry.timestamp<=started&&started<request.createdAt+request.deadlineMs)||
+            !health||health.max!==entry.hud.health.max||health.current!==entry.hud.health.current||
+            typeof ActOneMission==='undefined'||!ActOneMission.namedDialogueAccount?.({ocr:rows},request.expectedUid))
+            return null;
+        return matchAt(entry.map,positionHere);
+    }
+
+    function matchAt(p,positionHere) {
         try {
             var m=positionHere(p.x,p.y);
             if(m&&Number.isFinite(Number(m.x))&&Number.isFinite(Number(m.y))&&Math.hypot(p.x-m.x,p.y-m.y)<=2)return m;
@@ -11311,7 +11327,7 @@ function createActOneAdapter(sessionId,options) {
         write: function (p, t) { if (!file.writeTextSync(p, t)) {var e=new Error('Cannot write ' + p);e.code='CAPTURE_STORAGE_BLOCKED';throw e;} },
         append: function (p,t) {if(!file.writeTextSync(p,t,true)){var e=new Error('Cannot append '+p);e.code='CAPTURE_STORAGE_BLOCKED';throw e;}},
         wasSeen: function (session,id) {return file.isExists('receipts/'+session+'/'+id+'.json');},
-        observe: async function (session, frame, published, afterWalk) {
+        observe: async function (session, frame, published, hints) {
             var focusRecovery = request && request.mission === 'questStep' && request.step === 'focusGame' &&
                 request.session === session && Number.isInteger(frame) && frame > 0;
             if (focusRecovery && !focusRecoveryAttempted) {
@@ -11344,23 +11360,23 @@ function createActOneAdapter(sessionId,options) {
             enemyBarDiagnostic=null;ocrPrimitiveMs=0;ocrReadCount=0;
             var groundEnemyRequested=actOneRequestsGroundObservation(request,inventoryUiOnly,pauseProtectionActive||towerGroundRequested,frame);
             var released=null,walkingHud=null,earlyPose=null,sourceWaitMs;
-            if(afterWalk&&afterWalk.earlyRead){
-                var step=afterWalk.earlyRead;
-                if(!adviser||!(step.duringMovement ? adviser.overlapBridgeReads===true&&afterWalk.onOpenBridge : adviser.readAfterRelease===true)||
+            if(hints&&hints.earlyRead){
+                var step=hints.earlyRead;
+                if(!adviser||!(step.duringMovement ? adviser.overlapBridgeReads===true&&hints.onOpenBridge : adviser.readAfterRelease===true)||
                     request.mission!=='navigation'||
                     request.session!==session||step.requestId!==request.id||
-                    afterWalk.frame.session!==session||afterWalk.frame.frameId+1!==frame)
+                    hints.frame.session!==session||hints.frame.frameId+1!==frame)
                     throw new Error('Wrong walk for post-release image');
                 if(!adviser.exactFieldShadow){
                     var started=Date.now();
                     if(step.duringMovement){
-                        var stride=await actOneTakeWalkingFrame(afterWalk,{
+                        var stride=await actOneTakeWalkingFrame(hints,{
                             now:Date.now,sleep:sleep,checkStop:checkStop,
                             take:(s,id,f)=>questFrames.walking.tryTake(s,id,f)
                         });
                         if(stride){released=stride.sample;walkingHud=stride.hud;}
                     }else{
-                        released=await actOneRenderAfterRelease(afterWalk,step,60,140,{
+                        released=await actOneRenderAfterRelease(hints,step,60,140,{
                             now:Date.now,sleep:sleep,checkStop:checkStop,
                             capture:(s,e,t)=>questFrames.walking.captureAfter(s,e,t)
                         });
@@ -11369,7 +11385,7 @@ function createActOneAdapter(sessionId,options) {
                     if(released){
                         let mapStart=Date.now();
                         try {
-                            earlyPose=readEarlyPosition(afterWalk,released.image);
+                            earlyPose=readEarlyPosition(hints,released.image);
                         } catch(error) {
                             step.unavailable=String(error).slice(0,200);
                         } finally {
@@ -11524,7 +11540,7 @@ function createActOneAdapter(sessionId,options) {
                     var mp,regionalObservation=false;
                     if(request&&request.step==='actTwoField'){try{regionalObservation=actTwoRegionalObservationPlan(request,JSON.parse(file.readTextSync('act-two-field-request.json')));}catch(regionalReadError){regionalObservation=false;}}
                     if(inventoryUiOnly){mapDiagnostic={reason:'Inventory UI-only v1: map and orientation deliberately omitted',mode:'inventory-ui-only-v1'};}
-                    else if(afterWalk&&afterWalk.pauseAfterLanding===true&&pauseProtectionActive){
+                    else if(hints&&hints.pauseAfterLanding===true&&pauseProtectionActive){
                         mapDiagnostic={mode:'pause-after-landing',reason:'Landing verified; checking for menu only'};
                     }
                     else if(combatRetreatObservation){mapDiagnostic={reason:'Fixed combat retreat: localization omitted before verified arrival',mode:'combat-statue-retreat-v1'};}
@@ -11549,10 +11565,15 @@ function createActOneAdapter(sessionId,options) {
                             if(accepted) { navLastAcceptedPosition={x:accepted.x,y:accepted.y};pos={x:accepted.x,y:accepted.y,map:'Teyvat',cameraAngle:Number(cameraHere())}; }
                         }
                     } else {
-                        mp=adviser&&published&&frame===published.frameId+1&&
-                            locateNearby(published,rows,actOneHealth(healthRows),t0,positionHere);
-                        if(mp)mapDiagnostic={mode:'local-ground-match',anchorFrameId:published.frameId};
-                        else mp=positionHere();
+                        mp=null;
+                        if(sameFrame&&hints?.counter){
+                            mp=locateCounter(hints.counter,rows,actOneHealth(healthRows),t0,positionHere);
+                            if(mp)mapDiagnostic={mode:'local-counter-match',anchorFrameId:hints.counter.frameId};
+                        }else if(adviser&&published&&frame===published.frameId+1){
+                            mp=locateNearby(published,rows,actOneHealth(healthRows),t0,positionHere);
+                            if(mp)mapDiagnostic={mode:'local-ground-match',anchorFrameId:published.frameId};
+                        }
+                        if(!mp)mp=positionHere();
                         if(mp&&Number.isFinite(Number(mp.x))&&Number.isFinite(Number(mp.y))) pos={x:Number(mp.x),y:Number(mp.y),map:'Teyvat',cameraAngle:Number(cameraHere())};
                     }
                 } catch (mapError) { mapDiagnostic={reason:String(mapError&&mapError.message||mapError)}; }

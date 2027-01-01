@@ -131,12 +131,18 @@ async function observeStep(step, missionName='questStep', options={}) {
   }
   if(options.pngDelay)context.file.writeImageAsync=async()=>{now+=options.pngDelay;return true;};
   if(options.measuredWrite)context.file.writeImageWithTimingAsync=async()=>options.measuredWrite;
+  if(options.locateImage){
+    context.genshin.supportsCapturedMiniMap=true;
+    context.genshin.getPositionFromImage=options.locateImage;
+    context.genshin.getCameraOrientationFromImage=()=>0;
+    context.ActOneMission=require(path.join(packageDir,'mission.js'));
+  }
   vm.runInNewContext(source,context);
   const adapter=context.createActOneAdapter(7,options.adviser?{gpuAdviserIdentity:options.adviser.identity}:
     options.inventoryUiOnly?{inventoryUiOnlyV1:true}:undefined);
   if(!options.idle)adapter.beginMission({mission:missionName,step,session:'test',createdAt:2000000,...options.request});
   if(options.rotationEvent)adapter.events().push(options.rotationEvent);
-  const observation=await adapter.observe('test',66,options.published);
+  const observation=await adapter.observe('test',66,options.published,options.hints);
   if(options.adviser)return options.adviser.inspect(adapter,observation);
   return {bars:JSON.parse(JSON.stringify(observation.hud.enemyBars)),enemyScans,groundScans,
     observation:JSON.parse(JSON.stringify(observation))};
@@ -167,6 +173,47 @@ test('level-five enemy scan stays scoped away from Wolf entrance and unrelated q
 const groundRows=()=>[row('4015/4015',910,1000,100,25),row('E',1700,1015,30,20),row('UID: 693306810',1690,1050,180,25)];
 const groundOptions=()=>({rows:groundRows(),health:'4015/4015',map:{x:-1325.4,y:2565.19}});
 const measure=options=>observeStep(undefined,'observe',{...groundOptions(),...options});
+
+
+test('after talking to Katheryne, match the returning minimap near the verified counter', async () => {
+  const point={map:'Teyvat',x:-914.5,y:2233.24};
+  const counter={map:point,session:'test',frameId:50,timestamp:1998000,hud:{health:{current:4015,max:4015}}};
+  const scene={...groundOptions(),map:{...point,x:-914.22}};
+  const expectedUid = scene.rows.find(r=>r.text.startsWith('UID')).text.match(/\d+/)[0];
+
+  for (const [label, {change={}, anchor=counter, local=scene.map, searched=false}] of Object.entries({
+    success: {searched:true},
+    missed: {searched:true, local:null},
+    distant: {searched:true, local:{...point,x:-905}},
+    invalid: {searched:true, local:{x:NaN}},
+    exception: {searched:true, local:new Error('Map hidden')},
+    player: {change:{expectedUid:'000000001'}},
+    npc: {change:{talkTo:'Timaeus'}},
+    expired: {change:{deadlineMs:1000}},
+    prior: {change:{expectedFrameId:51}},
+    session: {anchor:{...counter,session:'another'}},
+    damaged: {anchor:{...counter,hud:{health:{current:4016,max:4016}}}},
+    ordinary: {anchor:null}
+  })) {
+    const calls=[];
+    const obs=await observeStep(undefined,'dialogue',{
+      ...scene,hints:{counter:anchor},
+      request:{talkTo:'Katheryne',expectedFrameId:49,createdAt:1980000,deadlineMs:60000,expectedUid,...change},
+      locateImage(image,map,...xy) {
+        assert.equal(image.width,1920);
+        assert.equal(map,'Teyvat');
+        calls.push(xy);
+        if(!xy.length)return scene.map;
+        if(local instanceof Error)throw local;
+        return local;
+      },
+      adviser:{identity:{expectedUid},files:{},inspect:(_adapter,frame)=>frame}
+    });
+    assert.deepEqual(calls,[...(searched?[[point.x,point.y]]:[]),...(label==='success'?[]:[[]])],label);
+    assert.equal(obs.map?.x,scene.map.x,label);
+    assert.equal(obs.timings.mapDiagnostic?.mode==='local-counter-match',label==='success',label);
+  }
+});
 
 test('check an account label first seen in the enlarged control strip',async()=>{
   for(const digits of ['000000001','000000002']){

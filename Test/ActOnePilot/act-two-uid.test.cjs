@@ -33,6 +33,29 @@ test('a camera command can recover its own missing ID from the same field image'
     ]);
     assert.deepEqual(numbers.map(r=>r.text),[field[0].text,id.text,other.text]);
 });
+test('keep the complete UID from the crop if the full view loses the U', () => {
+    const vm = require('node:vm');
+    const source = require.resolve('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js');
+    const ctx = vm.createContext({});
+    vm.runInContext(fs.readFileSync(source, 'utf8'), ctx);
+
+    // Both original boxes, including the 3x crop coordinates, at the tower.
+    const full = {text: 'ID: 000000001', x: 1696, y: 1047, width: 167, height: 30};
+    const crop = {text: 'UID:000000001', x: 9, y: 37, width: 530, height: 65};
+    const join = (...rows) => ctx.actOneMergeControlCropRows(rows, [crop], 1680, 1040);
+    const [complete] = join();
+    assert.equal(complete.text, crop.text);
+    assert.deepEqual(Array.from(join(full)), [complete]);
+
+    // Distinct account, distinct location, and no independent crop.
+    const different = {...full, text: 'ID: 000000002'};
+    for (const other of [different, {...full, width: 155}, {...full, y: 1040, height: 12}]) {
+        assert.equal(join(other).length, 2);
+    }
+    assert.equal(ctx.actOneCanonicalUidRows([full, complete]).length, 2);
+    assert.equal(join(full, different).length, 3);
+});
+
 test('only the crop loses the I in the UID label while fighting the tower guards',()=>{
  const vm=require('node:vm'),ctx=vm.createContext({});
  vm.runInContext(fs.readFileSync(require.resolve('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js'),'utf8'),ctx);

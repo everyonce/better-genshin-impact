@@ -410,7 +410,7 @@ function actTwoIndoorSafe(o,now,session){
 }
 // Collapse two readings of the same printed UID only when their boxes agree in the fixed HUD crop.
 function actOneCanonicalUidRows(rows,fullRows,img) {
-    var ids=(rows||[]).filter(function(r){return r&&typeof r.text==='string'&&r.x>1600&&r.y>1020&&/^(?:UI?D)?[: ]*[0-9]{9,10}$/.test(String(r.text||'').trim());});
+    var ids=(rows||[]).filter(function(r){return r&&typeof r.text==='string'&&r.x>1600&&r.y>1020&&/^(?:UI?D|ID)?[: ]*[0-9]{9,10}$/.test(String(r.text||'').trim());});
     if(ids.length!==2)return rows;
     // A split label can leave its colon on the digits row at the guild desk.
     // The two reads of the same label can differ by one space after the colon.
@@ -435,6 +435,15 @@ function actOneCanonicalUidRows(rows,fullRows,img) {
             crop.height<=18&&bare.height>=1.5*crop.height)return rows.filter(r=>r!==crop);
     }
     var independent=Array.isArray(fullRows)&&(fullRows.includes(a)!==fullRows.includes(b));
+    // In the full view of the camp fight the box started at "ID:".
+    // Keep the complete "UID:" read from the separate magnified crop.
+    if(independent&&named&&!fullRows.includes(named)){
+        const full=named===a?b:a;
+        const clipped=/^ID: *([0-9]{9,10})$/.exec(full.text.trim());
+        const complete=/^UID: *([0-9]{9,10})$/.exec(named.text.trim());
+        if(clipped&&complete&&clipped[1]===complete[1]&&named.x>=1680&&
+            full.x-named.x>=7&&full.x-named.x<=20&&edge<=5)return rows.filter(r=>r!==full);
+    }
     if(bare&&named&&Math.min(bare.x,named.x)>=1680&&bare.x-named.x>=15&&bare.x-named.x<=72){
         const number=bareDigits.exec(bare.text.trim())[1];
         if(named.text.trim().replace(/^UID[: ]+/,'')===number){

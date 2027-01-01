@@ -540,6 +540,7 @@ class LauncherTests(unittest.TestCase):
         plan = json.loads(original)
         def broker(root, argv, work_dir, python_exe, timeout, job_dir, output_limit):
             fixture.config = launcher.read(argv[-2])
+            self.assertEqual(fixture.config['expectedGame'], fixture.game)
             retained = fixture.config['splitRoutes']
             self.assertEqual(len(retained), 1)
             self.assertEqual(Path(retained[0]['path']).read_bytes(), original)
@@ -555,11 +556,22 @@ class LauncherTests(unittest.TestCase):
             return dict(returnCode=result['exitCode'], timedOut=False)
         args, dependencies = self.console(fixture, broker)
         args.route = [specimen]
-        result = launcher.run(args, expected_owner=fixture.owner, dependencies=dependencies)
+        result = launcher.run(args, expected_owner=fixture.owner, expected_game=fixture.game,
+                              dependencies=dependencies)
         self.assertEqual(result['status'], 'arrived', result)
         self.assertEqual(fixture.commands, ['startPilot', 'stopPilot'])
         self.assertEqual(len(fixture.calls), 5)
         self.assertEqual({r[r.index('--session') + 1] for r in fixture.calls}, {'new-owned'})
+
+    def test_refuse_lookalike_game_before_sending_any_input(self):
+        """Matching the patrol is insufficient when the checkpoint came from an earlier process."""
+        f = Fixture(self.root)
+        f.config['patrolGame'] = f.game
+        f.config['expectedGame'] = dict(f.game, startedFileTime=f.game['startedFileTime'] - 1)
+        result = f.worker()
+        self.assertIn('game lifetime changed', result['error'])
+        self.assertEqual(f.commands, [])
+        self.assertEqual(f.calls, [])
 
     def test_mixed_sources_keep_short_bytes_and_verify_each_reference_to_a_long_source(self):
         fixture = Fixture(self.root)

@@ -556,10 +556,14 @@ def run_worker(config, *, control, rdp, execute=execute_route, game_probe=foregr
         root = rdp.exchange('status', root_expected['processId'], root_expected['windowsSessionId'])
         select_owner(dict(instances=[root, status()], unavailable=[]), expected_owner=config['owner'])
         game = state['game'] = game_probe(app, expected['windowsSessionId'])
-        prior_game = config.get('patrolGame') or (config.get('resumedDefeat') or {}).get('game')
-        if prior_game:
-            require(all(game.get(k) == prior_game[k] for k in ('processId','windowsSessionId','startedFileTime','executable','hwnd')),
-                    'The game lifetime changed since the last verified run.')
+        # Check every caller’s game identity before starting the pilot.
+        prior_games = (config.get('expectedGame'), config.get('patrolGame'),
+                       (config.get('resumedDefeat') or {}).get('game'))
+        identity = ('processId', 'windowsSessionId', 'startedFileTime', 'executable', 'hwnd')
+        for prior in prior_games:
+            if prior is not None:
+                require(all(k in prior and k in game and prior[k] == game[k] for k in identity),
+                        'The game lifetime changed since the last verified run.')
         if config.get('resumedDefeat'):
             state['resumedDefeat'] = config['resumedDefeat']['evidence']
         not_stopped()
@@ -1273,8 +1277,8 @@ def resume_defeated_route(directory, expected_uid, route_cli):
     return first, paths[1:], proof, pin
 
 
-def run(args, *, expected_owner=None, dependencies=None):
-    """Console API also used by an opt-in caller retaining its original authenticated owner pair."""
+def run(args, *, expected_owner=None, expected_game=None, dependencies=None):
+    """Keep a checkpoint-bound caller on the same RDP host, BetterGI and game."""
     rdp, _, route_cli = helpers() if dependencies is None else dependencies
     recovered = None
     if getattr(args, 'resume_after_defeat', None):
@@ -1381,6 +1385,8 @@ def run(args, *, expected_owner=None, dependencies=None):
     if getattr(args, 'patrol_laps', 0):
         config.update(patrolLaps=args.patrol_laps, patrolGame=args.patrol_game,
                       patrolPath=getattr(args, 'patrol_path', 'waypoints'))
+    if expected_game is not None:
+        config['expectedGame'] = expected_game
     if recovered is not None:
         config['resumedDefeat'] = recovered
     if runtime is not None:

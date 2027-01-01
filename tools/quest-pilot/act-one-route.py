@@ -1121,16 +1121,42 @@ def tower_guards_in_melee(position, bars):
     return platform == 1 and nearby > 0
 
 
+def kaeya_melee_target(bar):
+    """Match the targets Kaeya can follow in a regular overworld fight."""
+    fields = ('x', 'y', 'width', 'height', 'rectangularity')
+    if not isinstance(bar, dict) or not all(type(bar.get(k)) in (int, float) for k in fields):
+        return False
+    x, y, w, h, fill = (bar[k] for k in fields)
+    return (350 <= x <= 1600 and 200 <= y <= 850 and 16 <= w <= 300
+            and 3 <= h <= 20 and w >= 3.5 * h and 0.8 <= fill <= 1.05)
+
+
+def at_hill_camp(source):
+    """Is Kaeya in the clearing around the Thousand Winds hut?"""
+    if source['hud'].get('health', {}).get('max') != 4015:
+        return False
+    pos = source.get('map') or {}
+    x, y = pos.get('x'), pos.get('y')
+    return (pos.get('map') == 'Teyvat'
+            and all(type(n) in (int, float) and math.isfinite(n) for n in (x, y))
+            and math.hypot(x + 1478.27, y - 2195.04) <= 35)
+
+
 def ground_scan_has_combat_pack(source, now_ms):
     """Count accepted hostiles separately from the image components the detector considered."""
     hud = source['hud']
     bars = hud['enemyBars']
     diagnostic = hud.get('enemyBarDiagnostic', {})
-    if not isinstance(diagnostic, dict) or diagnostic.get('overloaded') or not 1 <= len(bars) <= 4:
+    if not isinstance(diagnostic, dict) or diagnostic.get('overloaded') or not 1 <= len(bars) <= 5:
         return False
+    # The hut has a mix of enemies by the pot and up on the steps.
+    if len(bars) > 3 and at_hill_camp(source):
+        if (not isinstance(diagnostic.get('fieldCandidates'), list)
+                or not all(kaeya_melee_target(bar) for bar in bars)):
+            return False
     # The tower respawns as three melee enemies plus the platform archer.
     # Native camp combat handles four bars on this firing lane.
-    if len(bars) == 4:
+    elif len(bars) == 4:
         p = source.get('map') or {}
         if (not isinstance(diagnostic.get('fieldCandidates'), list)
                 or not all(type(p.get(k)) in (int,float) and math.isfinite(p[k]) for k in ('x','y'))
@@ -1139,6 +1165,8 @@ def ground_scan_has_combat_pack(source, now_ms):
         if not any(close_camp_target(b) for b in bars) and not (
                 len(diagnostic['fieldCandidates']) == len(bars) and tower_guards_in_melee(p, bars)):
             return False
+    elif len(bars) > 3:
+        return False
     # The full-width detector records its candidates before level/shape rejection. When that
     # list is absent, retain the old exact-count contract for older observations.
     candidates = diagnostic.get('fieldCandidates', bars)

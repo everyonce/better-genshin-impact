@@ -59,9 +59,15 @@
   return (o&&o.hud&&o.hud.enemyBars||[]).filter(b=>[b.x,b.y,b.width,b.height,b.rectangularity].every(Number.isFinite)&&b.x>=350&&b.x<=1600&&b.y>=(ambush?30:200)&&b.y<=(ambush?900:850)&&b.width>=16&&b.width<=300&&b.height>=3&&b.height<=20&&b.width/b.height>=3.5&&b.rectangularity>=0.8&&b.rectangularity<=1.05);
  }
  // Explicit untracked field combat requires every measured bar to qualify.
+ // At Thousand Winds, the hilichurls by the cooking pot can join
+ // the ones on the hut steps. Kaeya can fight all five here.
+ function atHillCamp(p) {
+  return p?.map === 'Teyvat' && Number.isFinite(p.x) && Number.isFinite(p.y) &&
+    Math.hypot(p.x + 1478.27, p.y - 2195.04) <= 35;
+ }
  function fieldPack(o){
   const h=o&&o.hud,bars=h&&h.enemyBars,n=targets(o).length;
-  return !!(Array.isArray(bars)&&n>=1&&n<=3&&bars.length===n&&Array.isArray(h.objectives)&&h.objectives.every(t=>typeof t==='string'&&!t.trim()));
+  return !!(Array.isArray(bars)&&n>=1&&(n<=3||n<=5&&h.health?.max===4015&&atHillCamp(o.map))&&bars.length===n&&Array.isArray(h.objectives)&&h.objectives.every(t=>typeof t==='string'&&!t.trim()));
  }
  // The route's threat observation can only request a new independently measured engine capture.
  function worldEntry(o,request,now,original,towerCandidate,first){

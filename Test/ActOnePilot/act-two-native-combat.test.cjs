@@ -441,3 +441,33 @@ test('a route with eight distant samples cannot equate spent walk budget with me
  assert.equal(h.runs,0);assert.equal(r.approachBudget.steps,8);
  assert.match(r.error,/outside measured attack range/);
 });
+
+test('the hut guards can join the cooking group in one fight', () => {
+    // Kaeya's view as he entered the Thousand Winds camp.
+    const view = packFrame(1);
+    Object.assign(view.map, {x: -1486.04, y: 2178.11});
+    view.hud.health = {current: 3849, max: 4015};
+    view.hud.enemyBars = [
+        {x: 416.5, y: 581, width: 69, height: 4, rectangularity: 0.985},
+        {x: 735, y: 530, width: 62, height: 6, rectangularity: 0.982},
+        {x: 565, y: 494.5, width: 66, height: 5, rectangularity: 0.969},
+        {x: 1237.5, y: 494, width: 63, height: 4, rectangularity: 0.984}
+    ];
+
+    const canFight = o => native.encounter(o, 1000, 'test', () => true, false, true);
+    assert.ok(canFight(view));
+    view.hud.enemyBars.push({...view.hud.enemyBars[0], x: 1100});
+    assert.ok(canFight(view));
+
+    for (const change of [
+        o => o.hud.health.current = 3400,
+        o => o.hud.groundControls = false,
+        o => o.hud.enemyBars[1].x = 1700,
+        o => o.map.x += 100,
+        o => o.hud.enemyBars.push({...o.hud.enemyBars[0], x: 900})
+    ]) {
+        const other = structuredClone(view);
+        change(other);
+        assert.equal(!!canFight(other), false);
+    }
+});

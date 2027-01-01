@@ -2750,6 +2750,34 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             sample['hud']['enemyBarObservation']['candidateCount'] += 1
             self.assertEqual(phase(sample, True), 'wait')
 
+
+    def test_kaeya_can_engage_the_cooking_group_with_the_hut_guards(self):
+        now = self.clock.milliseconds()
+        scene = controller_scene(objective='', enemies=True)
+        scene['timestamp'] = now
+        scene['map'].update(x=-1485.42, y=2178.89)
+        hud = scene['hud']
+        hud['health'].update(max=4015, current=3820)
+        hud['enemyBars'] = [dict(x=1200-150*i, y=530, width=62, height=6, rectangularity=.98)
+                            for i in range(5)]
+        record_ground_scan(scene)
+
+        def phase():
+            return route_tool.route_phase(scene, '693306810', [route_tool.EXPLORATION_OBJECTIVE],
+                allow_dialogue=False, journal_resume=False, now_ms=now, allow_field_combat=True)[0]
+
+        hud['enemyBarDiagnostic'] = {'fieldCandidates': hud['enemyBars']}
+        self.assertEqual(phase(), 'fieldCombat')
+
+        scene['map']['y'] += 100
+        self.assertEqual(phase(), 'wait')
+        scene['map']['y'] -= 100
+        hud['enemyBars'][0]['x'] = 1700
+        self.assertEqual(phase(), 'wait')
+        hud['enemyBars'][0]['x'] = 1200
+        del hud['enemyBarDiagnostic']
+        self.assertEqual(phase(), 'wait')
+
     def test_smaller_guards_reach_kaeya_below_the_platform(self):
         fixture = Path(__file__).with_name('fixtures') / 'gate-guards-joining.json'
         fields = json.loads(fixture.read_text(encoding='utf-8'))[-2:]

@@ -1,0 +1,32 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1306.44,
+    "y": 2082.75,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1312.52,
+      "y": 2072.41
+    },
+    {
+      "map": "Teyvat",
+      "x": -1318.61,
+      "y": 2062.07
+    },
+    {
+      "map": "Teyvat",
+      "x": -1324.69,
+      "y": 2051.72
+    },
+    {
+      "map": "Teyvat",
+      "x": -1328.24,
+      "y": 2045.69
+    }
+  ],
+  "provenance": "Look for another fight in the field southeast of the roadside camp."
+}

@@ -1,0 +1,32 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1306.44,
+    "y": 2082.75,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1301.37,
+      "y": 2091.37
+    },
+    {
+      "map": "Teyvat",
+      "x": -1296.8066,
+      "y": 2099.1292
+    },
+    {
+      "map": "Teyvat",
+      "x": -1307,
+      "y": 2097.3
+    },
+    {
+      "map": "Teyvat",
+      "x": -1314.25,
+      "y": 2093.9619140625
+    }
+  ],
+  "provenance": "From the edge of the field, return by the clearing to the archer's barrels."
+}

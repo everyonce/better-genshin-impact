@@ -429,3 +429,21 @@ test('Kaeya uses the last pan to line up his next one', async () => {
         assert.deepEqual(await turn(change), [-153, -84]);
     }
 });
+
+test('swing when a hilichurl is already beside Kaeya at the hut', async()=>{
+    const map = {"x":-1486.509765625,"y":2176.5087890625,"map":"Teyvat","cameraAngle":268};
+    const close = {"x":710.5,"y":578.5,"width":47,"height":9,"rectangularity":0.9633152173913043};
+
+    const approach = (bar=close, pos=map) => native.approachFieldTarget({
+        map:pos, timestamp:1, frameId:1, hud:{enemyBars:[bar], health:{current:3965, max:4015}}
+    }, {
+        pack:true, origin:pos, encounterDeadline:30000, now:()=>1,
+        checkStop(){}, eligible:()=>true, approachBudget:{steps:0,turns:0},
+        cameraDelta:()=>-110, turn:()=>{ throw new Error('turn'); }
+    });
+
+    assert.equal((await approach()).frameId, 1);
+    await assert.rejects(approach({...close, height:7}), /turn/);
+    await assert.rejects(approach({...close, y:400}), /turn/);
+    await assert.rejects(approach(close, {...map, y:2100}), /turn/);
+});

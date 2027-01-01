@@ -460,6 +460,10 @@
    const inReach=(api.pack&&bar.damageTrail)||bar.height>=8||bar.y>=620||
     (routeApproach&&bar.y>=490&&bar.height>=4);
    if(dx===0&&(inReach||!routeApproach&&steps>=4))return current;
+   // He can swing at an enemy beside him even while the camera is
+   // turning. Require a substantial nearby bar at his height.
+   if (api.pack && atHillCamp(current.map) && bar.height >= 8 &&
+       Math.hypot((bar.x - 960) / 360, (bar.y - 610) / 120) <= 1) return current;
    if (routeApproach && dx === 0 && steps >= 8) {
     if (!canSettle || steps !== 8 || !almostWithinReach(current, bar))
      throw new Error('Field target stayed outside measured attack range');

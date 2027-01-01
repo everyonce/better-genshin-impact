@@ -1727,6 +1727,16 @@ function actOneMergeControlCropRows(fullRows, cropRows, x, y, img) {
     });
     return uidAdded?actOneCanonicalUidRows(merged,fullRows,img):merged;
 }
+
+// Katheryne leaves the account label on screen alongside E and Q. The usual
+// strip cuts through the digits. Anchor the same 80-row read to the bottom
+// here and use the existing pixel check if the two account boxes disagree.
+function actOneReadSkillPrompts(img, rows, request, scaledRows) {
+  var guildExit = request?.step === 'explorationWaypointRelook' && request.lookTowardGuildExit === true;
+  var top = guildExit ? 1000 : 985;
+  var controls = scaledRows(img, 1520, top, 390, 80);
+  return actOneMergeControlCropRows(rows, controls, 1520, top, guildExit ? img : undefined);
+}
 // OCR sometimes misses both skill labels while leaving Mondstadt through the gate.
 // The two samples contain only the 19 x 19 interiors of E and Q from a walking
 // frame on SIREN. Check both keys to distinguish walking from climbing or aiming.
@@ -12080,8 +12090,7 @@ function createActOneAdapter(sessionId,options) {
                             readWalkingKeys(img,rows,pos,hp,request,readCorner,scaledRows);
                         if(walkingKeys)rows=walkingKeys;
                         else {
-                            var controlLocal = scaledRows(img, 1520, 985, 390, 80);
-                            rows = actOneMergeControlCropRows(rows, controlLocal, 1520, 985);
+                            rows = actOneReadSkillPrompts(img, rows, request, scaledRows);
                         }
                     }
                     if (bowControlRequested) {

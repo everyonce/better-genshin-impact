@@ -424,3 +424,16 @@ test('look downhill after defeating the archer on the steps', () => {
     assert.equal(look([...parts, {...parts[0], x:1500, width:54, rectangularity:.95}]), null);
     assert.equal(look(parts.map(p => p.y > 700 ? p : {...p, rectangularity:.9})), null);
 });
+
+test('turn back toward the clearing from the steps', () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+    const hut = {map:'Teyvat', x:-1478.27, y:2195.04};
+    const view = {map:{...hut, x:-1478.71, y:2201.26, cameraAngle:138}};
+    const bearing = ctx.actOneHutBearing(view, hut);
+    assert.equal(bearing.side, 'left');
+    assert.equal(Math.round(bearing.heading), 71);
+
+    view.map.y = hut.y - 4;
+    assert.equal(ctx.actOneHutBearing(view, hut), null);
+});

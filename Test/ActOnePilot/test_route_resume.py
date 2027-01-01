@@ -3189,11 +3189,17 @@ class GuardedPilotProtocolTests(unittest.TestCase):
         (self.root / 'observation.json').write_text(json.dumps(source), encoding='utf-8')
         self.source = source
 
+    def test_look_downhill_from_the_steps(self):
+        self.check_hut_camera_request(x=-1478.71, y=2201.26, cameraAngle=138)
+
     def test_look_toward_the_hut_reaches_the_request_file_after_revalidation(self):
+        self.check_hut_camera_request(x=-1496, cameraAngle=309.5)
+
+    def check_hut_camera_request(self, **pose):
         hut = dict(map='Teyvat', x=-1478.27, y=2195.04)
         self.source = controller_scene(objective='')
         self.source.update(timestamp=self.clock.milliseconds(),
-                           map=dict(hut, x=-1496, cameraAngle=309.5))
+                           map=dict(hut, **pose))
         record_ground_scan(self.source)
         scan = self.source['hud']['enemyBarObservation']
         scan.update(state='ambiguous', candidateCount=2, acceptedCount=0,

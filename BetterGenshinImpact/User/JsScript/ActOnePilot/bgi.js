@@ -1108,11 +1108,22 @@ function actOneFieldArrowSide(o, request, now) {
 
 // The route already names the clearing we're headed for. If the camera
 // gets turned away during a fight, use the minimap to look back.
+function actOneHutFocus(here, hut) {
+    // From the steps the hut waypoint is almost underfoot.
+    // Look back into the clearing along the path we just walked.
+    const bend = {x:-1486.92, y:2176.88};
+    const dx = here.x - hut.x, dy = here.y - hut.y;
+    const pastClearing = dx * (hut.x - bend.x) + dy * (hut.y - bend.y) > 0;
+    if (pastClearing && Math.hypot(dx, dy) < 8) return bend;
+    return hut;
+}
+
 function actOneHutBearing(view, hut) {
     const p = view?.map;
     if (hut?.map !== 'Teyvat' || hut.x !== -1478.27 || hut.y !== 2195.04 ||
         p?.map !== hut.map || !Number.isFinite(p.cameraAngle)) return null;
-    const dx = p.x - hut.x, dy = p.y - hut.y, distance = Math.hypot(dx, dy);
+    const focus = actOneHutFocus(p, hut);
+    const dx = p.x - focus.x, dy = p.y - focus.y, distance = Math.hypot(dx, dy);
     if (!(distance >= 8 && distance <= 35)) return null;
     const heading = Math.atan2(dy, dx) * 180 / Math.PI;
     const relative = ((heading - p.cameraAngle) % 360 + 540) % 360 - 180;

@@ -1863,12 +1863,23 @@ def field_entry_arrow(source, session, expected_uid, now_ms):
             and source['hud']['enemyBarObservation']['candidateCount'] == 1)
 
 
+def hut_focus(here, hut):
+    """Look back along the final approach once we've gone up the steps."""
+    bend = dict(x=-1486.92, y=2176.88)
+    dx, dy = here['x'] - hut['x'], here['y'] - hut['y']
+    past_clearing = dx * (hut['x'] - bend['x']) + dy * (hut['y'] - bend['y']) > 0
+    if past_clearing and math.hypot(dx, dy) < 8:
+        return bend
+    return hut
+
+
 def look_toward_hut(source, session, expected_uid, now_ms, points):
     """Find the fight again if a hit turned Kaeya away from his destination."""
     if not ENCOUNTERS.hill_camp_destination(points) or not ready_to_find_enemy(source, session, expected_uid, now_ms):
         return None
     here, hut = source['map'], points[-1]
-    dx, dy = here['x'] - hut['x'], here['y'] - hut['y']
+    focus = hut_focus(here, hut)
+    dx, dy = here['x'] - focus['x'], here['y'] - focus['y']
     if not 8 <= math.hypot(dx, dy) <= 35:
         return None
     turn = (math.degrees(math.atan2(dy, dx)) - here['cameraAngle'] + 180) % 360 - 180

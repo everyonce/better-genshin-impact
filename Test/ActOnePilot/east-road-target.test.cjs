@@ -566,3 +566,24 @@ test('dodge on the next stride if the wind hurt Kaeya and stopped his approach',
         (a,b,limit) => limit.dashUsed = true
     ]) assert.deepEqual(await steps(stuck, change), [null,null]);
 });
+
+test('use Frostgnaw as the nearby archer retreats to one side', async()=>{
+    const map = {"x":-1487.15234375,"y":2193.8525390625,"map":"Teyvat","cameraAngle":250.5};
+    const near = {"x":1243,"y":500.5,"width":90,"height":7,"rectangularity":0.9794007490636704};
+
+    function approach(bar=near, ready=0, location=map) {
+        const scene = {map:location, frameId:13, hud:{enemyBars:[bar]}};
+        return native.approachFieldTarget(scene, {
+            pack:true, encounterDeadline:30000, eligible:()=>true, checkStop(){},
+            approachBudget:{turns:2, steps:4, frostgnawReadyAt:ready},
+            cameraDelta:acquisition.cameraDelta, now:()=>1000,
+            turn:()=>{throw Error('face the archer');}
+        });
+    }
+    assert.equal((await approach()).frameId, 13);
+    assert.equal((await approach({...near, x:1920-near.x})).frameId, 13);
+    await assert.rejects(approach(near, 2000), /face the archer/);
+    await assert.rejects(approach({...near, width:65}), /face the archer/);
+    await assert.rejects(approach({...near, y:300}), /face the archer/);
+    await assert.rejects(approach(near, 0, {...map, x:-1250}), /face the archer/);
+});

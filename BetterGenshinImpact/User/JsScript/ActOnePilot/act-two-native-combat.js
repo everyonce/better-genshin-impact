@@ -367,6 +367,7 @@
     const before=current,turn={actionId:api.actionId(index),beforeFrameId:before.frameId,beforeHealth:before.hud.health,beforeBars:close.length?close:targets(before),startedAt:api.now(),nativeAttempted:true,nativeReturned:false};turns.push(turn);
     if(closeWitness!==undefined)turn.closeWitnessFrameId=closeWitness;
     try{Object.assign(turn,await api.run(before,index));}catch(e){turn.error=String(e&&e.message||e);throw e;}finally{turn.finishedAt=api.now();}
+    if (atHillCamp(before.map)) scope.approachBudget.frostgnawReadyAt = turn.finishedAt + 6000;
     await api.sleep(150);current=await api.observe();
     if(!current||current.session!==before.session||!Number.isInteger(current.frameId)||current.frameId<=before.frameId)throw new Error('Field rotation needs a new observation');
     turn.afterFrameId=current.frameId;turn.afterHealth=current.hud&&current.hud.health;turn.afterBars=targets(current);
@@ -539,6 +540,12 @@
    // turning. Require a substantial nearby bar at his height.
    if (api.pack && atHillCamp(current.map) && bar.height >= 8 &&
        Math.hypot((bar.x - 960) / 360, (bar.y - 610) / 120) <= 1) return current;
+   // Try Frostgnaw before the archer can retreat any farther to
+   // the side. Limit this wider reach to one attempt per cooldown
+   // during this exchange. Check damage as for every other rotation.
+   if (routeApproach && atHillCamp(current.map) && bar.height >= 6 && bar.width >= 80 &&
+       Math.hypot((bar.x - 960) / 425, (bar.y - 550) / 180) <= 1 &&
+       api.now() >= (api.approachBudget?.frostgnawReadyAt ?? 0)) return current;
    if (routeApproach && dx === 0 && steps >= 8) {
     if (!canSettle || steps !== 8 || !almostWithinReach(current, bar))
      throw new Error('Field target stayed outside measured attack range');

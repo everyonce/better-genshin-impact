@@ -1313,12 +1313,17 @@ function actOneJoinStatueGuide(rows) {
 }
 // A panel-only request binds the original account and the recorded third Kaeya card.
 // These are legacy completed-observation wall times, not native AgentStream QPC ages.
-function actOneStatuePanelRecoveryReady(o,now,session,empty) {
+function actOneStatuePanelRecoveryReady(o, now, session, empty) {
+    const amount = actOneRestorativePower(o, now, session);
+    return empty === true ? amount === 0 : amount > 0;
+}
+
+function actOneRestorativePower(o,now,session) {
     var h=o&&o.hud,rows=o&&o.ocr;
     if(!o||o.session!==session||!Number.isInteger(o.frameId)||o.frameId<1||!Number.isFinite(now)||
        !Number.isFinite(o.timestamp)||now<o.timestamp||now-o.timestamp>1000||o.map!==null||!h||
        h.world!==false||h.journal!==false||h.bigMap!==false||h.choice!==false||h.dialogueReady!==false||
-       h.auto!==false||h.climbing!==false||!Array.isArray(rows))return false;
+       h.auto!==false||h.climbing!==false||!Array.isArray(rows))return null;
     function one(predicate){return rows.filter(predicate).length===1;}
     if(!one(function(r){return /^(?:UID)?[: ]*693306810$/.test(String(r.text||'').trim())&&r.x>1600&&r.y>1030;})||
        !one(function(r){
@@ -1328,17 +1333,17 @@ function actOneStatuePanelRecoveryReady(o,now,session,empty) {
            return text==='In combat '+guide && [r.x,r.y,r.width,r.height].every(Number.isFinite) &&
                r.x>=10 && r.x<=65 && r.y>=15 && r.y<=70 && r.width>=650 && r.width<=850 && r.height>=18 && r.height<=55;
        })||
-       !one(function(r){return /^Statue.s Blessing$/.test(String(r.text||'').trim())&&r.x>1400&&r.y<100;}))return false;
+       !one(function(r){return /^Statue.s Blessing$/.test(String(r.text||'').trim())&&r.x>1400&&r.y<100;}))return null;
     var cards=rows.filter(function(r){return /^Lv\.?\s*[1-9][0-9]?$/.test(String(r.text||'').trim())&&
         [r.x,r.y,r.width,r.height].every(Number.isFinite)&&r.x>=430&&r.x<=510&&
         r.y>=210&&r.y<=255&&r.width>=30&&r.width<=90&&r.height>=15&&r.height<=40;});
-    if(cards.length!==1||!/^Lv\.?\s*20$/.test(String(cards[0].text||'').trim()))return false;
+    if(cards.length!==1||!/^Lv\.?\s*20$/.test(String(cards[0].text||'').trim()))return null;
     var power=rows.filter(function(r){return /^Restorative Power:/.test(String(r.text||'').trim());});
-    if(power.length!==1)return false;
+    if(power.length!==1)return null;
     var r=power[0],literal=/^Restorative Power:\s*([0-9]{1,5})\s*\/\s*10000$/.exec(String(r.text||'').trim()),
         amount=literal?Number(literal[1]):actOneStatueAlternativePower(rows);
-    return Number.isFinite(amount)&&(empty===true?amount===0:amount>0)&&amount<=10000&&[r.x,r.y,r.width,r.height].every(Number.isFinite)&&
-        r.x>=1380&&r.x<=1420&&r.y>=580&&r.y<=630&&r.width>=450&&r.width<=530&&r.height>=20&&r.height<=50;
+    return Number.isFinite(amount)&&amount>=0&&amount<=10000&&[r.x,r.y,r.width,r.height].every(Number.isFinite)&&
+        r.x>=1380&&r.x<=1420&&r.y>=580&&r.y<=630&&r.width>=450&&r.width<=530&&r.height>=20&&r.height<=50 ? amount : null;
 }
 // Only these two Statue requests may recognize the retained, geometrically bounded Auto OCR alias.
 function actOneStatueDialogueScope(request) {
@@ -7768,6 +7773,7 @@ function createActOneAdapter(sessionId,options) {
                 },
                 kaeya: o => panel(o, false) && {x: 478, y: 160},
                 empty: o => panel(o, true),
+                power: o => actOneRestorativePower(o, Date.now(), session),
                 press: (key, frame, guard) => boundedKey(key, 60, frame, guard),
                 select: async (target, guard) => {
                     const event = {type: 'healKaeya', frameId: lastObservation.frameId, startedAt: Date.now()};

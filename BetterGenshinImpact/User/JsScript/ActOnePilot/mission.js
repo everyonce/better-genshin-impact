@@ -1310,7 +1310,8 @@ var ActOneMission = (function () {
             }
             check(atStatue);
             result.before = current.frameId;
-            if (current.hud.health.current < current.hud.health.max) {
+            const maxHp = current.hud.health.max, missing = maxHp - current.hud.health.current;
+            if (missing > 0) {
                 await press('VK_F', atStatue);
                 await expect(o => api.intro(o) || api.blessing(o), 'the statue dialogue');
                 check(o => api.intro(o) || api.blessing(o));
@@ -1318,11 +1319,19 @@ var ActOneMission = (function () {
 
                 // Spend only the statue's own restorative power on Kaeya.
                 check(o => api.kaeya(o) || api.empty(o));
-                if (api.empty(current)) result.reason = 'The statue has no restorative power left';
-                else {
+                // The statue heals in increments of 10% of max HP. Stop
+                // as soon as he's topped up, or if a click had no effect.
+                let power = api.power(current);
+                const available = power;
+                for (let i = 0; i < Math.ceil(missing / (maxHp * .1)) && power > 0; i++) {
                     await select(api.kaeya);
                     await expect(o => api.kaeya(o) || api.empty(o), 'the panel after healing');
+                    const remaining = api.power(current);
+                    if (remaining === null || remaining >= power) break;
+                    power = remaining;
+                    if (available - power >= missing) break;
                 }
+                if (power === 0) result.reason = 'The statue has no restorative power left';
                 await press('VK_ESCAPE', o => api.kaeya(o) || api.empty(o));
                 await expect(atStatue, 'Kaeya again beside the statue');
             }

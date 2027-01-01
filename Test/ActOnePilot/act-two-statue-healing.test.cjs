@@ -155,11 +155,11 @@ test('injured Kaeya can walk from the island landing to the lake statue', () => 
     }
 });
 
-async function visitLake({stillInjured, empty, anotherIsland} = {}) {
+async function visitLake({stillInjured, empty, anotherIsland, startHp = 3315} = {}) {
     const session = 'lake', uid = '693306810';
     const request = {session, expectedUid: uid, createdAt: 1000, expectedFrameId: 0, step: 'receiveStarfellBlessing'};
     const actions = [];
-    let scene = 'field', health = 3315, n = 0, latest, now = 1000;
+    let scene = 'field', health = startHp, power = empty ? 0 : 10000, n = 0, latest, now = 1000;
 
     function observe() {
         const stamp = {session, frameId: ++n, capturedAt: now};
@@ -187,6 +187,7 @@ async function visitLake({stillInjured, empty, anotherIsland} = {}) {
                 openPanel: () => { actions.push('Blessing'); scene = 'panel'; return capture(); },
                 kaeya: o => o.scene === 'panel' && !empty && {x: 478, y: 160},
                 empty: o => o.scene === 'panel' && empty,
+                power: () => power,
                 press(key, frame, guard) {
                     guard(); assert.equal(frame, latest.frameId);
                     actions.push(key); scene = key === 'VK_F' ? 'choices' : 'field';
@@ -194,7 +195,11 @@ async function visitLake({stillInjured, empty, anotherIsland} = {}) {
                 select(point, guard) {
                     guard(); assert.deepEqual(point, {x: 478, y: 160});
                     actions.push('Kaeya');
-                    if (!stillInjured) health = 4015;
+                    if (!stillInjured) {
+                        const restored = Math.min(power, 4015 - health, 401);
+                        health += restored;
+                        power -= restored;
+                    }
                 }
             }, capture);
         }
@@ -202,16 +207,21 @@ async function visitLake({stillInjured, empty, anotherIsland} = {}) {
     return {actions, result};
 }
 
-test('one portrait click is enough if the lake statue heals Kaeya', async () => {
+test('stay at the statue for as many increments as Kaeya needs', async () => {
     const {actions, result} = await visitLake();
-    assert.deepEqual(actions, ['VK_F', 'Blessing', 'Kaeya', 'VK_ESCAPE']);
+    assert.deepEqual(actions, ['VK_F', 'Blessing', 'Kaeya', 'Kaeya', 'VK_ESCAPE']);
     assert.equal(result.healed, true);
+
+    const shortfall = await visitLake({startHp:3716});
+    assert.equal(shortfall.result.healed, true);
+    assert.equal(shortfall.actions.filter(a => a === 'Kaeya').length, 1);
 });
 
 test('the route cannot leave on the strength of a panel click', async () => {
     for (const options of [{stillInjured: true}, {empty: true}, {anotherIsland: true}]) {
         const {actions, result} = await visitLake(options);
         assert.equal(result.healed, false);
+        if (options.stillInjured) assert.equal(actions.filter(a => a === 'Kaeya').length, 1);
         if (options.empty) assert.deepEqual(actions, ['VK_F', 'Blessing', 'VK_ESCAPE']);
         if (options.anotherIsland) assert.deepEqual(actions, []);
     }

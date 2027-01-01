@@ -12,7 +12,8 @@ namespace BetterGenshinImpact.EnglishTest;
 /// Exercises BetterGI’s native matcher on the recorded tracker crops.
 /// The first two show a teleporter misread as “C”. The third is real
 /// quest text. The next four show the Guild emblem misread
-/// as “4”, “a” and twice as “Q”. The final crop shows an idle gate.
+/// as “4”, “a” and twice as “Q”. The final pair show the gate at idle
+/// and just after a camera reset with the journal button over the hillside.
 /// </summary>
 public sealed class TrackerLandmarkTests : IDisposable
 {
@@ -39,7 +40,9 @@ public sealed class TrackerLandmarkTests : IDisposable
         /// <summary>Second Q, seen while checking the street before a camera turn.</summary>
         RefusedCameraTurn,
         /// <summary>Stationary gate view that read as U on the ninth walk.</summary>
-        IdleGate
+        IdleGate,
+        /// <summary>The journal button misread as “Ei” after the sixth patrol.</summary>
+        AfterGateReset
     }
 
     /// <summary>Load the shipped script and template, without a game window.</summary>
@@ -71,9 +74,12 @@ public sealed class TrackerLandmarkTests : IDisposable
     private Mat Screen(View row)
     {
         var image = new Mat(1080, 1920, MatType.CV_8UC3, Scalar.Black);
-        // The earlier captures start at (50, 190). The last also includes the journal above the tracker.
-        var bounds = row == View.IdleGate ? new Rect(40, 175, 655, 180) : new Rect(50, 190, 645, 165);
-        using var crop = _views.SubMat(new Rect(0, (int)row * 165, bounds.Width, bounds.Height));
+        // The earlier captures start at (50, 190). The last two include the journal.
+        const int firstTall = (int)View.IdleGate;
+        int index = (int)row;
+        var bounds = index >= firstTall ? new Rect(40, 175, 655, 180) : new Rect(50, 190, 645, 165);
+        int top = Math.Min(index, firstTall) * 165 + Math.Max(0, index - firstTall) * 180;
+        using var crop = _views.SubMat(new Rect(0, top, bounds.Width, bounds.Height));
         using var region = image.SubMat(bounds);
         crop.CopyTo(region);
         return image;
@@ -81,7 +87,16 @@ public sealed class TrackerLandmarkTests : IDisposable
 
     /// <summary>Test the published HUD, including the original OCR box and native frame stamp.</summary>
     private bool Removed(Mat screen, string mutation = "", bool atGuild = false)
+        => Recognized(screen, mutation, atGuild, margin: false);
+
+    /// <summary>Use the full-screen OCR box that touched six rows of the empty tracker.</summary>
+    private bool JournalAtGate(Mat screen, string mutation = "")
+        => Recognized(screen, mutation, atGuild: false, margin: true);
+
+    /// <summary>Require evidence for the specific landmark under test.</summary>
+    private bool Recognized(Mat screen, string mutation, bool atGuild, bool margin)
     {
+        _engine.Script.atMargin = margin;
         using var image = new ImageRegion(screen.Clone(), 0, 0);
         _engine.AddHostObject("image", image);
         return (bool)_engine.Evaluate("""
@@ -94,6 +109,13 @@ public sealed class TrackerLandmarkTests : IDisposable
                 const full = [{text:'Kaeya', x:1720, y:480, width:80, height:18}];
 
             """ + "\nconst guild = " + (atGuild ? "true" : "false") + ";\n" + """
+                if (atMargin) {
+                    Object.assign(pos, {x:-1119.27, y:2191.17, cameraAngle:8});
+                    hud.objectiveChanged = false;
+                    hud.objectives = [];
+                    rows.length = 0;
+                    full.push({text:'Ei', x:28, y:163, width:63, height:73});
+                }
                 if (guild) {
                     Object.assign(pos, {x:-938.28, y:2226.87, cameraAngle:225});
                     Object.assign(rows[0], {text:'4', x:217, y:247, width:29, height:33});
@@ -101,6 +123,14 @@ public sealed class TrackerLandmarkTests : IDisposable
                 }
             """ + "\n" + mutation + ";\n" + """
                 checkTrackerLandmarks(image, request, hud, pos, rows, full, v => v?.dispose?.());
+                if (atMargin) {
+                    const page = hud.trackerMarginButton;
+                    if (!page) return false;
+                    if (page.row !== full[1] || !(page.score >= .96) || page.session !== 'gate' ||
+                        page.frameId !== 3 || page.capturedAt !== 342 || hud.groundObjectiveIgnored)
+                        throw Error("Missing native evidence at the tracker margin");
+                    return true;
+                }
                 if (hud.objectives.length) return false;
                 const match = guild ? hud.guildTrackerEmblem : hud.gateTrackerCrystal;
                 if (match?.frameId !== 3 || match.capturedAt !== 342 || !(match.score >= (guild ? .95 : .86)) ||
@@ -221,6 +251,33 @@ public sealed class TrackerLandmarkTests : IDisposable
 
         screen.SetTo(Scalar.Black);
         Assert.False(Removed(screen));
+    }
+
+    /// <summary>The button stays white against dark stone. Its OCR box extends into a shaded, empty tracker.</summary>
+    [Fact]
+    public void GateCameraResetCanRecognizeTheJournalAboveAnEmptyTracker()
+    {
+        using var scene = Screen(View.AfterGateReset);
+        Assert.True(JournalAtGate(scene));
+        Assert.True(JournalAtGate(scene, "full[1].text = '8'"));
+        Assert.False(JournalAtGate(scene, "full[1].y += 10"));
+        Assert.False(JournalAtGate(scene, "full[1].text = 'Go to Mondstadt'"));
+        Assert.False(JournalAtGate(scene, "full[2] = full[1]"));
+        Assert.False(JournalAtGate(scene, "rows.push({text:'Go'})"));
+        Assert.False(JournalAtGate(scene, "hud.objectiveChanged = true"));
+        Assert.False(JournalAtGate(scene, "hud.enemyBarObservation.state = 'ambiguous'"));
+        Assert.False(JournalAtGate(scene, "pos.x += 5"));
+
+        // A single pixel in the overlapping strip could be part of a title or distance.
+        foreach (var ink in new[] { Scalar.White, new Scalar(70, 180, 250) })
+        {
+            using var labeled = scene.Clone();
+            Cv2.Rectangle(labeled, new Rect(85, 234, 1, 1), ink, -1);
+            Assert.False(JournalAtGate(labeled));
+        }
+
+        Cv2.Rectangle(scene, new Rect(38, 182, 40, 45), Scalar.White, -1);
+        Assert.False(JournalAtGate(scene));
     }
 
     /// <summary>

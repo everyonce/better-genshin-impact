@@ -1337,11 +1337,30 @@ def tracker_permits_look(source, *, allow_fragment=False, allow_edge=False):
     return full_image_tracker_empty(source, allow_edge=allow_edge)
 
 
+def measured_journal_button(source, row):
+    """Recognize only the exact OCR box native vision matched above a blank tracker."""
+    hud = source.get('hud') or {}
+    button = hud.get('trackerMarginButton')
+    timestamp = source.get('timestamp')
+    if (not isinstance(button, dict) or button.get('row') != row
+            or hud.get('objectives') != [] or type(timestamp) is not int
+            or not source.get('session') or type(source.get('frameId')) is not int
+            or not fresh_ground_observation(source, timestamp)):
+        return False
+
+    # Use evidence only from the same capture as the enemy scan.
+    stamp = hud['captureStamp']
+    score = button.get('score')
+    return (type(score) in (int, float) and .96 <= score <= 1
+            and all(type(button.get(k)) is type(v) and button.get(k) == v for k, v in stamp.items()))
+
+
 def full_image_tracker_empty(source, *, allow_edge=False, allow_button=False):
     """Check the tracker against the independent full-frame OCR."""
     rows = source.get('ocr')
     if not isinstance(rows, list) or not rows:
         return False
+    overlap_seen = False
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get('text'), str):
             return False
@@ -1351,6 +1370,12 @@ def full_image_tracker_empty(source, *, allow_edge=False, allow_button=False):
         text = row['text'].strip()
         if not text or x >= 700 or y >= 315 or y+height < 230:
             continue
+        if overlap_seen:
+            return False
+        overlap_seen = True
+        if measured_journal_button(source, row):
+            continue
+
         width = row.get('width')
         if not (allow_edge and height > 0 and type(width) in (int, float)
                 and .75*height <= width <= 1.25*height
@@ -1365,7 +1390,6 @@ def full_image_tracker_empty(source, *, allow_edge=False, allow_button=False):
                   and x <= 58 < x+width and y <= 199 < y+height and tracker_permits_look(source))
         if not (flare or button):
             return False
-        allow_edge = False
     return True
 
 

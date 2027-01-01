@@ -89,24 +89,50 @@ function gateTrackerCandidate(rows,pos){
         r.height>=82&&r.height<=85;
 }
 
-function measureGateTrackerCrystal(img,rows,screen,pos,dispose){
-    if(!gateTrackerCandidate(rows,pos))return null;
+// Cross-check the independent full OCR, allowing the one box over the journal.
+function readTrackerMargin(screen){
     var journalRow=null;
     if(!fullScreenTrackerEmpty(screen,row=>{
         if(journalRow||typeof ActOneMission==='undefined'||!ActOneMission.isJournalButton?.(row))return false;
         journalRow=row;
         return true;
     }))return null;
-    var started=Date.now();
-    var cv=OpenCvSharp.OpenCvSharp,crop,white,gold,crystal,core,search,template,matches;
+    return {journalRow};
+}
+
+// Actual quest titles are white, and distances are yellow. Keep the
+// objective even if only a few pixels of either survive in the crop.
+function noTrackerInk(img,dispose,x,width){
+    const cv=OpenCvSharp.OpenCvSharp;
+    let crop,white,gold;
     try{
-        // Actual quest titles are white, and distances are yellow. Keep the
-        // objective even if only a few pixels of either survive in the crop.
-        crop=img.deriveCrop(65,230,630,85);
+        crop=img.deriveCrop(x,230,width,85);
         white=crop.srcMat.inRange(new cv.Scalar(225,225,225),new cv.Scalar(255,255,255,255));
-        if(Number(cv.Cv2.countNonZero(white))!==0)return null;
+        if(Number(cv.Cv2.countNonZero(white))!==0)return false;
         gold=crop.srcMat.inRange(new cv.Scalar(0,155,212),new cv.Scalar(110,255,255,255));
-        if(Number(cv.Cv2.countNonZero(gold))!==0)return null;
+        return Number(cv.Cv2.countNonZero(gold))===0;
+    }catch(_){
+        return false;
+    }finally{
+        [gold,white,crop].forEach(dispose);
+    }
+}
+
+// Match the banner in the source image when its OCR box overlaps the tracker.
+function matchJournalButton(img,dispose,row){
+    if(!row)return null;
+    const score=journalIconScore(img,dispose);
+    return score>=.96&&score<=1 ? {row,score} : null;
+}
+
+function measureGateTrackerCrystal(img,rows,screen,pos,dispose){
+    if(!gateTrackerCandidate(rows,pos))return null;
+    const margin=readTrackerMargin(screen);
+    if(!margin)return null;
+    var started=Date.now();
+    var cv=OpenCvSharp.OpenCvSharp,crystal,core,search,template,matches;
+    try{
+        if(!noTrackerInk(img,dispose,65,630))return null;
 
         crystal=file.readImageMatSync('assets/gate-teleporter-ring.png');
         // The blue core stays lit while the outer ring and hillside fall into shade.
@@ -126,17 +152,16 @@ function measureGateTrackerCrystal(img,rows,screen,pos,dispose){
             Number(m.width)===coreWidth&&Number(m.height)===coreHeight))return null;
         // Only check the journal's pixels if its OCR box reaches into this otherwise empty tracker.
         var match={score:score,x:x,y:y};
-        if(journalRow){
-            var pageScore=journalIconScore(img,dispose);
-            if(!(pageScore>=.96&&pageScore<=1))return null;
-            match.journalButton={row:journalRow,score:pageScore};
+        if(margin.journalRow){
+            match.journalButton=matchJournalButton(img,dispose,margin.journalRow);
+            if(!match.journalButton)return null;
         }
         match.durationMs=Date.now()-started;
         return match;
     }catch(e){
         return null;
     }finally{
-        [matches,template,search,core,crystal,gold,white,crop].forEach(dispose);
+        [matches,template,search,core,crystal].forEach(dispose);
     }
 }
 
@@ -229,6 +254,22 @@ function checkTrackerLandmarks(img,request,hud,pos,rows,screen,dispose){
             hud.groundObjectiveIgnored=rows;
             hud[crystal?'gateTrackerCrystal':'guildTrackerEmblem']=Object.assign(match,hud.captureStamp);
             hud.objectives=[];
+        }
+    }
+
+    // Full OCR attached “Ei” to the banner after a gate reset. Only inspect
+    // the overlapping strip if the independent tracker crop found no text.
+    if(request.mission==='observe'&&hud.objectiveChanged===false&&
+       rows?.length===0&&hud.objectives?.length===0&&pos?.map==='Teyvat'&&
+       Math.hypot(pos.x+1120.63,pos.y-2190.83)<=2){
+        const row=readTrackerMargin(screen)?.journalRow;
+        if(row){
+            const started=Date.now(), button=matchJournalButton(img,dispose,row);
+            // Extend through the tracker below the widest possible icon box.
+            if(button&&noTrackerInk(img,dispose,0,110)){
+                button.durationMs=Date.now()-started;
+                hud.trackerMarginButton=Object.assign(button,hud.captureStamp);
+            }
         }
     }
 }

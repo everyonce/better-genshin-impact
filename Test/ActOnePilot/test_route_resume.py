@@ -4049,6 +4049,36 @@ class RecordedGateTests(unittest.TestCase):
         self.assertEqual(look['independentFrameId'], 697)
         self.assertEqual(command, ('navigation', None, 697))
 
+    def test_use_the_matched_banner_on_this_view(self):
+        """Avoid rereading the empty tracker when only the matched icon's OCR box overlaps it."""
+        def with_banner(*, box=None, crop=(), duplicate=False, **evidence):
+            """Keep the misread across frames as it was after the camera reset."""
+            def edit(records):
+                row = dict(text='Ei', x=28, y=163, width=63, height=73)
+                for record in records[4:6]:
+                    frame = record['observation']
+                    frame['ocr'].extend([box or row] * (2 if duplicate else 1))
+                    h = frame['hud']
+                    h['objectives'] = list(crop)
+                    button = dict(row=row, score=.995, **h['captureStamp'])
+                    button.update(evidence)
+                    h['trackerMarginButton'] = button
+            return edit
+
+        command, look, reason = self.replay(with_banner())
+        self.assertEqual(command, ('navigation', None, 696), reason)
+        self.assertEqual(look['independentFrameId'], 696)
+        self.assertNotIn('trackerReread', look)
+
+        for change in (dict(frameId=695), dict(capturedAt=0), dict(session='previous'),
+                       dict(score=.959), dict(crop=['Town']), dict(duplicate=True),
+                       dict(box=dict(text='Go', x=65, y=230, width=34, height=16))):
+            with self.subTest(change=change):
+                command, _, reason = self.replay(with_banner(**change))
+                self.assertIsNone(command)
+                self.assertIn(reason, ('Could not confirm a blank tracker at the gate',
+                                       'Quest text is still visible after resetting the camera'))
+
     def test_walk_after_quest_button_clears(self):
         """Use the existing tracker recheck when a label on the icon overlaps the empty crop."""
         button = dict(text='ER', x=26, y=158, width=71, height=81)

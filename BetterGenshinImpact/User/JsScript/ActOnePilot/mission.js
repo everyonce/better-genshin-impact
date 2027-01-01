@@ -1238,9 +1238,100 @@ var ActOneMission = (function () {
         return dressingTitle.length===1&&dressingFirst.length===1&&dressingSecond.length===1&&dressingThird.length===1||
             miliastraTitle.length===1&&miliastraFirst.length===1&&miliastraSecond.length===1;
     }
+    async function receiveStarfellBlessing(request, current, api, observe) {
+        const end = request.createdAt + 30000;
+        const result = {status: 'stopped', step: request.step, healed: false};
+        const identity = o => {
+            const stamp = o.hud?.captureStamp;
+            return Number.isInteger(o.frameId) && stamp?.source === 'game-capture-start' &&
+                stamp.session === request.session && stamp.frameId === o.frameId;
+        };
+        function check(test) {
+            api.checkStop();
+            const o = current, now = api.now();
+            if (!(o.session === request.session && identity(o) && o.hud.captureStamp.capturedAt >= request.createdAt &&
+                o.timestamp >= o.hud.captureStamp.capturedAt && now - o.hud.captureStamp.capturedAt <= 1000 &&
+                now >= o.timestamp && now + 250 < end && api.isCurrent(o) && namedDialogueAccount(o, request.expectedUid) && api.original(o) && test(o))) {
+                throw new Error('Statue visit no longer matches the current screen');
+            }
+        }
+        async function press(key, test) {
+            await api.press(key, current.frameId, () => check(test));
+        }
+        async function select(target) {
+            check(target);
+            const point = target(current);
+            await api.select(point, () => check(o => {
+                const p = target(o);
+                return p && p.x === point.x && p.y === point.y;
+            }));
+        }
+        async function expect(test, description) {
+            for (let i = 0; i < 5 && api.now() + 500 < end; i++) {
+                api.checkStop();
+                await api.sleep(i === 0 ? 500 : 250);
+                const next = await observe();
+                if (next.frameId <= current.frameId) break;
+                current = next;
+                if (test(current)) return;
+            }
+            throw new Error('Could not see ' + description);
+        }
+
+        function atStatue(o) {
+            const now = api.now();
+            if (!relookField(o, request, now, false) || groundScanStopReason(o, now) ||
+                Math.hypot(o.map.x + 1323.47, o.map.y - 2566.12) > 3 ||
+                o.hud.health.max !== 4015 || !api.statueSelected(o)) return false;
+
+            // Kaeya's portrait will be third in the healing panel.
+            return o.ocr.filter(r => r.text?.trim() === 'Kaeya' &&
+                r.x >= 1630 && r.x <= 1740 && r.y >= 420 && r.y <= 470).length === 1;
+        }
+        const inventory = o => api.inventory(o) && !o.map && !o.hud.health;
+
+        // When revisiting a statue the named choice may appear without its intro.
+        try {
+            if (current.frameId !== request.expectedFrameId + 1) return result;
+            if (inventory(current)) {
+                await press('VK_ESCAPE', inventory);
+                await expect(atStatue, 'the statue beside Kaeya');
+            }
+            check(atStatue);
+            result.before = current.frameId;
+            if (current.hud.health.current < current.hud.health.max) {
+                await press('VK_F', atStatue);
+                await expect(o => api.intro(o) || api.blessing(o), 'the statue dialogue');
+                check(o => api.intro(o) || api.blessing(o));
+                current = await api.openPanel(current, observe);
+
+                // Spend only the statue's own restorative power on Kaeya.
+                check(o => api.kaeya(o) || api.empty(o));
+                if (api.empty(current)) result.reason = 'The statue has no restorative power left';
+                else {
+                    await select(api.kaeya);
+                    await expect(o => api.kaeya(o) || api.empty(o), 'the panel after healing');
+                }
+                await press('VK_ESCAPE', o => api.kaeya(o) || api.empty(o));
+                await expect(atStatue, 'Kaeya again beside the statue');
+            }
+            check(atStatue);
+            result.after = current.frameId;
+            if (current.hud.health.current === current.hud.health.max) {
+                result.status = 'completed';
+                result.healed = true;
+            } else if (!result.reason) result.reason = 'Kaeya did not reach full health';
+        } catch (error) {
+            result.reason = error.message;
+        }
+        return result;
+    }
+
+    // Set aside enough time to let go if a walking character grabs a ledge.
+    const climbRecoveryMs = 6500;
     function statueHealingApproach(request,o) {
         const points = request?.waypoints, m = o?.map;
-        if (request?.objective !== 'Explore for Adventure Rank' || !(request.deadlineMs > 0 && request.deadlineMs <= 10000) ||
+        if (request?.objective !== 'Explore for Adventure Rank' || !(request.deadlineMs > 0 && request.deadlineMs <= 10000 + climbRecoveryMs) ||
             !Array.isArray(points) || points.length !== 1 || points[0]?.map !== 'Teyvat' || m?.map !== 'Teyvat') return false;
 
         const {x, y} = points[0];
@@ -1252,7 +1343,7 @@ var ActOneMission = (function () {
         if (!h?.world || !h.groundControls || h.climbing || !Array.isArray(h.enemyBars) || h.enemyBars.length ||
             !(h.health?.current > 0 && h.health.current <= h.health.max)) return false;
 
-        if (windrise) return [2635, 4015].includes(h.health.max) && Math.hypot(m.x - x, m.y - y) <= 8;
+        if (windrise) return request.deadlineMs <= 10000 && [2635, 4015].includes(h.health.max) && Math.hypot(m.x - x, m.y - y) <= 8;
         if (h.health.max !== 4015 || h.health.current < 0.6 * h.health.max || !safeTransientFrame(o)) return false;
 
         // Starfell's statue stands on an island. Stay on the short path
@@ -1880,7 +1971,7 @@ var ActOneMission = (function () {
                 }
                 if(guide)held=Math.min(400,held);
                 if (held <= 0) return stop('Navigation deadline reached');
-                if(exploring&&typeof api.releaseClimb==='function'&&current.hud.groundControls&&!current.hud.climbing&&request.deadlineMs-(api.now()-began)<held+6500) return stop('Navigation stopped before movement to reserve incidental-climb recovery time');
+                if(exploring&&typeof api.releaseClimb==='function'&&current.hud.groundControls&&!current.hud.climbing&&request.deadlineMs-(api.now()-began)<held+climbRecoveryMs) return stop('Navigation stopped before movement to reserve incidental-climb recovery time');
                 if(lisaUnsafe(current)) return stop(lisaUnsafeReason(current));
                 // The GPU may shorten this particular approved forward hold. Rotation, recovery and other input remain native.
                 var stream=null;
@@ -2928,6 +3019,7 @@ var ActOneMission = (function () {
         if(name==='lisaTempleMapInspect')return api.runLisaTempleMapInspect(observation,observe);
         if(name==='lisaTempleTeleport')return api.runLisaTempleTeleport(observation,observe);
         if(name==='combatStatueRetreat')return api.runCombatStatueRetreat(observation,observe);
+        if(name==='receiveStarfellBlessing')return api.withStarfellBlessing(observation,observe,receiveStarfellBlessing);
         if(name==='combatStatueHeal')return api.runCombatStatueHeal(observation,observe);
         if(name==='lisaStatueRecovery')return api.runLisaStatueRecovery(observation,observe);
         if(name==='lionFieldCombat'||name==='lionFieldProbe')return api.runLionFieldCombat(observation,observe);

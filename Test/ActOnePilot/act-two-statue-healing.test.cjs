@@ -131,7 +131,7 @@ test('Starfell low health cannot bypass the original inventory wrapper refusal',
 
 test('injured Kaeya can walk from the island landing to the lake statue', () => {
     const walk = {
-        objective: 'Explore for Adventure Rank', deadlineMs: 10000,
+        objective: 'Explore for Adventure Rank', deadlineMs: 16500,
         waypoints: [{map: 'Teyvat', x: -1323.47, y: 2566.12}]
     };
     const landing = {
@@ -152,5 +152,67 @@ test('injured Kaeya can walk from the island landing to the lake statue', () => 
         const [o, r] = structuredClone([landing, walk]);
         change(o, r);
         assert.equal(m.statueHealingApproach(r, o), false);
+    }
+});
+
+async function visitLake({stillInjured, empty, anotherIsland} = {}) {
+    const session = 'lake', uid = '693306810';
+    const request = {session, expectedUid: uid, createdAt: 1000, expectedFrameId: 0, step: 'receiveStarfellBlessing'};
+    const actions = [];
+    let scene = 'field', health = 3315, n = 0, latest, now = 1000;
+
+    function observe() {
+        const stamp = {session, frameId: ++n, capturedAt: now};
+        const world = scene === 'field';
+        return latest = {
+            scene, session, frameId: n, timestamp: now,
+            hud: {world, groundControls: world, climbing: false, swimming: false,
+                health: world ? {current: health, max: 4015} : null,
+                captureStamp: {...stamp, source: 'game-capture-start'},
+                enemyBars: [], enemyBarDiagnostic: {fieldCandidates: []},
+                enemyBarObservation: {...stamp, kind: 'normal-ground-enemy-observation-v1',
+                    reason: 'no_bar_shaped_components', version: 1, state: 'clear', candidateCount: 0, acceptedCount: 0}
+            },
+            map: world ? {map: 'Teyvat', x: anotherIsland ? -1200 : -1325.43, y: 2565.61, cameraAngle: 201} : null,
+            ocr: [{text: 'UID: ' + uid, x: 1684, y: 1050}, {text: 'Kaeya', x: 1664, y: 441}]
+        };
+    }
+
+    const result = await m.runQuestStep(request.step, observe(), {
+        withStarfellBlessing(initial, capture, run) {
+            return run(request, initial, {
+                now: () => now, sleep: ms => now += ms, checkStop: () => {},
+                original: () => true, isCurrent: o => o === latest, inventory: () => false,
+                statueSelected: o => o.scene === 'field', intro: () => false, blessing: o => o.scene === 'choices',
+                openPanel: () => { actions.push('Blessing'); scene = 'panel'; return capture(); },
+                kaeya: o => o.scene === 'panel' && !empty && {x: 478, y: 160},
+                empty: o => o.scene === 'panel' && empty,
+                press(key, frame, guard) {
+                    guard(); assert.equal(frame, latest.frameId);
+                    actions.push(key); scene = key === 'VK_F' ? 'choices' : 'field';
+                },
+                select(point, guard) {
+                    guard(); assert.deepEqual(point, {x: 478, y: 160});
+                    actions.push('Kaeya');
+                    if (!stillInjured) health = 4015;
+                }
+            }, capture);
+        }
+    }, observe, request);
+    return {actions, result};
+}
+
+test('one portrait click is enough if the lake statue heals Kaeya', async () => {
+    const {actions, result} = await visitLake();
+    assert.deepEqual(actions, ['VK_F', 'Blessing', 'Kaeya', 'VK_ESCAPE']);
+    assert.equal(result.healed, true);
+});
+
+test('the route cannot leave on the strength of a panel click', async () => {
+    for (const options of [{stillInjured: true}, {empty: true}, {anotherIsland: true}]) {
+        const {actions, result} = await visitLake(options);
+        assert.equal(result.healed, false);
+        if (options.empty) assert.deepEqual(actions, ['VK_F', 'Blessing', 'VK_ESCAPE']);
+        if (options.anotherIsland) assert.deepEqual(actions, []);
     }
 });

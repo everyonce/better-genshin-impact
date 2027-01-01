@@ -779,7 +779,7 @@ function actOneEnemyBarSize(w,h) { return w>=2 && w<=300 && h>=3 && h<=12 && w/h
 // Keep field combat's attack detector until the final protector captures the pre-pause world.
 function actOneRequestsGroundObservation(request,inventoryUiOnly,protecting,frame) {
     return !!request&&!inventoryUiOnly&&(request.mission==='observe'||
-        request.mission==='questStep'&&(request.step==='actTwoFaceRemainingEnemy'||request.step==='actTwoFaceFieldEnemy'||request.step==='namedWaypointRelook'||request.step==='explorationWaypointRelook')||
+        request.mission==='questStep'&&(request.step==='receiveStarfellBlessing'||request.step==='actTwoFaceRemainingEnemy'||request.step==='actTwoFaceFieldEnemy'||request.step==='namedWaypointRelook'||request.step==='explorationWaypointRelook')||
         request.mission==='dialogue'&&typeof request.talkTo==='string'||
         request.mission==='navigation'&&(typeof request.talkTo==='string'||request.objective==='Explore for Adventure Rank'&&request.requireMeasuredGround===true)||
         request.mission==='questStep'&&request.step==='actTwoFieldCombat'&&
@@ -1313,7 +1313,7 @@ function actOneJoinStatueGuide(rows) {
 }
 // A panel-only request binds the original account and the recorded third Kaeya card.
 // These are legacy completed-observation wall times, not native AgentStream QPC ages.
-function actOneStatuePanelRecoveryReady(o,now,session) {
+function actOneStatuePanelRecoveryReady(o,now,session,empty) {
     var h=o&&o.hud,rows=o&&o.ocr;
     if(!o||o.session!==session||!Number.isInteger(o.frameId)||o.frameId<1||!Number.isFinite(now)||
        !Number.isFinite(o.timestamp)||now<o.timestamp||now-o.timestamp>1000||o.map!==null||!h||
@@ -1337,7 +1337,7 @@ function actOneStatuePanelRecoveryReady(o,now,session) {
     if(power.length!==1)return false;
     var r=power[0],literal=/^Restorative Power:\s*([0-9]{1,5})\s*\/\s*10000$/.exec(String(r.text||'').trim()),
         amount=literal?Number(literal[1]):actOneStatueAlternativePower(rows);
-    return Number.isFinite(amount)&&amount>0&&amount<=10000&&[r.x,r.y,r.width,r.height].every(Number.isFinite)&&
+    return Number.isFinite(amount)&&(empty===true?amount===0:amount>0)&&amount<=10000&&[r.x,r.y,r.width,r.height].every(Number.isFinite)&&
         r.x>=1380&&r.x<=1420&&r.y>=580&&r.y<=630&&r.width>=450&&r.width<=530&&r.height>=20&&r.height<=50;
 }
 // Only these two Statue requests may recognize the retained, geometrically bounded Auto OCR alias.
@@ -7732,10 +7732,50 @@ function createActOneAdapter(sessionId,options) {
             events.push({type:supply?'actTwoResupply':'actTwoToast',action:target.action,cost:target.cost||null,frameId:initial.frameId,startedAt:Date.now()});click(target.x,target.y);await sleep(650);var after=await observe(),result={status:'stopped',action:target.action,frameId:after.frameId,questComplete:false};
             if(target.action==='close'){for(var poll=0;poll<5&&!after.hud.world&&!after.hud.dialogueReady&&!after.hud.choice;poll++){await sleep(300);after=await observe();}return this.finishActTwoDialogue(initial,observe,result);}return result;
         },
+        // Visit the lake statue after the recovery walk. Use the same
+        // speaker, Blessing option and portrait checks as at Windrise.
+        withStarfellBlessing: async function(initial, observe, visit) {
+            if (inventoryUiOnly || request?.mission !== 'questStep' || request.step !== 'receiveStarfellBlessing')
+                throw new Error('A field visit to the lake statue is required');
+
+            const canClose = eval(file.readTextSync('world-inventory.js') + '\nactOneWorldInventoryClosePermission;');
+            const prompts = eval(file.readTextSync('act-two-interaction.js') + '\nActTwoInteraction;');
+            const session = request.session;
+            const panel = (o, empty) => actOneStatuePanelRecoveryReady(o, Date.now(), session, empty);
+            const result = await visit(request, initial, {
+                checkStop, now: Date.now, sleep,
+                original: o => actTwoOriginalAccount(o.ocr),
+                isCurrent: o => lastObservation && combatRetreatSeal(o) === combatRetreatSeal(lastObservation),
+                inventory: o => canClose(o, Date.now(), session),
+                statueSelected: o => prompts.selection(o.ocr, 'Statue of The Seven') === 'selected',
+                intro: o => actOneStatueIntroTarget(o, Date.now(), session),
+                blessing: o => actOneStatueBlessingChoiceTarget(o, Date.now(), session, true),
+                openPanel: async (o, capture) => {
+                    const opened = await this.runStatueBlessingOpen(o, capture);
+                    if (!opened.panelReady) throw new Error('Statue blessing panel did not open');
+                    return lastObservation;
+                },
+                kaeya: o => panel(o, false) && {x: 478, y: 160},
+                empty: o => panel(o, true),
+                press: (key, frame, guard) => boundedKey(key, 60, frame, guard),
+                select: async (target, guard) => {
+                    const event = {type: 'healKaeya', frameId: lastObservation.frameId, startedAt: Date.now()};
+                    events.push(event);
+                    try {
+                        await actOneAccountUiClick({
+                            checkStop: guard, ready, move: moveMouseTo, sleep,
+                            down: leftButtonDown, up: leftButtonUp
+                        }, target);
+                    } finally { event.finishedAt = Date.now(); }
+                }
+            }, observe);
+            return this.finishActTwoDialogue(initial, observe, result);
+        },
         runStatueBlessingOpen: async function(initial,observe){
             // This dedicated command cannot enter any offering, interaction, healing or pause fallback.
             checkStop();ready();
-            if(inventoryUiOnly||!request||request.mission!=='questStep'||request.step!=='statueBlessingOpen')
+            const lake = request?.step==='receiveStarfellBlessing';
+            if(inventoryUiOnly||!request||request.mission!=='questStep'||(!lake&&request.step!=='statueBlessingOpen'))
                 throw new Error('Dedicated non-inventory Statue Blessing request required');
             var source=lastObservation,sourceSnapshot=initial,introEvent=null,introDeadline=null,introPolls=0;
             function sameSource(){
@@ -7825,7 +7865,8 @@ function createActOneAdapter(sessionId,options) {
                    current.timestamp<=event.finishedAt)throw new Error('Statue Blessing result source is not a fresh later frame');
                 lastFrame=current.frameId;event.observedFrameIds.push(current.frameId);result.frameId=current.frameId;
                 if(Date.now()>deadline)break;
-                if(actOneStatuePanelRecoveryReady(current,Date.now(),request.session)){
+                if(actOneStatuePanelRecoveryReady(current,Date.now(),request.session)||
+                        lake&&actOneStatuePanelRecoveryReady(current,Date.now(),request.session,true)){
                     event.panelConfirmedFrameId=current.frameId;
                     result.status='completed';result.panelReady=true;result.panelFrameId=current.frameId;
                     return result;
@@ -12511,7 +12552,7 @@ function createActOneAdapter(sessionId,options) {
                     climbing:climbing,objectiveChanged:objectiveChanged,tutorialStep:tutorialStep,groundControls:actOneGroundControlEvidence(rows)};
                 if(actOneShouldReadInteractionCrop(rows,interactionObjective,interactionScreen)||
                    actOneShouldReadStatueInteractionCrop(rows,statueInteractionScreen)||
-                   request&&['actTwoAmberTalk','actTwoWindriseOculus','actTwoSaraOpen','actTwoStatueOpen','actTwoMushroom','actTwoCookOpen','actTwoLynnTalk','actTwoVileTalk','actTwoJackTalk','actTwoMarjorieTalk','actTwoCyrusTalk','actTwoKaeyaReport'].indexOf(request.step)>=0&&hp&&!auto&&!journal&&!bigMap&&rows.some(function(r){return (request.step==='actTwoMushroom'?r.text==='Mushroom':request.step==='actTwoCookOpen'?/^(Lynn|Cook)$/.test(r.text):r.text===(request.step==='actTwoSaraOpen'?'Sara':request.step==='actTwoAmberTalk'?'Amber':request.step==='actTwoLynnTalk'?'Lynn':request.step==='actTwoVileTalk'?'Vile':request.step==='actTwoJackTalk'?'Jack':request.step==='actTwoMarjorieTalk'?'Marjorie':request.step==='actTwoCyrusTalk'?'Cyrus':'Kaeya'))&&r.x>=1150&&r.x<=1500&&r.y>=480&&r.y<=600;})&&!rows.some(function(r){return r.text==='F'&&r.x>=1080&&r.x<=1170&&r.y>=480&&r.y<=600;})||
+                   request&&['actTwoAmberTalk','actTwoWindriseOculus','actTwoSaraOpen','receiveStarfellBlessing','actTwoStatueOpen','actTwoMushroom','actTwoCookOpen','actTwoLynnTalk','actTwoVileTalk','actTwoJackTalk','actTwoMarjorieTalk','actTwoCyrusTalk','actTwoKaeyaReport'].indexOf(request.step)>=0&&hp&&!auto&&!journal&&!bigMap&&rows.some(function(r){return (request.step==='actTwoMushroom'?r.text==='Mushroom':request.step==='actTwoCookOpen'?/^(Lynn|Cook)$/.test(r.text):r.text===(request.step==='actTwoSaraOpen'?'Sara':request.step==='actTwoAmberTalk'?'Amber':request.step==='actTwoLynnTalk'?'Lynn':request.step==='actTwoVileTalk'?'Vile':request.step==='actTwoJackTalk'?'Jack':request.step==='actTwoMarjorieTalk'?'Marjorie':request.step==='actTwoCyrusTalk'?'Cyrus':'Kaeya'))&&r.x>=1150&&r.x<=1500&&r.y>=480&&r.y<=600;})&&!rows.some(function(r){return r.text==='F'&&r.x>=1080&&r.x<=1170&&r.y>=480&&r.y<=600;})||
                    request&&request.step==='actTwoHqEnter'&&hp&&!auto&&!journal&&!bigMap&&rows.some(function(r){return /Headquarters/.test(r.text)&&r.x>=1200&&r.x<=1500&&r.y>=495&&r.y<=580;})) {
                     var interaction0=Date.now(),interactionTop=request&&(request.step==='actTwoLynnTalk'||request.step==='actTwoCookOpen'||request.step==='actTwoMushroom')?470:490,interactionLocal=scaledRows(img,1080,interactionTop,90,request&&(request.step==='actTwoLynnTalk'||request.step==='actTwoCookOpen'||request.step==='actTwoMushroom')?120:100);
                     var interactionF=actOneInteractionCropF(interactionLocal,1080,interactionTop);

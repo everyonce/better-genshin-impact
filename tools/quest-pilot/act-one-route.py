@@ -132,6 +132,10 @@ def validate_route(value):
             raise RouteError('Menu-only resume requires one named exploration destination without a teleport.')
         if 'startNear' in value and any(value['startNear'][k] != waypoints[0][k] for k in ('map', 'x', 'y')):
             raise RouteError('Menu-only startNear must be centered on the final waypoint.')
+    if 'blessing' in value and not (
+            value['blessing'] == 'starfell' and 'talkTo' not in value
+            and value['objective'] == EXPLORATION_OBJECTIVE and to_starfell_statue(waypoints)):
+        raise RouteError('A blessing belongs to a recovery trip ending at the lake statue.')
     return value['objective'], waypoints
 
 
@@ -719,6 +723,10 @@ class GuardedPilot:
             elif step == 'cityStairRelease':
                 if not city_stair_climb(source, self.session, '693306810'):
                     raise RouteError('The original account and the witnessed city stair climb are required.')
+            elif step == 'receiveStarfellBlessing':
+                at_lake = starfell_healing_approach(source, [dict(map='Teyvat', x=-1323.47, y=2566.12)])
+                if not source_account_matches(source, fields['expectedUid']) or not (at_lake or self.inventory_ready(source)):
+                    raise RouteError('Reach the lake statue or park in inventory first.')
             elif step != 'worldInventory':
                 raise RouteError('Unsupported exploration inventory operation.')
         if mission == 'navigation':
@@ -1939,6 +1947,39 @@ def route_phase(source, expected_uid, objectives, *, allow_dialogue, journal_res
     return 'navigation', objective
 
 
+def confirmed_lake_blessing(record, frame_at):
+    """Verify the visit in its own field captures before leaving for another fight."""
+    try:
+        request, receipt = record['request'], record['receipt']
+        result = receipt['details']['result']
+        if (request['step'] != 'receiveStarfellBlessing' or result['step'] != request['step']
+                or result['healed'] is not True or result['status'] != 'completed'
+                or receipt['session'] != request['session'] or receipt['id'] != request['id']
+                or not request['expectedFrameId'] < result['before'] <= result['after'] <= receipt['frameId']):
+            return False
+
+        def at_statue(n):
+            view = frame_at(n)
+            hud, pos = view['hud'], view['map']
+            captured = hud['captureStamp']['capturedAt']
+            if (not request['createdAt'] <= captured <= request['createdAt'] + 30000
+                    or view['session'] != request['session'] or view['frameId'] != n
+                    or not source_account_matches(view, request['expectedUid'])
+                    or pos['map'] != 'Teyvat' or not math.hypot(pos['x'] + 1323.47, pos['y'] - 2566.12) <= 3
+                    or hud['world'] is not True or hud['groundControls'] is not True
+                    or any(hud.get(k) for k in ('climbing', 'swimming', 'dialogueReady', 'choice'))
+                    or view.get('fastSample') or view.get('mapPositionInherited')
+                    or hud['health']['max'] != 4015 or not ground_scan_is_clear(view, view['timestamp'])):
+                raise ValueError('Kaeya is no longer beside the statue')
+            return captured, hud['health']['current']
+
+        first, before = at_statue(result['before'])
+        last, after = at_statue(result['after'])
+        return after == 4015 and .6 * 4015 <= before <= after and (last > first or before == after and last == first)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def confirmed_camp_contact(record, expected_uid, frame_at):
     """Check the original sighting and the independent combat-entry capture before resuming."""
     request, receipt = record['request'], record['receipt']
@@ -2347,6 +2388,8 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
         state['route']['resumeGuildLine'] = resume_guild
     if talk_to:
         state['route']['talkTo'] = talk_to
+    if 'blessing' in route:
+        state['route']['blessing'] = route['blessing']
     destination = route.get('teleportTo')
     if destination is not None:
         state['route']['teleportTo'] = destination
@@ -2875,7 +2918,19 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
         return dispatch('dialogue', source, fields)
 
     def finish_arrival(*, resuming=False, source=None):
-        """Join the requested NPC interaction to the completed waypoint cursor before declaring arrival."""
+        """Finish the requested visit before declaring arrival."""
+        if route.get('blessing') == 'starfell':
+            if deadline - monotonic() < 40:
+                raise RouteError('Insufficient time to visit the statue after arrival.')
+            if source is None:
+                dispatch('observe', pilot.current(), {})
+                source = pilot.current()
+            result = dispatch('questStep', source, dict(step='receiveStarfellBlessing', expectedUid=expected_uid))
+            if not (protected_inventory(result)
+                    and confirmed_lake_blessing(state['records'][-1], pilot.archived_frame)):
+                raise RouteError('Starfell visit did not verify recovery and a final inventory pause.')
+            state.update(status='arrived', reason='Kaeya is at full health by the lake statue.')
+            return
         if not talk_to:
             state.update(status='arrived', reason='All native waypoint checkpoints are complete')
             return
@@ -3589,7 +3644,8 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             suffix = points[state['nextWaypointIndex']:]
             fields = dict(objective=value, waypoints=suffix, deadlineMs=min(45000, remaining - reserve))
             if not talk_to and value == EXPLORATION_OBJECTIVE and to_starfell_statue(points):
-                fields['deadlineMs'] = min(fields['deadlineMs'], 10000)
+                # Include the 6.5 seconds navigation reserves for letting go of a ledge.
+                fields['deadlineMs'] = min(fields['deadlineMs'], 10000 + 6500)
             if direct_ground:
                 fields.update(groundHandoff=continuous_ground,expectedUid=expected_uid)
                 if (allow_field_combat and not talk_to

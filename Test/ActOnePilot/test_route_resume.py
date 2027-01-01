@@ -718,7 +718,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
 
         self.assertEqual(self.run_controller(pilot)['status'], 'arrived')
         walk, = (r for r in pilot.calls if r['mission'] == 'navigation')
-        self.assertEqual(walk['deadlineMs'], 10000)
+        self.assertEqual(walk['deadlineMs'], 16500)
 
     def test_exploration_empty_objectives_uses_owned_inventory_entry(self):
         self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE

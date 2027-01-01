@@ -62,6 +62,11 @@ var ActOnePilot = (function () {
                 if (!integer(r.lookAmount,16,250)) return 'Invalid lookAmount';
             }
         }
+        if (r.mission === 'questStep' && r.step === 'receiveStarfellBlessing') {
+            if (typeof r.expectedUid !== 'string' || !/^[0-9]{9,10}$/.test(r.expectedUid))
+                return 'Statue visit requires the expected account';
+            allowed.push('expectedUid');
+        }
         if(r.mission==='questStep'&&r.step==='actTwoFaceFieldEnemy'){
             if(r.expectedUid!=='693306810')return 'Invalid first-contact field account';
             allowed.push('expectedUid');

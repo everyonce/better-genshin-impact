@@ -730,7 +730,7 @@ class GuardedPilot:
                     raise RouteError('The original account and the witnessed city stair climb are required.')
             elif step == 'receiveStarfellBlessing':
                 at_lake = starfell_healing_approach(source, [dict(map='Teyvat', x=-1323.47, y=2566.12)])
-                if not (at_lake or self.inventory_ready(source)):
+                if not (at_lake or self.inventory_ready(source) or at_open_statue(source)):
                     raise RouteError('Reach the lake statue or park in inventory first.')
             elif step != 'worldInventory':
                 raise RouteError('Unsupported exploration inventory operation.')
@@ -1950,6 +1950,24 @@ def route_phase(source, expected_uid, objectives, *, allow_dialogue, journal_res
             return 'combat', objective
         return 'wait', 'Enemy encounter has no supported combat objective'
     return 'navigation', objective
+
+
+def at_open_statue(source):
+    """Offer an interrupted visit to the native handler, which checks every button."""
+    hud = source['hud']
+    if source.get('map') is not None or any(hud.get(k) for k in (
+            'groundControls', 'loading', 'unknownHud', 'swimming', 'climbing')):
+        return False
+
+    def label(text, left, top, right, bottom):
+        return any(row.get('text', '').casefold() == text.casefold()
+                   and left <= row.get('x', -1) <= right and top <= row.get('y', -1) <= bottom
+                   for row in source['ocr'])
+
+    if label('Statue of The Seven', 730, 800, 900, 910):
+        return label('Auto', 60, 15, 155, 70)
+    return (label("Statue's Blessing", 1375, 10, 1600, 80)
+            and label('Click on the character portrait to restore HP', 10, 15, 80, 65))
 
 
 def confirmed_lake_blessing(record, frame_at):
@@ -3245,6 +3263,9 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                     state.update(status='waiting', reason='Independent observation after field arrow turn is unavailable')
                     break
                 entry_camera['independentFrameId'] = source['frameId']
+            if route.get('blessing') == 'starfell' and at_open_statue(source):
+                finish_arrival(source=source)
+                break
             if resume_menu or resume_guild:
                 finish_arrival(resuming=True)
                 break

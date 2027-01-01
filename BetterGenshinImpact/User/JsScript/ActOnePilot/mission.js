@@ -1293,6 +1293,17 @@ var ActOneMission = (function () {
         // When revisiting a statue the named choice may appear without its intro.
         try {
             if (current.frameId !== request.expectedFrameId + 1) return result;
+
+            // An interrupted conversation hides the position and party.
+            // Leave the panel without healing, then verify both in the field.
+            if (api.intro(current) || api.blessing(current)) {
+                check(o => api.intro(o) || api.blessing(o));
+                current = await api.openPanel(current, observe);
+            }
+            if (api.kaeya(current) || api.empty(current)) {
+                await press('VK_ESCAPE', o => api.kaeya(o) || api.empty(o));
+                await expect(atStatue, 'Kaeya beside the lake statue after closing the panel');
+            }
             if (inventory(current)) {
                 await press('VK_ESCAPE', inventory);
                 await expect(atStatue, 'the statue beside Kaeya');

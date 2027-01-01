@@ -7742,7 +7742,18 @@ function createActOneAdapter(sessionId,options) {
             const prompts = eval(file.readTextSync('act-two-interaction.js') + '\nActTwoInteraction;');
             const session = request.session;
             const panel = (o, empty) => actOneStatuePanelRecoveryReady(o, Date.now(), session, empty);
-            const result = await visit(request, initial, {
+
+            // Menu checks need the native capture time, omitted from the
+            // public frame. Only lend it to a matching observation.
+            function nativeFrame(snapshot) {
+                checkStop();
+                if (!snapshot || !lastObservation || combatRetreatSeal(snapshot) !== combatRetreatSeal(lastObservation) ||
+                    !Number.isFinite(lastObservation.capturedAt) || lastObservation.capturedAt !== snapshot.hud?.captureStamp?.capturedAt)
+                    throw new Error('Statue visit lost its native capture');
+                return { ...snapshot, capturedAt: lastObservation.capturedAt };
+            }
+            const capture = async (...args) => nativeFrame(await observe(...args));
+            const result = await visit(request, nativeFrame(initial), {
                 checkStop, now: Date.now, sleep,
                 original: o => actTwoOriginalAccount(o.ocr),
                 isCurrent: o => lastObservation && combatRetreatSeal(o) === combatRetreatSeal(lastObservation),
@@ -7768,7 +7779,7 @@ function createActOneAdapter(sessionId,options) {
                         }, target);
                     } finally { event.finishedAt = Date.now(); }
                 }
-            }, observe);
+            }, capture);
             return this.finishActTwoDialogue(initial, observe, result);
         },
         runStatueBlessingOpen: async function(initial,observe){

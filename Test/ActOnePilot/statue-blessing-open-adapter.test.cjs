@@ -12,6 +12,7 @@ function panel(){return [row('UID: 693306810',1684,1050,183,29),
 function recordedIntro(){return [row('utc',118,42,41,17),row('Statue of The Seven',789,858,343,36),row('UID: 693306810',1682,1050,181,27)];}
 function recordedMissingAuto(){return [row('Statue of The Seven',789,858,343,36),row('UID:693306810',1684.6666666666667,1054,173.33333333333334,19.333333333333332)];}
 function actual(options={}){
+ const command = options.lake ? {step:'receiveStarfellBlessing', expectedUid:'693306810'} : {step:'statueBlessingOpen'};
  let text=fs.readFileSync(fixtureFile,'utf8'),cut=text.indexOf('\nfunction assertPauseProof');assert(cut>0);text=text.slice(0,cut);
  const dir="const dir=path.resolve(__dirname,'../../BetterGenshinImpact/User/JsScript/ActOnePilot');";
  assert(text.includes(dir));text=text.replace(dir,'const dir='+JSON.stringify(packageDir)+';');
@@ -19,7 +20,7 @@ function actual(options={}){
    assert.equal(text.split(needle).length,2);text=text.replace(needle,'metrics.captures++;now+=25;const fought');}
  const box={require,module:{exports:{}},__dirname:path.dirname(fixtureFile),setImmediate};
  vm.runInNewContext(text+'\nmodule.exports={fixture};',box,{filename:'inert-statue-adapter-fixture.cjs'});
- const f=box.module.exports.fixture({step:'statueBlessingOpen',noEnemy:true,initialScreen:'field',
+ const f=box.module.exports.fixture({step:command.step,noEnemy:true,initialScreen:'field',
   fieldRowsSequence:[dialogue(),dialogue(),panel(),panel()],...options});
  f.context.file.pinCaptureEvidence=()=>{};
   // Only the OCR boundary is inert; the real observer chooses whether this exact same-image crop is allowed.
@@ -33,7 +34,7 @@ function actual(options={}){
  const engine=require(path.join(packageDir,'engine.js'));
  const runner=engine.create(f.adapter,{session:'lion-adapter-test',enableInput:true});
  return {f,calls,runner,run:async()=>{if(options.idleBootstrap)f.adapter.beginMission({mission:'observe',session:'lion-adapter-test',id:'idle-only',createdAt:f.getNow()});await runner.observe();return runner.process({id:'full-adapter-one',session:'lion-adapter-test',
-   expectedFrameId:runner.getFrame(),createdAt:f.getNow(),mission:'questStep',step:'statueBlessingOpen'},()=>f.context.ActOneMission);}};
+   expectedFrameId:runner.getFrame(),createdAt:f.getNow(),mission:'questStep',...command},()=>f.context.ActOneMission);}};
 }
 test('complete adapter joins its private capture to the engine and records exactly one click without localization',async()=>{
  const x=actual();assert.equal(await x.run(),'completed');assert.equal(x.calls.length,1);
@@ -145,4 +146,22 @@ test('foreign changed or stale explicit F source refuses without using the globa
  }
  const x=actual(),o=await x.f.adapter.observe('lion-adapter-test',1);await x.f.context.sleep(1001);
  await assert.rejects(()=>x.f.adapter.keyPress('VK_F',o),/Explicit key source changed or expired/);assert.equal(x.f.inputs.length,0);
+});
+
+test('resume the lake conversation and verify who is at the statue before healing', async () => {
+    const intro = [
+        row("Auto", 100, 32, 67, 31),
+        row("Statue of The Seven", 785, 848, 347, 49),
+        row('UID: 693306810', 1684, 1050, 183, 29)
+    ];
+    const x = actual({lake:true, idleBootstrap:true, throwGps:true, captureCostMs:25,
+        fieldRowsSequence:[intro, intro, dialogue(), panel(), panel()]});
+    await x.run();
+
+    const receipt = JSON.parse(x.f.getVirtualFiles().get('receipt.json'));
+    const statueActions = receipt.details.inputEvents.map(e => e.type).filter(t => t.startsWith('statue'));
+    assert.deepEqual(statueActions, ['statueBlessingIntroAdvance', 'statueBlessingOpen'], JSON.stringify(receipt.details.result || receipt.details.reason));
+
+    // Without a field view, leave the portrait alone.
+    assert.deepEqual(x.calls.map(c => [c.x, c.y]), [[1411, 588]]);
 });

@@ -986,7 +986,10 @@ function actOneOverlappingWarning(parts, origin, shapes, outline) {
 function actOneWarningsAgree(parts, read) {
     const groups = actOneWarningGroups(parts);
     if (groups.length < 2) return null;
-    const readings = groups.map(({origin, parts}) => read(origin, parts));
+    // The broader color range recovers a dim chevron. In sunlight
+    // it can also fill the gap between the chevron and its center.
+    const readings = groups.map(({origin, parts}) =>
+        read(origin, parts, true) || read(origin, parts, false));
     const single = readings.find(p => p?.arrow);
     if (!single || readings.some(p => (p?.arrow?.side ?? p?.side) !== single.arrow.side)) return null;
     return {...single, readings:groups.map(({origin}, i) => ({origin, ...readings[i]}))};
@@ -12994,8 +12997,8 @@ function createActOneAdapter(sessionId,options) {
                                         // only if the others agree. Keep the scan ambiguous.
                                         if (!joined && parts.length >= 2 && pos.map === 'Teyvat' &&
                                             Math.hypot(pos.x + 1478.27, pos.y - 2195.04) <= 35) {
-                                            joined = actOneWarningsAgree(parts, (p, cluster) =>
-                                                readHostileDirection(img, p, cluster, true));
+                                            joined = actOneWarningsAgree(parts, (p, cluster, wide) =>
+                                                readHostileDirection(img, p, cluster, wide));
                                             if (joined) enemyBarDiagnostic.warnings = joined.readings;
                                         }
                                         if(joined){

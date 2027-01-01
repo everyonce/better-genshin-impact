@@ -299,3 +299,23 @@ test('use the separate warning to aim when the overlapping pair agrees', () => {
     assert.equal(read(silhouette, warning => ({...warning, side:'left'})), null);
     assert.equal(read([]), null);
 });
+
+test('turn left toward both warnings when one is brighter than the other', () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+    const parts = [{"x":530,"y":731,"width":12,"height":8,"rectangularity":0.42207792207792205},{"x":466,"y":597.5,"width":4,"height":7,"rectangularity":0.6388888888888888},{"x":460,"y":579,"width":14,"height":6,"rectangularity":0.33076923076923076}];
+    const outlines = {
+        589: {wide:[[8,6,33,30,329]], narrow:[[25,16,15,10,64],[9,7,26,29,165]]},
+        731: {wide:[[21,20,14,9,70],[8,12,28,26,215.5]], narrow:[[22,20,12,8,32],[9,13,26,23,123]]}
+    };
+    const retries = [];
+    const result = ctx.actOneWarningsAgree(parts, (origin, fragments, wide) => {
+        if (!wide) retries.push(origin.y);
+        const shapes = outlines[origin.y][wide ? 'wide' : 'narrow'];
+        return ctx.actOneJoinedWarning(fragments, origin, shapes.map(
+            ([x,y,width,height,area]) => ({x,y,width,height,area})
+        ));
+    });
+    assert.equal(result.arrow.side, 'left');
+    assert.deepEqual(retries, [589]);
+});

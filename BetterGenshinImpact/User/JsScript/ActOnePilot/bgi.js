@@ -4975,19 +4975,28 @@ function createActOneAdapter(sessionId,options) {
             // At sunset even the dense, horizontal part of the rim looks like a bar.
             // Require a close fit to the inner edge and the same dim orange at
             // every candidate pixel. Keep any pink or brighter pixels as a warning.
-            if(bar.rectangularity>.45){
-                if(bar.width>15||bar.height>4||bar.width<2*bar.height||near<21||far>24)return false;
-                var patch=null;
-                try {
-                    patch=img.deriveCrop(bar.x-bar.width/2,bar.y-bar.height/2,bar.width,bar.height);
-                    var nRed=count(patch,[75,75,230],[110,110,255]);
-                    return Number.isInteger(nRed)&&nRed>0&&nRed<=bar.width*bar.height&&
-                        nRed===count(patch,[75,102,230],[85,110,240]);
-                } finally {dispose(patch);}
-            }
+            if(bar.rectangularity>.45)return bar.width<=15&&bar.height<=4&&
+                bar.width>=2*bar.height&&near>=21&&far<=24&&allDimOrange(bar,75,85);
+
             if(near>=21&&far<=29&&far-near<=4)return true;
             // Exclude thin horizontal bars from the softer outer glow.
-            return near>=31&&far<=41&&far-near<=8&&bar.width<2*bar.height;
+            if(near>=31&&far<=41&&far-near<=8&&bar.width<2*bar.height)return true;
+
+            // By the bridge, the spark left of Amber's arrows just grazes the
+            // gap between bands. Require its pale orange too. A red outline
+            // or a bar pointing across the rim still merits a field check.
+            return near>=30&&far<=35&&far-near<=4&&
+                bar.x<=amberButton.x-28&&bar.height>=2*bar.width&&
+                bar.rectangularity<=.3&&allDimOrange(bar,85,95);
+        }
+        function allDimOrange(bar,blueMin,blueMax) {
+            var patch=null;
+            try {
+                patch=img.deriveCrop(bar.x-bar.width/2,bar.y-bar.height/2,bar.width,bar.height);
+                var nRed=count(patch,[75,75,230],[110,110,255]);
+                return Number.isInteger(nRed)&&nRed>0&&nRed<=bar.width*bar.height&&
+                    nRed===count(patch,[blueMin,102,230],[blueMax,110,240]);
+            } finally {dispose(patch);}
         }
         function onAmberButton(bar) {
             if(!(Array.isArray(rows)&&bar.x>=1572&&bar.x<=1662&&bar.y>=170&&bar.y<=650&&

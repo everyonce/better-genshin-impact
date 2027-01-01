@@ -639,6 +639,43 @@ test('sunset can light up a short arc inside Amber’s burst button',async()=>{
   ])assert.notEqual((await scan(change)).enemyBarObservation.state,'clear');
 });
 
+// Replay the little arc alongside the glyph, including every red pixel in its crop.
+async function scanSunsetBurst(sample, change) {
+  const {x,y,w,h,area,contour,rgbRows} = sample;
+  const top = y - 30; // The native search starts 30 pixels below the top of the screen.
+  const rim = contour.map(([dx,dy]) => ({x:x+dx, y:top+dy}));
+  Object.assign(rim,{x,y:top,width:w,height:h,area});
+  const options={
+    hits:[{x:1600,y:354,width:34,height:30,matchScore:.93}],
+    contours:[rim], terrainTiles:[{x,y,w,h,rgb:Buffer.from(rgbRows.join(''),'hex')}],
+    rows:[...groundRows(),row('Amber',1690,347,71,23)]
+  };
+  if (change) change(options);
+  return (await measure(options)).observation.hud;
+}
+
+const bridgeSparks = require('./fixtures/amber-spark-by-the-bridge.json');
+for (const sample of bridgeSparks) {
+  test('the spark is on Amber’s button as she faces the sunset (frame '+sample.frame+')', async()=>{
+    const read = change => scanSunsetBurst(sample,change);
+    const original = await read();
+    assert.equal(original.enemyBarObservation.state,'clear');
+    assert.equal(original.enemyBarDiagnostic.partyButton.fragments.length,1);
+    const pink = o=>{
+      const [dx,dy]=sample.contour[0];
+      o.terrainTiles[0].rgb.set([255,87,94],3*(dy*sample.w+dx));
+    };
+    for(const mutation of [pink, o=>o.hits=[], o=>o.rows.pop(), o=>o.contours[0][0].x-=18]){
+      assert.equal((await read(mutation)).enemyBarObservation.state,'ambiguous');
+    }
+    const enemy=await read(o=>{
+      o.rows.push(row('Lv. 5',1570,383,40,18));
+      o.contours.push({x:1552,y:386,width:78,height:6});
+    });
+    assert.equal(enemy.enemyBarObservation.state,'threat');
+  });
+}
+
 test('classify the two filmed Pyro button slivers only with a positive glyph match',async()=>{
   const box={x:1600,y:354,width:34,height:30,matchScore:.885};
   const extra={x:1589,y:362,width:2,height:3,area:0};

@@ -1366,3 +1366,33 @@ test('Kaeya recognizes Mondstadt’s spires from the east road', async () => {
         assert.equal(unknown.fieldCandidates.length, 1);
     }
 });
+
+test('a near-empty bar over a fire must still stop a walk', async () => {
+    async function scan({health, label, x = 773, dark} = {}) {
+        const rgb = Buffer.alloc(80 * 80 * 3).fill(Buffer.from(dark ? [170, 70, 50] : [255, 218, 18]));
+        // The red ember beside Kaeya at the brazier.
+        for (let y = 40; y < 44; y++) {
+            for (let x = 40; x < 46; x++) rgb.set([240, 109, 79], 3 * (80 * y + x));
+        }
+        if (health) rgb.set([255, 90, 90], 3 * (80 * 41 + 41));
+        const rows = groundRows();
+        if (label) rows.push({text: 'Lv. 4', x, y: 480, width: 20, height: 10});
+
+        const {observation} = await measure({
+            rows, map: {x: -1358.27, y: 2002.03}, bearing: 203,
+            contours: [{x, y: 507 - 30, width: 6, height: 4, area: 14}],
+            terrainTiles: [{x: x - 40, y: 467, w: 80, h: 80, rgb}]
+        });
+        return observation.hud.enemyBarDiagnostic;
+    }
+
+    const clear = await scan();
+    assert.equal(clear.embers.length, 1);
+    assert.equal(clear.fieldCandidates.length, 0);
+
+    for (const scene of [{health: true}, {label: true}, {x: 1448}, {dark: true}]) {
+        const uncertain = await scan(scene);
+        assert.ok(!uncertain.embers);
+        assert.equal(uncertain.fieldCandidates.length, 1);
+    }
+});

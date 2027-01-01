@@ -5517,6 +5517,28 @@ function createActOneAdapter(sessionId,options) {
                 return {x:bar.x,y:bar.y,core:{x:left,y:top,width:bw,height:bh},yellowPixels:pixels,hotPixels:hot,haloPixels:halo};
             }finally{dispose(gold);dispose(tile);}
         }
+
+        // Up close to a brazier, a red ember can sit against the flame itself.
+        // Check only small fragments in the center, away from warning arrows.
+        function emberInFlame(bar){
+            var w=bar.width,h=bar.height,x=bar.x-w/2,y=bar.y-h/2;
+            if(w>16||h>10||w<2||h<3||w>2.5*h||Math.hypot(bar.x-960,bar.y-540)>300||
+                ![x,y,w,h].every(Number.isInteger))return false;
+
+            var rim,plume;
+            try{
+                // Require an orange background all around it.
+                rim=img.deriveCrop(x-2,y-2,w+4,h+4);
+                if(count(rim,[0,60,170],[145,255,255])!==(w+4)*(h+4))return false;
+
+                // Even one pixel of health in front of a fire vetoes a match.
+                plume=img.deriveCrop(x-32,y-32,w+64,h+64);
+                return count(plume,[75,75,245],[110,105,255])===0 &&
+                    count(plume,[0,170,248],[100,255,255])>=500 &&
+                    count(plume,[0,205,248],[100,255,255])>=80;
+            }catch(_){return false;}
+            finally{dispose(rim);dispose(plume);}
+        }
         // Count the orange body immediately above or below a possible flame tip.
         // At dusk, the roof above the Mondstadt wall can resemble even a *horizontal* HP bar.
         // Include both ends of the would-be rail, its outline and any nearby level text.
@@ -5607,7 +5629,7 @@ function createActOneAdapter(sessionId,options) {
                 // Small near-square fragments in the side HUD are not field bars. Wide edge bars
                 // and same-image level-anchored depleted bars remain candidates, never silently clear.
                 enemyBarDiagnostic.flameTips=[];
-                var guildBudget={remaining:12};
+                var emberReads=0,guildBudget={remaining:12};
                 var terrainReads=0,glowReads=0;
                 var sunsetReads=0;
                 // Measured on the final approach, looking back toward Mondstadt.
@@ -5685,6 +5707,14 @@ function createActOneAdapter(sessionId,options) {
                         if(sunset){
                             if(!enemyBarDiagnostic.sunsetScenery)enemyBarDiagnostic.sunsetScenery=[];
                             enemyBarDiagnostic.sunsetScenery.push(sunset);
+                            return false;
+                        }
+                    }
+                    if(groundObservation===true && emberReads<8){
+                        emberReads++;
+                        if(emberInFlame(bar)){
+                            if(!enemyBarDiagnostic.embers)enemyBarDiagnostic.embers=[];
+                            enemyBarDiagnostic.embers.push(bar);
                             return false;
                         }
                     }

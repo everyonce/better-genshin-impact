@@ -409,7 +409,7 @@ function actTwoIndoorSafe(o,now,session){
     return !!(o&&o.session===session&&Number.isFinite(o.timestamp)&&now>=o.timestamp&&now-o.timestamp<=1000&&actTwoOriginalAccount(o.ocr)&&h&&h.groundControls&&!h.climbing&&!h.auto&&!h.dialogueReady&&!h.choice&&!h.journal&&!h.bigMap&&!(h.enemyBars||[]).length&&(original||hint));
 }
 // Collapse two readings of the same printed UID only when their boxes agree in the fixed HUD crop.
-function actOneCanonicalUidRows(rows,fullRows) {
+function actOneCanonicalUidRows(rows,fullRows,img) {
     var ids=(rows||[]).filter(function(r){return r&&typeof r.text==='string'&&r.x>1600&&r.y>1020&&/^(?:UI?D)?[: ]*[0-9]{9,10}$/.test(String(r.text||'').trim());});
     if(ids.length!==2)return rows;
     // A split label can leave its colon on the digits row at the guild desk.
@@ -434,9 +434,15 @@ function actOneCanonicalUidRows(rows,fullRows) {
             crop.x>=1680&&bare.x-crop.x>=15&&bare.x-crop.x<=72&&edge<=8&&
             crop.height<=18&&bare.height>=1.5*crop.height)return rows.filter(r=>r!==crop);
     }
+    var independent=Array.isArray(fullRows)&&(fullRows.includes(a)!==fullRows.includes(b));
+    if(bare&&named&&Math.min(bare.x,named.x)>=1680&&bare.x-named.x>=15&&bare.x-named.x<=72){
+        const number=bareDigits.exec(bare.text.trim())[1];
+        if(named.text.trim().replace(/^UID[: ]+/,'')===number){
+            if(edge<=5 || (img && independent && containsPrintedAccount(img.srcMat,bare,named,number)))
+                return rows.filter(r=>r!==bare);
+        }
+    }
     if(edge>5)return rows;
-    if(bare&&named&&Math.min(bare.x,named.x)>=1680&&named.text.trim().replace(/^UID[: ]+/,'')===bareDigits.exec(bare.text.trim())[1]&&
-        bare.x-named.x>=15&&bare.x-named.x<=72)return rows.filter(r=>r!==bare);
     // The scaled crop may also print the prefix and omit its padding. Require both printed
     // labels, the same complete digits, nearly identical edges and the two distinct OCR heights.
     var labels=ids.map(r=>/^UID: *([0-9]{9,10})$/.exec(r.text.trim()));
@@ -445,7 +451,6 @@ function actOneCanonicalUidRows(rows,fullRows) {
     // The unclipped account crop can give the same height as the screen read.
     // We know which is the scaled read. Both boxes must cover the same text,
     // allowing for OCR padding around the label.
-    var independent=Array.isArray(fullRows)&&(fullRows.includes(a)!==fullRows.includes(b));
     var sharedWidth=Math.min(a.x+a.width,b.x+b.width)-Math.max(a.x,b.x);
     var sameSpan=independent&&sharedWidth>=.95*Math.max(a.width,b.width);
     if(sameSpan&&overlap>=.75*Math.max(a.height,b.height)){
@@ -459,6 +464,64 @@ function actOneCanonicalUidRows(rows,fullRows) {
     var shorter=a.height<b.height?a:b;
     if(shorter.x<1680||shorter.height>18||Math.max(a.height,b.height)<1.5*shorter.height)return rows;
     return rows.filter(r=>r!==shorter);
+}
+
+// A box can include different amounts of blank space on each OCR pass.
+// Check that the two boxes enclose the same printed digits of a single UID.
+function containsPrintedAccount(frame,digitsBox,labelBox,number) {
+    let corner,ink;
+    try {
+        const cv=OpenCvSharp.OpenCvSharp;
+        if(frame.width!==1920 || frame.height!==1080)return false;
+
+        // Extend to the right and bottom edges. An extra digit must stay in view.
+        corner=new cv.Mat(frame,new cv.Rect(1680,1053,240,27));
+        ink=corner.inRange(new cv.Scalar(242,242,242),new cv.Scalar(255,255,255,255));
+        const shapes=ink.findContoursAsArray(cv.RetrievalModes.External,cv.ContourApproximationModes.ApproxSimple);
+        const count=shapes.length ?? shapes.Length;
+        if(count!==5+number.length)return false;
+
+        const letters=[];
+        for(let i=0;i<count;i++){
+            const box=cv.Cv2.boundingRect(shapes[i]);
+            const r={x:1680+Number(box.x),y:1053+Number(box.y),width:Number(box.width),height:Number(box.height)};
+            if(!contains(labelBox,r))return false;
+            letters.push(r);
+        }
+        letters.sort((a,b)=>a.x-b.x || a.y-b.y);
+
+        // Antialiasing can move either edge of a letter by one pixel.
+        const body=r=>r.y===1056 && (r.height===15 || r.height===16);
+        const prefix=[[1685,13],[1702,4],[1710,13]];
+        if(!prefix.every(([x,w],i)=>{
+            const r=letters[i];
+            return body(r) && Math.abs(r.x-x)<=1 && Math.abs(r.x+r.width-x-w)<=1;
+        }))return false;
+        const dot=(r,y)=>r.x===1726 && r.y===y && r.width===3 && (r.height===2 || r.height===3);
+        if(!dot(letters[3],1061) || !dot(letters[4],1068))return false;
+
+        // Expect a space after the colon and one regularly spaced glyph per digit.
+        const digits=letters.slice(5);
+        if(digits[0].x<1733 || digits[0].x>1740)return false;
+        return digits.every((r,i)=>{
+            if(i){
+                const left=digits[i-1];
+                const gap=r.x-left.x-left.width;
+                if(gap<1 || gap>5)return false;
+            }
+            return r.width>=5 && r.width<=13 && body(r) && contains(digitsBox,r);
+        });
+    } catch(e) {
+        return false;
+    } finally {
+        ink?.dispose();
+        corner?.dispose();
+    }
+
+    // Test the actual ink, without rounding to a larger rectangle.
+    function contains(box,r){
+        return box.x<=r.x && box.y<=r.y && box.x+box.width>=r.x+r.width && box.y+box.height>=r.y+r.height;
+    }
 }
 // Glare by the guild desk can obscure the "UID" prefix. Require the same complete number
 // twice in this image: beside the damaged label and in a separate enlargement of the digits.
@@ -1536,7 +1599,7 @@ function actOneGuildExitLabel(rows,read) {
         text:word.text.trim(),x:Math.round(x),y:Math.round(y),width:Math.round(w),height:Math.round(h)
     }:r);
 }
-function actOneMergeControlCropRows(fullRows, cropRows, x, y) {
+function actOneMergeControlCropRows(fullRows, cropRows, x, y, img) {
     var mapped=(cropRows||[]).map(function(r){return {text:String(r.text||''),x:x+Number(r.x)/3,y:y+Number(r.y)/3,width:Number(r.width)/3,height:Number(r.height)/3};});
     var merged=(fullRows||[]).slice(),uidAdded=false;
     mapped.forEach(function(crop){
@@ -1557,7 +1620,7 @@ function actOneMergeControlCropRows(fullRows, cropRows, x, y) {
             if(crop.x>=1680&&crop.y>=1040&&/^(?:UI?D)?[: ]*[0-9]{9,10}$/.test(crop.text.trim()))uidAdded=true;
         }
     });
-    return uidAdded?actOneCanonicalUidRows(merged,fullRows):merged;
+    return uidAdded?actOneCanonicalUidRows(merged,fullRows,img):merged;
 }
 // OCR sometimes misses both skill labels while leaving Mondstadt through the gate.
 // The two samples contain only the 19 x 19 interiors of E and Q from a walking
@@ -1597,7 +1660,7 @@ function readWalkingKeys(img,rows,pos,hp,request,alreadyReadCorner,scaled) {
         rows.some(r=>r.x>=1500 && r.y>=975 && /Space|\b[RX]\b/i.test(r.text)) ||
         !actOneSeesSkillLabels(img))return null;
     return alreadyReadCorner ? rows :
-        actOneMergeControlCropRows(rows,scaled(img,1680,1040,240,40),1680,1040);
+        actOneMergeControlCropRows(rows,scaled(img,1680,1040,240,40),1680,1040,img);
 }
 
 function actOneGroundControlEvidence(rows) {

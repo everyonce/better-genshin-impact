@@ -76,7 +76,7 @@ public sealed class SkillLabelTests : IDisposable
     }
 
     /// <summary>Measure the shipped matcher on the same unmodified frames as PatrolImageReplay.</summary>
-    [RecordedSkillLabels]
+    [RecordedHudImages("BETTERGI_SKILL_LABEL_IMAGES")]
     public void CostOfReadingBothKeys()
     {
         var folder = Environment.GetEnvironmentVariable("BETTERGI_SKILL_LABEL_IMAGES")!;
@@ -153,16 +153,5 @@ public sealed class SkillLabelTests : IDisposable
         Draw(frame.SrcMat, "e", 1690);
         Draw(frame.SrcMat, "q", 1810);
         Assert.False((bool)_engine.Evaluate("actOneSeesSkillLabels(frame)"));
-    }
-}
-
-/// <summary>Enable this offline benchmark when a recording is supplied.</summary>
-public sealed class RecordedSkillLabelsAttribute : FactAttribute
-{
-    /// <summary>Other test runs don’t need the recorded images.</summary>
-    public RecordedSkillLabelsAttribute()
-    {
-        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BETTERGI_SKILL_LABEL_IMAGES")))
-            Skip = "Set BETTERGI_SKILL_LABEL_IMAGES to a folder of gameplay PNGs.";
     }
 }

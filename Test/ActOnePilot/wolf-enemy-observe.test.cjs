@@ -1053,8 +1053,7 @@ test('an early minimap measurement leaves the key release and ordinary observati
 
 test('the in-flight GPU pulse releases or renews only the existing native W',async()=>{
   const identity={session:'test',processId:1234,windowsSessionId:7,gameProcessId:5432,expectedUid:'123456789'};
-  const target={map:'Teyvat',x:25,y:10},req={id:'pulse-test',objective:'Explore for Adventure Rank',requireMeasuredGround:true,waypoints:[target]};
-  for(const observeForwardAdvice of [false,true]) for(const scenario of ['takeover','renew','abstain','duplicate','epoch','invalid','continuous','stop','focus','preselected','preexpiry','preempted','expired-ground']){
+  for(const observeForwardAdvice of [false,true]) for(const scenario of ['takeover','renew','abstain','duplicate','epoch','invalid','continuous','bridge-brake','bridge-full','bridge-unlocated','stop','focus','preselected','preexpiry','preempted','expired-ground']){
     const files={},inputs=[],base=2000000,epoch='a'.repeat(32),clock={inputs,tick};
     function offer(now,fields={}){
       const dt=now-base;
@@ -1062,7 +1061,19 @@ test('the in-flight GPU pulse releases or renews only the existing native W',asy
         capturedAtUnixMs:now-8,publishedAtUnixMs:now-1,validUntilUnixMs:now+150,context:files.context,
         steering:{forward:true,holdMs:50},...fields});
     }
+    const bridge=scenario.startsWith('bridge-');
+    // A measured position from lap six, 28 units from the bridge midpoint.
+    const target=bridge?{map:'Teyvat',x:-999.8,y:2198.8}:{map:'Teyvat',x:25,y:10};
+    const req={id:'pulse-test',objective:'Explore for Adventure Rank',requireMeasuredGround:true,waypoints:[target]};
+    const unlocated=scenario==='bridge-unlocated';
+    const scene=groundOptions();
+    if(bridge)scene.map=unlocated?null:{x:-1025.26,y:2186.05};
+    let discarded=0,queuedAt;
     function tick(now,mail,host){
+      if(bridge)host.questFrames={walking:{
+        begin(){queuedAt=now;return true},
+        discard(){discarded++}
+      }};
       const dt=now-base;
       if(scenario==='abstain'){offer(now,{steering:{forward:false,holdMs:0}});return;}
       if(scenario==='invalid'){
@@ -1073,7 +1084,8 @@ test('the in-flight GPU pulse releases or renews only the existing native W',asy
         return;
       }
       if(['preempted','preexpiry','expired-ground'].includes(scenario))return;
-      if(dt===25||scenario==='continuous'||scenario==='renew'&&dt===50)offer(now);
+      if(dt===25||unlocated||scenario==='continuous'||scenario==='bridge-full'||
+          scenario==='bridge-brake'&&dt<=650||scenario==='renew'&&dt===50)offer(now);
       if(scenario==='duplicate'&&dt===50)offer(now,{frameId:125});
       if(scenario==='epoch'&&dt===50)offer(now,{sourceEpoch:'b'.repeat(32)});
       if(dt===50&&scenario==='stop'){
@@ -1082,8 +1094,8 @@ test('the in-flight GPU pulse releases or renews only the existing native W',asy
       }
       if(dt===50&&scenario==='focus')host.genshin.isGameForeground=false;
     }
-    await observeStep(undefined,'navigation',{...groundOptions(),request:req,adviser:{identity:{...identity,observeForwardAdvice},files,clock,inspect:async(api,o)=>{
-      const stream={frame:o,target,nativeMs:800,routeDeadline:base+800};
+    await observeStep(undefined,'navigation',{...scene,request:req,adviser:{identity:{...identity,observeForwardAdvice},files,clock,inspect:async(api,o)=>{
+      const stream={frame:o,target,nativeMs:800,routeDeadline:base+800,onOpenBridge:bridge};
       const first=['preselected','preexpiry'].includes(scenario);
       if(first)offer(base,{capturedAtUnixMs:base,publishedAtUnixMs:base});
       const ms=api.gpuAdvisedForwardMs(o,target,800,stream);
@@ -1106,7 +1118,20 @@ test('the in-flight GPU pulse releases or renews only the existing native W',asy
       assert.equal(r.nativeDeadlineUnixMs,stream.routeDeadline);assert.equal(r.requestId,req.id);assert.equal(r.frameId,o.frameId);
       assert.equal(key.finishedAt,r.keyUpAtUnixMs);assert.equal(r.actualHoldMs,elapsed);
       assert.equal(key.durationMs,r.appliedDeadlineUnixMs-r.keyDownAtUnixMs);
-      const expected={takeover:75,renew:100,abstain:800,duplicate:75,epoch:75,invalid:800,continuous:800,stop:50,focus:50,preselected:75,preexpiry:650,preempted:85};
+      const expected={takeover:75,renew:100,abstain:800,duplicate:75,epoch:75,invalid:800,continuous:800,'bridge-full':800,'bridge-unlocated':800,'bridge-brake':700,stop:50,focus:50,preselected:75,preexpiry:650,preempted:85};
+      if(unlocated){
+        assert.equal(o.map,null);
+        assert.equal(queuedAt,undefined);
+        assert.equal(discarded,0);
+        assert.equal(r.movingFrame,undefined);
+        assert.equal(r.duringMovement,undefined);
+      }else if(bridge){
+        // Both steps requested the image while still receiving GPU updates.
+        assert.ok(queuedAt>=base+600&&queuedAt<base+700);
+        const stopped=scenario==='bridge-brake'&&!observeForwardAdvice;
+        assert.equal(discarded,stopped?1:0);
+        assert.equal(!!r.duringMovement,!stopped);
+      }
       if(observeForwardAdvice){
         // Identical key eligibility and STOP/focus behavior. Only the accepted
         // model deadline changes from a physical control to a logged proposal.
@@ -1121,7 +1146,7 @@ test('the in-flight GPU pulse releases or renews only the existing native W',asy
       }
       assert.equal(Object.hasOwn(r,'observedPulses'),false);
       assert.equal(elapsed,expected[scenario],scenario);
-      const count={takeover:1,renew:2,abstain:0,duplicate:1,epoch:1,invalid:0,continuous:30,stop:1,focus:1,preselected:2,preexpiry:0,preempted:0};
+      const count={takeover:1,renew:2,abstain:0,duplicate:1,epoch:1,invalid:0,continuous:30,'bridge-full':30,'bridge-unlocated':30,'bridge-brake':26,stop:1,focus:1,preselected:2,preexpiry:0,preempted:0};
       assert.equal(r.pulses.length,count[scenario],scenario);
       assert.equal(new Set(r.pulses.map(p=>p.pipeFrameId)).size,r.pulses.length);
       for(const p of r.pulses){

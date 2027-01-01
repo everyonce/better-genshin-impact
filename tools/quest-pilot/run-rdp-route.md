@@ -161,6 +161,18 @@ progress with room for another full step, BetterGI can use it for one
 more forward decision. It takes a settled view next. At a corner or
 an obstacle the pilot waits for a settled view first.
 
+To measure the effect while the GPU is steering, run the patrol with
+`--travel bridge --compare-bridge-reads-with-steering`. Batches 1 and 4 read
+after releasing W. Batches 2 and 3 can read while moving. If a GPU update
+shortens a step, BetterGI discards the earlier image and takes the normal
+stationary view. The receipt records `movingFrame.rejected` as
+`step ended early`.
+
+Include those stationary steps when comparing travel times. They’re part of
+the cost of the feature. Check completed laps, extra menu visits, distance
+traveled over the same time, OCR reads and observation p95. Run builds and
+regression tests separately from the live comparison.
+
 To see whether it helped, find W events with
 `gpuSteering.duringMovement`. Measure from the first key-up to the
 next key-down. Also check how old the image was at key-down. It

@@ -248,6 +248,18 @@ class PatrolTests(unittest.TestCase):
         during = ('duringStep', True, True, False)
         self.assertEqual(modes, [after, during, during, after, after])
 
+    def test_active_bridge_comparison_keeps_steering_in_all_four_batches(self):
+        modes = []
+        calls, code, status = self.play('--travel', 'bridge', '--walk-from-gate', '--laps-per-load', '3',
+                                        '--laps', '12', '--compare-bridge-reads-with-steering',
+                                        collect_modes=modes)
+        self.assertEqual(code, 0, status)
+        self.assertEqual(calls, 4)
+        self.assertEqual(status['verifiedLaps'], 12)
+        after = ('afterStep', False, False, False)
+        during = ('duringStep', True, False, False)
+        self.assertEqual(modes, [after, during, during, after])
+
     def test_timing_comparison_is_opt_in(self):
         modes = []
         calls, code, status = self.play('--travel','waypoints','--laps','4','--overlap-bridge-reads',

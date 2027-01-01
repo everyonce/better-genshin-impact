@@ -81,9 +81,17 @@ def parse_args(argv=None):
     timing.add_argument('--compare-bridge-reads', action='store_true',
                         help='Benchmark when BetterGI reads the mini-map on the bridge. The GPU observes only and does not steer. '
                              'Read during straight steps in batches 2 and 3 of every four. Read after steps in batches 1 and 4.')
+    timing.add_argument('--compare-bridge-reads-with-steering', dest='compare_bridge_reads',
+                        action='store_const', const='steer',
+                        help='Use the same four-batch comparison with the GPU controlling movement in every batch.')
     parser.add_argument('--retry-bridge', action='store_true',
                         help='Return to walking after a safe detour. Retry less often if still blocked.')
     args = parser.parse_args(argv)
+    if args.compare_bridge_reads == 'steer':
+        if args.travel != 'bridge':
+            parser.error('--compare-bridge-reads-with-steering requires --travel bridge')
+        if args.observe_forward_advice:
+            parser.error('Omit --observe-forward-advice for a comparison with steering enabled.')
     if args.retry_bridge and args.travel != 'bridge':
         parser.error('--retry-bridge requires --travel bridge')
     if args.record_adviser_frames and args.laps != 1:
@@ -413,7 +421,7 @@ def play(args):
                 # One adviser is loaded per batch. Register its timing mode at startup and keep
                 # that binding intact until it retires. Reverse the pair to help separate the
                 # effect of overlap from changes in background load on the GPU.
-                batch.observe_forward_advice = True
+                batch.observe_forward_advice = args.compare_bridge_reads != 'steer'
                 batch.overlap_bridge_reads = number % 4 in (2, 3)
                 comparison['bridgeReads'] = 'duringStep' if batch.overlap_bridge_reads else 'afterStep'
             count = batch.patrol_laps

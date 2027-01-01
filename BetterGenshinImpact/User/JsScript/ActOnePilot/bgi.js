@@ -4713,7 +4713,9 @@ function createActOneAdapter(sessionId,options) {
                 if (remaining <= 0) break;
                 await sleep(Math.min(stream?25:50,remaining)); checkStop();
                 if(receipt && Date.now()<deadline)deadline=pollHeldForward(stream,receipt,deadline);
-                if(receipt&&Date.now()<deadline)sampleForward(stream,receipt,deadline);
+                // Schedule bridge images relative to the end of the full step. Each GPU
+                // update renews W for as little as 50 ms, too short for a useful read.
+                if(receipt&&Date.now()<deadline)sampleForward(stream,receipt,stream.onOpenBridge?receipt.nativeDeadlineUnixMs:deadline);
             }
             if(receipt)receipt.reason=deadline<receipt.nativeDeadlineUnixMs?'model_pulse_expired':'native_deadline';
         } catch (e) {
@@ -4741,9 +4743,16 @@ function createActOneAdapter(sessionId,options) {
             // Leave the queued sample for observe() to collect after
             // key-up. Never wait for vision while the key is held.
             if(stream.onOpenBridge&&receipt.movingFrame&&receipt.movingFrame.queued){
-                receipt.duringMovement=stream.earlyRead={
-                    requestId:request.id,duringMovement:true,keyDownAt:down,keyUpAt:receipt.keyUpAtUnixMs
-                };
+                // A model update or the route timeout can end the step after we ask
+                // for the image. The next decision then needs a stationary view.
+                if(receipt.appliedDeadlineUnixMs<down+stream.nativeMs) {
+                    questFrames.walking.discard();
+                    receipt.movingFrame.rejected='step ended early';
+                } else {
+                    receipt.duringMovement=stream.earlyRead={
+                        requestId:request.id,duringMovement:true,keyDownAt:down,keyUpAt:receipt.keyUpAtUnixMs
+                    };
+                }
             }else{
                 finishForwardSample(stream,receipt);
             }

@@ -22,5 +22,6 @@
   <ItemGroup>
     <EmbeddedResource Include="Fixtures\WarningWindows.png" LogicalName="WarningWindows.png" />
     <EmbeddedResource Include="Fixtures\TrackerLandmarkViews.png" LogicalName="TrackerLandmarkViews.png" />
+    <EmbeddedResource Include="Fixtures\Sidestep.png" LogicalName="Sidestep.png" />
   </ItemGroup>
 </Project>

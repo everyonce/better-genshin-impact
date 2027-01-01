@@ -94,14 +94,62 @@
                 pair.push({image:map.clone(),frame:o.frameId,session:o.session});
             }finally{map.dispose();}
         }
+        function areConsecutive(before,after){
+            return pair.length===2&&pair[0].frame===before.frameId&&pair[1].frame===after.frameId&&
+               pair[0].session===before.session&&pair[1].session===before.session&&after.session===before.session&&
+               after.frameId===before.frameId+1;
+        }
+
         function measure(before,after,dx){
-            if(pair.length!==2||pair[0].frame!==before.frameId||pair[1].frame!==after.frameId||
-               pair[0].session!==before.session||pair[1].session!==before.session||after.session!==before.session||
-               after.frameId!==before.frameId+1)return null;
+            if(!areConsecutive(before,after))return null;
             const estimate=fit(spokeChanges(pair[0].image,pair[1].image,cv));
             return reliable(estimate,dx)?estimate:null;
         }
-        return {observe,measure,clear};
+
+        // Compare the same crop on consecutive images already retained by observe().
+        function playerArrow(before,after,towerPose){
+            if(!areConsecutive(before,after))return null;
+            const ref=playerMarker(towerPose,cv);
+            try{
+                const [was,now]=pair.map(p=>overlap(p.image,ref,cv));
+                return {
+                    previousOverlap:was,currentOverlap:now,
+                    turnedLeft:was<.65&&now>=.90,
+                    stillFacingLeft:was>=.90&&now>=.90
+                };
+            }finally{ref.dispose();}
+        }
+
+        return {observe,measure,playerArrow,clear};
+    }
+
+    // After A at the tower, Kaeya visibly turned left even though the
+    // minimap terrain hadn't scrolled. Look at the blue player marker.
+    function playerMarker(image,cv){
+        return image.inRange(new cv.Scalar(220,160,0), new cv.Scalar(255,255,140,255));
+    }
+
+    // Fraction of the cyan silhouette shared with the recorded sidestep.
+    function overlap(map,reference,cv){
+        let center,mask,markerInput,referenceInput,output;
+        try{
+            center=new cv.Mat(map,new cv.Rect(90,90,32,32));
+            mask=playerMarker(center,cv);
+            const n=Number(cv.Cv2.countNonZero(mask)),size=Number(cv.Cv2.countNonZero(reference));
+            if(n<220||n>260||size!==235)return NaN; // Missing or obscured marker.
+            markerInput=cv.InputArray.create(mask);
+            referenceInput=cv.InputArray.create(reference);
+            output=cv.OutputArray.create(mask);
+            cv.Cv2.bitwiseAnd(markerInput,referenceInput,output);
+            const common=Number(cv.Cv2.countNonZero(mask));
+            return common/(n+size-common);
+        }finally{
+            output?.dispose();
+            referenceInput?.dispose();
+            markerInput?.dispose();
+            mask?.dispose();
+            center?.dispose();
+        }
     }
 
     const api={spokeChanges, fit, reliable, tracker};

@@ -537,6 +537,14 @@ var ActOneMission = (function () {
 
         // The first step tests the actual walking direction. Measure each subsequent
         // step too, and return control to ordinary navigation for the arrival check.
+        // At this spot Kaeya turned into the sidestep but the minimap didn't
+        // scroll. Check that the attempted stride left us steady and on course.
+        function steady(from){
+            return gap(from.map,current.map)<.1 &&
+                   Math.abs(difference(current.map.cameraAngle,290))<=3 &&
+                   Math.abs(waypointHeadingError(current.map,target)-90)<6;
+        }
+
         while(true){
             if (!clear()) {
                 // A four-pixel speck on Amber's icon disappeared 174 ms after the
@@ -574,7 +582,8 @@ var ActOneMission = (function () {
             if(atTower&&Math.abs(difference(start.map.cameraAngle,292.5))>25)
                 return finish('Lost sight of the tower');
             var began=api.now();
-            await api.stepSideways(start,proof.side,proof.steps.length&&distance>4?400:250,()=>requireInput(true));
+            var previous=proof.steps[proof.steps.length-1];
+            await api.stepSideways(start,proof.side,previous&&!previous.shortFollowUp&&distance>4?400:250,()=>requireInput(true));
             proof.inputMs+=api.now()-began;
             lastStepOrigin=start.map;
             var step={from:start.frameId};proof.steps.push(step);
@@ -584,16 +593,24 @@ var ActOneMission = (function () {
             // Kaeya is visibly moving. Measure once more with keys up.
             if(progress<.5&&clear()&&api.now()+7000<deadline){
                 step.firstReading=current.frameId;
+                var first=current;
+                var turned=atTower&&proof.steps.length===1&&proof.side==='left'&&
+                    Math.hypot(start.map.x+1186.17,start.map.y-2206.26)<1&&steady(start)&&
+                    api.towerSidestepDirection?.(start,current)?.turnedLeft===true;
                 var heading=current.map.cameraAngle;
                 var sampleAt=current.hud.captureStamp.capturedAt+150;
                 if(!await read(4,sampleAt)||current.hud.captureStamp.capturedAt<sampleAt||!clear()||gap(start.map,current.map)>4||
                     Math.abs(difference(heading,current.map.cameraAngle))>5)
                     return finish('Lost the road while measuring a side step');
                 progress=distance-gap(current.map,target);
+                // Allow one more short press inside the existing step and time limits.
+                // It must show progress. Hold if either clear view disagrees.
+                if(turned&&steady(start)&&api.towerSidestepDirection(first,current)?.stillFacingLeft===true)
+                    step.shortFollowUp=true;
             }
             step.to=current.frameId;
             step.progress=progress;
-            if(progress<.5)return finish('No progress along road');
+            if(progress<.5&&!step.shortFollowUp)return finish('No progress along road');
         }
     }
 

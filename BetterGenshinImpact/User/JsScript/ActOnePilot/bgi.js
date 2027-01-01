@@ -3823,6 +3823,22 @@ function createActOneAdapter(sessionId,options) {
             events.push({type:'compassUnavailable',reason:String(error.message||error)});
         }
     }
+    // Only consulted for an unmeasured step. No new capture or OCR.
+    function towerSidestepDirection(before,after){
+        if(!compass||compassUnavailable||lastObservation?.frameId!==after.frameId)return null;
+        var reference,t=Date.now();
+        try{
+            reference=file.readImageMatSync('assets/tower-left.png');
+            var arrow=compass.playerArrow(before,after,reference);
+            events.push({type:'towerSidestepDirection',from:before.frameId,to:after.frameId,
+                         elapsedMs:Date.now()-t,arrow:arrow});
+            return arrow;
+        }catch(error){
+            events.push({type:'towerSidestepDirection',error:String(error)});
+            return null;
+        }finally{reference?.dispose();}
+    }
+
     function headingAfterTurn(before,after,dx){
         if(!compass||compassUnavailable||!lastTurn||before.frameId!==lastTurn.frameId||dx!==lastTurn.dx||
            lastObservation.frameId!==after.frameId)return null;
@@ -11317,6 +11333,7 @@ function createActOneAdapter(sessionId,options) {
             pitchOnRoad(o,sourceGuard,'lowerRoadView',2000);
         },
         headingAfterTurn: headingAfterTurn,
+        towerSidestepDirection: towerSidestepDirection,
         rotate: function (dx,sourceGuard,waypointSource,showPaving) {
             checkStop(); if (!Number.isInteger(dx) || Math.abs(dx) > 750) throw new Error('Invalid rotation');
             if(lisaNavigationRequest()){

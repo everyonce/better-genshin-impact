@@ -381,7 +381,7 @@ for (const [name, fault] of Object.entries({
 
 // Recreate the blocked approach to the market tent. The world updates from the
 // actual camera and key commands, including a reversed or blocked step.
-async function byTent(scene, tent='right', road='tent', afterStep){
+async function byTent(scene, tent='right', road='tent', afterStep, readArrow){
     let source,readings;
     const banner=road==='banner';
     const goal=banner?{map:'Teyvat',x:-902.8,y:2206.3}:{map:'Teyvat',x:-908.2,y:2208};
@@ -406,6 +406,9 @@ async function byTent(scene, tent='right', road='tent', afterStep){
     const settling=scene.startsWith('sunset settle');
     let whileTurning=0;
     if(settling)recorded[0]=[-1186.3,2206.14];
+    if(scene==='sunset short stride'){
+        recorded.splice(0,2,[-1186.17,2206.26],[-1186.18,2206.25,288.5]);
+    }
     const canopy=scene.startsWith('canopy');
     const sideKeys=[],turns=[];
     function see(now){
@@ -423,6 +426,8 @@ async function byTent(scene, tent='right', road='tent', afterStep){
         if(f.hud.enemyBarObservation.state==='ambiguous'){
             f.hud.enemyBarObservation.reason='unanchored_bar_shaped_components';
             const c={x:tent==='right'?1560:360,y:41,width:15,height:10,rectangularity:.18};
+            if(scene==='sunset short stride')
+                Object.assign(c,{x:1003.5,y:228.5,width:3,height:3,rectangularity:.375});
             f.hud.enemyBarDiagnostic={fieldCandidates:[c]};
             if(scene==='warning')Object.assign(c,{x:1454,y:540});
             if(scene==='bar')Object.assign(c,{width:30,rectangularity:.8});
@@ -455,7 +460,7 @@ async function byTent(scene, tent='right', road='tent', afterStep){
     }
     const {result}=await run(see(8000),see,{
         forward(){
-            if(sunset){[x,y]=recorded[0];yaw=215.5;}
+            if(sunset){[x,y]=recorded[0];yaw=scene==='sunset short stride'?200:215.5;}
             else if(road==='guard'&&!turned) {x=-917.17;y=2215.76;}
             else walk(yaw,scene==='across block' ? .5:6);
         },
@@ -474,9 +479,11 @@ async function byTent(scene, tent='right', road='tent', afterStep){
             if(scene==='canopy yaw')yaw+=16;
             if(scene==='canopy moved')x-=2;
         },
+        towerSidestepDirection:readArrow,
         stepSideways(f,side,ms,guard){
             guard();assert.equal(f.frameId,id);
             source=f;readings=0;sideKeys.push(side);
+            if(scene==='sunset short stride'&&sideKeys.length===2)assert.equal(ms,250);
             if(sunset){
                 if(sideKeys.length<recorded.length)[x,y,yaw]=recorded[sideKeys.length];
                 else if(scene!=='sunset blocked'){
@@ -796,6 +803,47 @@ test('a late tower strafe reading cannot override an unsafe frame', async () => 
         },
         stalledController: f => { f.timestamp += 1100; }
     });
+});
+
+test('Kaeya turned toward the road but the first stride went nowhere',async()=>{
+    async function stroll(afterStep,readArrow){
+        return byTent('sunset short stride','left','tower',afterStep,readArrow);
+    }
+    function correct(){return {turnedLeft:true,stillFacingLeft:true};}
+    const views=[];
+    const {result,sideKeys}=await stroll(null,(a,b)=>{
+        views.push([a.frameId,b.frameId]);
+        return views.length===1?{turnedLeft:true}:{stillFacingLeft:true};
+    });
+    assert.equal(result.status,'arrived',result.reason);
+    assert.ok(sideKeys.length<=5);
+    const [probe,next]=result.sideSteps[0].steps;
+    assert.equal(probe.shortFollowUp,true);
+    assert.ok(Math.abs(probe.progress)<.1 && next.progress>=.5);
+    assert.deepEqual(views,[[probe.from,probe.firstReading],[probe.firstReading,next.from]]);
+
+    for(const reading of [undefined,null,{turnedLeft:true},{stillFacingLeft:true}]){
+        const hold=await stroll(null,()=>reading);
+        assert.equal(hold.sideKeys.length,1);
+        assert.match(hold.result.reason,/No progress/);
+    }
+    for(const change of [
+        f=>{f.hud.enemyBars=[{x:800}];},  // The tower archer respawned.
+        f=>{f.hud.health.current--;},
+        f=>{f.map.y-=.5;},
+        f=>{f.map.cameraAngle-=2;},
+        f=>{f.session='gone';}
+    ]){
+        const stop=await stroll((f,prev,reading)=>{if(reading===2)change(f);},correct);
+        assert.equal(stop.sideKeys.length,1,String(change));
+    }
+    const stuck=await stroll((f,origin)=>Object.assign(f.map,origin.map,{cameraAngle:288.5}),correct);
+    assert.equal(stuck.sideKeys.length,2,stuck.result.reason);
+    assert.match(stuck.result.reason,/No progress/);
+
+    // A clean walk shouldn't pay for the extra check.
+    const pass=await byTent('sunset','left','tower',null,()=>assert.fail('unnecessary check'));
+    assert.equal(pass.result.status,'arrived',pass.result.reason);
 });
 
 test('give the minimap time to update after a step at the tower',async()=>{

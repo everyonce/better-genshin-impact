@@ -276,6 +276,38 @@ The gate road splits after the third waypoint. This gives the encounter and the 
 python -B tools/quest-pilot/run-rdp-route.py --route tools/quest-pilot/routes/mondstadt-gate-watchtower.json --progress artifacts/tower-run-01.json --expected-uid YOUR_GAME_UID --allow-field-combat --gpu-adviser --continuous --save-encounter-frames --deadline-ms 270000 --max-segments 3
 ```
 
+## Heal Kaeya at Starfell Lake
+
+This trip works with the English client and level-20 Kaeya in the third party slot. His max HP on this route is 4,015 and he must still have at least 60% of it. Start in Inventory or in the field.
+
+```powershell
+python -B tools/quest-pilot/run-rdp-route.py `
+  --route tools/quest-pilot/routes/mondstadt-rest-at-starfell.json `
+  --gpu-adviser --continuous --deadline-ms 180000 --max-segments 3 `
+  --progress "artifacts/starfell-$(Get-Date -Format yyyyMMdd-HHmmss).json" `
+  --expected-uid (Read-Host "Genshin UID")
+```
+
+If he's already on the island, use `mondstadt-walk-up-to-starfell.json` for the route. That shorter visit also works if he's waiting in the statue conversation or on the Blessing panel.
+
+On SIREN, auto-recovery stops at 50%. If he needs more, the patrol asks for *Statue's Blessing* and selects Kaeya's portrait. Each additional click needs evidence that the statue spent restorative power on the previous one. Look for a `receiveStarfellBlessing` result in the progress file. Its `before` and `after` are the frame numbers of the field views. The visit is complete when Kaeya has 4,015 HP and he's safely back in Inventory. It leaves the auto-recovery setting and food alone.
+
+## Walk from the gate to the hill camp and visit Katheryne
+
+```powershell
+python -B tools/quest-pilot/run-rdp-route.py `
+  --route tools/quest-pilot/routes/mondstadt-return-to-hill-camp.json `
+  --route tools/quest-pilot/routes/mondstadt-hill-camp-to-city.json `
+  --route tools/quest-pilot/routes/mondstadt-to-guild.json `
+  --route tools/quest-pilot/routes/mondstadt-guild-to-departure.json `
+  --gpu-adviser --continuous --deadline-ms 140000 --max-segments 3 `
+  --allow-field-combat --allow-dialogue --save-encounter-frames `
+  --progress "artifacts/hill-camp-$(Get-Date -Format yyyyMMdd-HHmmss).json" `
+  --expected-uid (Read-Host "Genshin UID")
+```
+
+Start with `mondstadt-gate-to-hill-camp.json` instead if he's already at the gate. He'll take the road east, climb to the lookout, and go around the fence. If he sees enemies on the final approach to the hut, he can defend himself in that same walk. Like the watchtower patrol, this route can finish with an empty camp. Check the combat records and experience awards before logging a kill.
+
 ## Update idle pilot scripts
 
 After a public route has retired, replace named scripts in its existing RDP child. Pass the completed run’s `.rdp` directory, the Git commit matching the installed files, the desired commit and the top-level JavaScript filenames.

@@ -27,6 +27,12 @@ var ActOnePilot = (function () {
             Math.hypot(p.x+1178.748,p.y-2208.9365)<=.1 &&
             Object.keys(p).every(k=>['x','y','map'].includes(k));
     }
+    // A walk can hand control directly to combat at the hut above the road.
+    function hillCampDestination(p) {
+        return p?.map === 'Teyvat' && p.x === -1478.27 && p.y === 2195.04 &&
+            Object.keys(p).length === 3;
+    }
+
     function validate(r, session, frame, seen, now) {
         if (!r || typeof r !== 'object' || Array.isArray(r)) return 'Request must be an object';
         if (typeof r.id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(r.id)) return 'Invalid id';
@@ -154,11 +160,13 @@ var ActOnePilot = (function () {
                 if (r.fightOnContact !== undefined) {
                     if (r.fightOnContact!==true || r.talkTo!==undefined)
                         return 'Combat on contact requires a continuous walk without an NPC destination';
-                    if (!towerDestination(r.waypoints[r.waypoints.length-1]))
-                        return 'Combat on contact is only available on the watchtower approach';
+                    const destination = r.waypoints[r.waypoints.length-1];
+                    const tower = towerDestination(destination);
+                    if (!tower && !hillCampDestination(destination))
+                        return 'Combat on contact requires the watchtower or the hill camp as the destination';
                     allowed.push('fightOnContact');
                     if(r.resumeAfterTower!==undefined){
-                        if(r.resumeAfterTower!==true||r.groundHandoff!=='world')
+                        if(!tower||r.resumeAfterTower!==true||r.groundHandoff!=='world')
                             return 'Can only resume walking on a continuous tower approach';
                         allowed.push('resumeAfterTower');
                     }
@@ -433,6 +441,6 @@ var ActOnePilot = (function () {
         }
         return { observe: observe, process: process, stopped: function () { return stopped; }, report: report, getFrame: function () { return frame; },getState:state };
     }
-    return { create: create, validate: validate, inventoryUiRequestAllowed: inventoryUiRequestAllowed };
+    return { create: create, validate: validate, hillCampDestination: hillCampDestination, inventoryUiRequestAllowed: inventoryUiRequestAllowed };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = ActOnePilot;

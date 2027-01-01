@@ -3790,7 +3790,13 @@ function createActOneAdapter(sessionId,options) {
         // when this walk has too little time left to finish a fight.
         if(budget<25000)return null;
         var tower=eval(file.readTextSync('gate-tower-combat.js')+'\nGateTowerCombat;');
-        if(!tower.firingLane(seen.map,9)||seen.fastSample||seen.mapPositionInherited||
+        var native=getNativeCombat();
+        var destination=request.waypoints[request.waypoints.length-1];
+        var hut=typeof ActOnePilot!=='undefined'&&ActOnePilot.hillCampDestination?.(destination);
+        function onApproach(o){
+            return hut ? native.atHillCamp(o.map)&&o.hud?.health?.max===4015 : tower.firingLane(o.map,9);
+        }
+        if(!onApproach(seen)||seen.fastSample||seen.mapPositionInherited||
             !seen.hud||!Array.isArray(seen.hud.enemyBars)||!seen.hud.enemyBars.length)return null;
         var travel=request;
         try{
@@ -3805,14 +3811,13 @@ function createActOneAdapter(sessionId,options) {
             // Declining this fast path is input-free. The normal protected
             // interruption can still handle a warning, changed HUD, low HP,
             // or an archer that has not exposed a health bar yet.
-            var native=getNativeCombat();
             var original=o=>actTwoOriginalAccount(o.ocr||[]);
             var apiContext={now:Date.now,session:travel.session,original:original,aimed:true};
             var atTower=tower.candidate(entry,apiContext);
             var campEnemy=o=>atTower||tower.closeTargets(o,apiContext,'Kaeya').length>0||
                 !!tower.guardsAtFence(o,apiContext);
-            if(!native.worldEntry(entry,request,Date.now(),original,campEnemy)||
-                !tower.firingLane(entry.map,9)||Math.hypot(entry.map.x-seen.map.x,entry.map.y-seen.map.y)>3||
+            if(!native.worldEntry(entry,request,Date.now(),original,hut?null:campEnemy)||
+                !onApproach(entry)||Math.hypot(entry.map.x-seen.map.x,entry.map.y-seen.map.y)>3||
                 entry.hud.interact&&!atTower||entry.hud.aerialBossVisible||entry.hud.swimming||
                 entry.fastSample||entry.mapPositionInherited||entry.hud.health.current<entry.hud.health.max*.85||
                 entry.hud.captureStamp.capturedAt<now||Date.now()-now>2000)return null;

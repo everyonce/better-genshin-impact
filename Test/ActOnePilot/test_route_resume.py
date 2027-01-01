@@ -3272,6 +3272,12 @@ class GuardedPilotProtocolTests(unittest.TestCase):
         self.assertIs(request['lookAcrossGuildStreet'], True)
 
     def test_offer_to_continue_only_with_a_capable_idle_pilot(self):
+        self.check_camp_capabilities(hill=False)
+
+    def test_defend_the_hill_without_requesting_a_tower_continuation(self):
+        self.check_camp_capabilities(hill=True)
+
+    def check_camp_capabilities(self, hill):
         path = self.root / 'controller-status.json'
         heartbeat = read_json(path)
         self.assertFalse(self.pilot.tower_walk_options(self.source, resume=True))
@@ -3300,7 +3306,16 @@ class GuardedPilotProtocolTests(unittest.TestCase):
             send(groundHandoff='park')
         self.assertFalse(self.writes)
         with mock.patch.object(self.pilot, '_prepare_exploration'):
-            self.assertIs(send()['request']['resumeAfterTower'], True)
+            if hill:
+                # He may defend himself while entering either camp. Only
+                # the watchtower supports walking straight past the archer.
+                fields['waypoints'] = [dict(map='Teyvat', x=-1478.27, y=2195.04)]
+                with self.assertRaises(route_tool.RouteError):
+                    send()
+                del fields['resumeAfterTower']
+                self.assertIs(send()['request']['fightOnContact'], True)
+            else:
+                self.assertIs(send()['request']['resumeAfterTower'], True)
 
     def test_publish_return_camera_option_only_for_a_clear_return_walk(self):
         uid = '1' * 9

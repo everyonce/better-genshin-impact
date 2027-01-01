@@ -139,3 +139,32 @@ test('continue past the archer even when the first step starts in combat',async(
         assert.deepEqual(refused.inputs,[]);
     }
 });
+
+const hut = {map:'Teyvat', x:-1478.27, y:2195.04};
+const byHut = (i, inputs) => {
+    const frame = camp(i, inputs);
+    if (frame.map) Object.assign(frame.map, {x:hut.x + 4, y:hut.y - 7});
+    return frame;
+};
+
+test('begin defending the hill camp in the same walk that saw the enemy', async () => {
+    const {inputs, held, receipt, status} = await approach(root, byHut, {
+        stream:true, request:{waypoints:[hut]}
+    });
+    assert.equal(status, 'stopped', receipt.details.reason);
+    assert.deepEqual(inputs, ['attack', 'VK_B']);
+    assert.deepEqual(held, []);
+    const result = receipt.details.result;
+    assert.equal(result.entryFrameId, result.interruptedWalk.fieldFrameId + 1);
+
+});
+
+test('a second sighting outside the hill camp leaves Kaeya parked', async () => {
+    const {inputs, held} = await approach(root, (i, inputs, request) => {
+        const frame = byHut(i, inputs);
+        if (request.step === 'actTwoFieldCombat' && frame.map) frame.map.x = hut.x + 35.1;
+        return frame;
+    }, {stream:true, request:{waypoints:[hut]}});
+    assert.deepEqual(inputs, ['VK_B']);
+    assert.deepEqual(held, []);
+});

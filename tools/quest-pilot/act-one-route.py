@@ -674,9 +674,10 @@ class GuardedPilot:
                 expected_fields['navigation'].update(('groundHandoff','expectedUid'))
             if 'fightOnContact' in fields:
                 if (fields['fightOnContact'] is not True or fields.get('groundHandoff') not in ('world', 'park')
-                        or 'talkTo' in fields or not ENCOUNTERS.tower_destination(fields.get('waypoints'))):
-                    raise RouteError('Combat on contact requires a supported walk to the watchtower.')
-                options = self.tower_walk_options(source, resume=fields['groundHandoff'] == 'world')
+                        or 'talkTo' in fields or not ENCOUNTERS.combat_destination(fields.get('waypoints'))):
+                    raise RouteError('Combat on contact requires a supported walk to the watchtower or hill camp.')
+                tower = ENCOUNTERS.tower_destination(fields['waypoints'])
+                options = self.tower_walk_options(source, resume=tower and fields['groundHandoff'] == 'world')
                 if not options or 'resumeAfterTower' in fields and (
                         fields['resumeAfterTower'] is not True or 'resumeAfterTower' not in options):
                     raise RouteError('The pilot does not support this combat handoff.')
@@ -2019,6 +2020,13 @@ def confirmed_camp_contact(record, expected_uid, frame_at):
     else:
         return False
     entry = result['entryFrameId']
+    hut = ENCOUNTERS.hill_camp_destination(request.get('waypoints')) and direct_contact is None
+
+    def on_approach(field):
+        if hut:
+            return at_hill_camp(field)
+        return path_distance(field['map'], CAMP_LANE) <= 9
+
     try:
         captures = []
         for number in (contact, entry):
@@ -2027,7 +2035,7 @@ def confirmed_camp_contact(record, expected_uid, frame_at):
             if (field['session'] != request['session'] or field['frameId'] != number
                     or not source_account_matches(field, expected_uid)
                     or not all(type(p[k]) in (int, float) and math.isfinite(p[k]) for k in ('x', 'y'))
-                    or p['map'] != 'Teyvat' or path_distance(p, CAMP_LANE) > 9
+                    or p['map'] != 'Teyvat' or not on_approach(field)
                     or h['world'] is not True or h.get('groundControls') is not True
                     or any(h.get(k) for k in ('loading','unknownHud','journal','bigMap','auto','choice','dialogueReady'))
                     or field.get('fastSample') or field.get('mapPositionInherited')
@@ -3691,13 +3699,14 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 fields.update(groundHandoff=continuous_ground,expectedUid=expected_uid)
                 if (allow_field_combat and not talk_to
                         and state['fieldRotations'] < max_segments * 2 and fields['deadlineMs'] >= 31000
-                        and ENCOUNTERS.tower_destination(suffix)):
+                        and ENCOUNTERS.combat_destination(suffix)):
                     options = getattr(pilot, 'tower_walk_options', None)
                     if options:
                         # Allow time and one more walk after the fight, even if we have used
                         # all the extra segments a reward could earn.
                         walks_left = max_segments + len(state.get('encounterResumes', [])) - state['navigationRequests']
-                        resume = continuous_ground == 'world' and walks_left >= 2 and remaining >= fields['deadlineMs'] + 20000
+                        resume = (ENCOUNTERS.tower_destination(suffix) and continuous_ground == 'world'
+                                  and walks_left >= 2 and remaining >= fields['deadlineMs'] + 20000)
                         fields.update(options(source, resume=resume))
             if talk_to:
                 # Every resumed suffix still ends at the original named waypoint.

@@ -57,6 +57,17 @@ def tower_destination(points):
             and math.hypot(p['x'] + 1178.748, p['y'] - 2208.9365) <= 0.1)
 
 
+def hill_camp_destination(points):
+    """Does this walk end in front of the Thousand Winds hut?"""
+    return (isinstance(points, list) and 1 <= len(points) <= 4
+            and points[-1] == dict(map='Teyvat', x=-1478.27, y=2195.04))
+
+
+def combat_destination(points):
+    """Walks with a known approach for drawing a weapon on first sight."""
+    return tower_destination(points) or hill_camp_destination(points)
+
+
 def direct_tower_contact(request, receipt):
     """Return the first sighting when the fight started before Kaeya could take a step."""
     contact, duration = request.get('expectedFrameId'), request.get('deadlineMs')
@@ -84,7 +95,7 @@ def camp_interruption(request, receipt):
             and request.get('mission') == receipt.get('mission') == 'navigation'
             and request.get('fightOnContact') is True and request.get('groundHandoff') in ('world', 'park')
             and request.get('objective') == 'Explore for Adventure Rank' and 'talkTo' not in request
-            and request.get('requireMeasuredGround') is True and tower_destination(request.get('waypoints'))
+            and request.get('requireMeasuredGround') is True and combat_destination(request.get('waypoints'))
             and request.get('id') == receipt.get('id') and request.get('session') == receipt.get('session')
             and result.get('status') == receipt.get('status') == walk.get('status') == 'stopped'
             and type(request.get('deadlineMs')) is int and 31000 <= request['deadlineMs'] <= 45000

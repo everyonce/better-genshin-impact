@@ -1410,7 +1410,48 @@ function actOneObserveRegionalMapRows(request,rows,bigMap,position,readCrop) {
     if(!progress&&!actOneStarfellMapFooter(rows)&&!actOneFullMapState(rows))return rows;
     return actOneMissingUidCrop(rows,190,readCrop);
 }
-function actOneMissingUidCrop(rows,width,readCrop,identityOnly) {
+// On the way out of Mondstadt a gold name label sat behind the white UID.
+// Keep the full width (including room for a tenth digit) when reading it again.
+function whiteAccountCrop(image,cv){
+    var corner,mask,text;
+    try{
+        corner=new cv.Mat(image,new cv.Rect(1680,1040,240,40));
+        mask=corner.inRange(new cv.Scalar(245,245,245),new cv.Scalar(255,255,255,255));
+        text=mask.cvtColor(cv.ColorConversionCodes.GRAY2BGR,0);
+        return text.resize(new cv.Size(720,120));
+    }finally{
+        text?.dispose();
+        mask?.dispose();
+        corner?.dispose();
+    }
+}
+
+// Keep the original. Accept the second read only if it's the same printed
+// number without the letters beside it. Neither read can override a conflict.
+function accountOnColoredText(rows,readWhite){
+    const numbers=list=>list.filter(r=>/[0-9]{9,}/.test(r.text));
+    const corner=numbers(rows.filter(r=>r.x>1600&&r.y>1020));
+    if(corner.length!==1)return rows;
+    const original=corner[0];
+    const label=/^UID:\s*(\d{9,10})\s*[a-zA-Z]+$/.exec(original.text.trim());
+    if(!label)return rows;
+
+    const white=numbers(actOneMergeControlCropRows([],readWhite(),1680,1040));
+    if(white.length!==1||!/^UID:\s*(\d{9,10})$/.test(white[0].text.trim()))return rows;
+    const ink=white[0];
+    if(ink.text.match(/\d+/)[0]!==label[1])return rows;
+
+    // Require the second box to sit over the first. OCR rounds to whole pixels.
+    function inCorner(r){
+        return [r.x,r.y,r.width,r.height].every(Number.isFinite)&&r.x>=1680&&r.x<=1710&&
+            r.y>=1040&&r.width>=150&&r.height>=15&&r.x+r.width<=1920&&r.y+r.height<=1080;
+    }
+    return inCorner(original)&&inCorner(ink)&&Math.abs(original.x-ink.x)<=4&&
+        ink.y>=original.y-2&&ink.y+ink.height<=original.y+original.height+2&&
+        ink.x+ink.width<=original.x+original.width+2 ? rows.concat(ink) : rows;
+}
+
+function actOneMissingUidCrop(rows,width,readCrop,identityOnly,readWhite) {
     // An existing number, including another account's, stays authoritative. Missing digits are never filled in.
     var hasUid=rows.some(function(r){return r.x>1600&&r.y>1020&&
         /^(?:UID)?[: ]*\d{9,10}(?:C?ape)?$/.test(String(r.text||'').trim());});
@@ -1419,11 +1460,12 @@ function actOneMissingUidCrop(rows,width,readCrop,identityOnly) {
     // A camera or combat command may check the player between actions. Give
     // that check complete numbers (including conflicting IDs), no controls.
     if(identityOnly)corner=corner.filter(function(r){return /[0-9]{9,}/.test(r.text);});
-    return actOneMergeControlCropRows(rows,corner,1680,1040);
+    var result=actOneMergeControlCropRows(rows,corner,1680,1040);
+    return readWhite ? accountOnColoredText(result,readWhite) : result;
 }
 // Re-read the account corner of this very capture. Ground commands need
 // it between inputs, even when the supervisor didn't request an observation.
-function actOneObserveAccount(request,rows,bigMap,pos,inField,readCrop) {
+function actOneObserveAccount(request,rows,bigMap,pos,inField,readCrop,readWhite) {
     if(!request)return rows;
     var observing=request.mission==='observe';
     if(bigMap) {
@@ -1431,7 +1473,7 @@ function actOneObserveAccount(request,rows,bigMap,pos,inField,readCrop) {
         return rows;
     }
     // Bright paving stones can hide the account line from full-frame OCR.
-    return inField ? actOneMissingUidCrop(rows,240,readCrop,!observing) : rows;
+    return inField ? actOneMissingUidCrop(rows,240,readCrop,!observing,readWhite) : rows;
 }
 
 // The keyboard tutorial's F can disappear from full-frame OCR against the daylight UI.
@@ -11682,6 +11724,12 @@ function createActOneAdapter(sessionId,options) {
                     function(x,y,w,h){
                         readCorner=true;
                         return scaledRows(img,x,y,w,h);
+                    },()=>{
+                        var white;
+                        try{
+                            white=new ImageRegion(whiteAccountCrop(img.srcMat,OpenCvSharp.OpenCvSharp),0,0);
+                            return readRows(white,0,0,720,120);
+                        }finally{dispose(white);}
                     });
                 var uidCropMs=readCorner?Date.now()-uidOcrStarted:null;
                 if(readCorner)fullOcrMs+=uidCropMs;

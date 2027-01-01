@@ -181,3 +181,36 @@ test('different OCR padding on the same label at the guild desk',()=>{
     assert.equal(join([{...roi,...change}]).length,2);
   }
 });
+
+test('read the UID when a colored name shows through its last digits',()=>{
+    const mission=require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/mission.js');
+    const uid='123456780';
+    // Full-frame, enlarged, and white-text boxes in the same SIREN image.
+    const label={text:'UID:',x:1680,y:1050};
+    const mixed={text:'UID: '+uid+'n',x:4,y:21,width:592,height:92};
+    const white={text:'UID: '+uid,x:10,y:37,width:529,height:64};
+    const request={mission:'observe'};
+    function read(crop=[mixed],filtered=[white],full=[label]){
+        return bgi.observeAccount(request,full,false,{map:'Teyvat'},true,()=>crop,
+            ()=>{assert(filtered,'unnecessary extra OCR');return filtered;});
+    }
+    function sees(rows,id=uid){return mission.namedDialogueAccount({ocr:rows},id);}
+
+    const good=read();
+    assert(sees(good));
+    assert(!sees(good,uid+'1'));
+    assert(good.some(v=>v.text===mixed.text)); // Preserve both readings.
+    for(const instead of [
+        {text:'UID: 123456781'}, {text:'UID: 1123456780'}, {text:'UID: 123456780n'},
+        {x:120}, {y:99}, {width:3}, {height:0}
+    ]) assert(!sees(read([mixed],[{...white,...instead}])));
+
+    // Conflicting or missing identities, and a clear number at either size.
+    const other={...white,text:'UID: 1123456780'};
+    assert(!sees(read([mixed],[white,other])));
+    assert(!sees(read([mixed],null,[label,{...label,text:other.text+'?'}])));
+    assert(!sees(read([],null)));
+    assert(sees(read([white],null)));
+    assert(sees(read([],null,[{...label,text:white.text}])));
+    assert(sees(read([{...mixed,text:other.text+'n'}],[other]),'1123456780'));
+});

@@ -493,19 +493,32 @@ function containsPrintedAccount(frame,digitsBox,labelBox,number,bothReadPrefix) 
         ink=corner.inRange(new cv.Scalar(242,242,242),new cv.Scalar(255,255,255,255));
         const shapes=ink.findContoursAsArray(cv.RetrievalModes.External,cv.ContourApproximationModes.ApproxSimple);
         const count=shapes.length ?? shapes.Length;
-        if(count!==5+number.length)return false;
-
+        const expected=5+number.length;
+        const minDigitHeight=15, maxDigitWidth=13, maxGap=5;
+        if(count<expected || count-expected>=minDigitHeight)return false;
         const letters=[];
+        // Inspect the whole corner as before. Track any marks outside both
+        // boxes so we can check their distance from the last verified digit.
+        let nearestMark=Infinity, markedArea=0;
         for(let i=0;i<count;i++){
-            const box=cv.Cv2.boundingRect(shapes[i]);
-            const r={x:1680+Number(box.x),y:1053+Number(box.y),width:Number(box.width),height:Number(box.height)};
-            if(!contains(labelBox,r)||(bothReadPrefix && !contains(digitsBox,r)))return false;
+          const box=cv.Cv2.boundingRect(shapes[i]);
+          const r={x:1680+Number(box.x),y:1053+Number(box.y),width:Number(box.width),height:Number(box.height)};
+          if(contains(labelBox,r)&&(!bothReadPrefix || contains(digitsBox,r))){
             letters.push(r);
+            continue;
+          }
+          markedArea+=r.width*r.height;
+          // Even combined, these marks must contain fewer white pixels than
+          // a single digit could. Bounding-box area gives an upper bound.
+          if(!(markedArea<minDigitHeight && r.x>=labelBox.x+labelBox.width &&
+              r.x>=digitsBox.x+digitsBox.width))return false;
+          nearestMark=Math.min(nearestMark,r.x);
         }
+        if(letters.length!==expected)return false;
         letters.sort((a,b)=>a.x-b.x || a.y-b.y);
 
         // Antialiasing can move either edge of a letter by one pixel.
-        const body=r=>r.y===1056 && (r.height===15 || r.height===16);
+        const body=r=>r.y===1056 && (r.height===minDigitHeight || r.height===16);
         const prefix=[[1685,13],[1702,4],[1710,13]];
         if(!prefix.every(([x,w],i)=>{
             const r=letters[i];
@@ -517,13 +530,16 @@ function containsPrintedAccount(frame,digitsBox,labelBox,number,bothReadPrefix) 
         // Expect a space after the colon and one regularly spaced glyph per digit.
         const digits=letters.slice(5);
         if(digits[0].x<1733 || digits[0].x>1740)return false;
+        // Any ink within reach of another digit could be a clipped digit.
+        const last=digits[digits.length-1];
+        if(nearestMark<=last.x+last.width+maxGap+maxDigitWidth)return false;
         return digits.every((r,i)=>{
             if(i){
                 const left=digits[i-1];
                 const gap=r.x-left.x-left.width;
-                if(gap<1 || gap>5)return false;
+                if(gap<1 || gap>maxGap)return false;
             }
-            return r.width>=5 && r.width<=13 && body(r) && contains(digitsBox,r);
+            return r.width>=5 && r.width<=maxDigitWidth && body(r) && contains(digitsBox,r);
         });
     } catch(e) {
         return false;

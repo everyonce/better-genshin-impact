@@ -99,3 +99,44 @@ test('preserve ambiguity if the outlines are missing or the numbers disagree', (
   assert.equal(accounts(conflict.result), 2);
   assert.equal(conflict.checks, 0);
 });
+
+// Later on the same route both reads included the prefix. The two boxes
+// still contained all the ink. The background added a white mark 21 px
+// beyond the end of the printed number.
+function readWithMarks(shapes) {
+  return read(guildExit, {
+    full: [["UID: 123456789",1679,1044,187,33]],
+    bottom: [["UID:123456789",484,158,535,64]],
+    shapes
+  });
+}
+
+test('allow a distant speck while still verifying every glyph', () => {
+  const dusk = [...outlines, [199, 8, 1, 5]];
+  for (const shapes of [dusk, [...dusk].reverse()]) {
+    const { result, checks, crops } = readWithMarks(shapes);
+    assert.equal(accounts(result), 1);
+    assert.equal(checks, 1);
+    assert.equal(crops.length, 1);
+  }
+});
+
+test('keep both reads when nearby ink could belong to the text', () => {
+  const end = Math.max(...outlines.map(([x, , w]) => x + w));
+  const extra = [
+    [[80, 3, 1, 1]],  // Inside both boxes.
+    [[1, 3, 1, 5]],  // Left of the number.
+    [[end + 3, 3, 5, 15]],  // Another digit.
+    [[end + 30, 3, 5, 15]],  // Distant, but digit-sized.
+    [[end + 18, 3, 1, 1]],  // Last pixel of another digit.
+    [[end + 21, 3, 1, 5], [end + 4, 3, 1, 1]],  // One mark too close.
+    [[end + 21, 3, 1, 5], [end + 23, 3, 1, 10]]  // Could form a full glyph.
+  ];
+  for (const marks of extra) {
+    const { result } = readWithMarks([...marks, ...outlines]);
+    assert.equal(accounts(result), 2, JSON.stringify(marks));
+  }
+
+  const missingLast = outlines.filter(([x, , width]) => x + width !== end);
+  assert.equal(accounts(readWithMarks([...missingLast, [end + 21, 3, 1, 1]]).result), 2);
+});

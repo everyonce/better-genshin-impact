@@ -440,18 +440,24 @@ function actOneCanonicalUidRows(rows,fullRows) {
     // The scaled crop may also print the prefix and omit its padding. Require both printed
     // labels, the same complete digits, nearly identical edges and the two distinct OCR heights.
     var labels=ids.map(r=>/^UID: *([0-9]{9,10})$/.exec(r.text.trim()));
-    // When OCR reads the *same label* at different scales it can add
-    // padding on the left. Accept it only across the two sources, and
-    // only when nearly all of both boxes cover the same horizontal span.
+    if(!labels[0]||!labels[1]||labels[0][1]!==labels[1][1])return rows;
+
+    // The unclipped account crop can give the same height as the screen read.
+    // We know which is the scaled read. Both boxes must cover the same text,
+    // allowing for OCR padding around the label.
     var independent=Array.isArray(fullRows)&&(fullRows.includes(a)!==fullRows.includes(b));
     var sharedWidth=Math.min(a.x+a.width,b.x+b.width)-Math.max(a.x,b.x);
     var sameSpan=independent&&sharedWidth>=.95*Math.max(a.width,b.width);
-    if(!labels[0]||!labels[1]||labels[0][1]!==labels[1][1]||
-        (Math.abs(Math.round(a.x)-Math.round(b.x))>5&&!sameSpan)||Math.min(a.height,b.height)>18||Math.max(a.height,b.height)<1.5*Math.min(a.height,b.height))return rows;
-    // Only the scaled row was read through the crop. A full-screen box can start
-    // left of it. Its edges still have to match that second reading within 5 pixels.
+    if(sameSpan&&overlap>=.75*Math.max(a.height,b.height)){
+        var scaled=fullRows.includes(a)?b:a;
+        if(scaled.x>=1680)return rows.filter(r=>r!==scaled);
+    }
+
+    // Older observations can lack the source. A shorter crop of the top of
+    // the line is recognizable by its height and matching edges.
+    if(Math.abs(Math.round(a.x)-Math.round(b.x))>5&&!sameSpan)return rows;
     var shorter=a.height<b.height?a:b;
-    if(shorter.x<1680)return rows;
+    if(shorter.x<1680||shorter.height>18||Math.max(a.height,b.height)<1.5*shorter.height)return rows;
     return rows.filter(r=>r!==shorter);
 }
 // Glare by the guild desk can obscure the "UID" prefix. Require the same complete number
@@ -1578,24 +1584,20 @@ function actOneSeesSkillLabels(img) {
     }
 }
 
-// The enemy scan needs a living player on the map and visible ground controls.
-function hasGroundForEnemyScan(img,hud,rows,pos,hp,trackQuest,request) {
-    if(!(hud.world===true&&hud.climbing===false&&!hud.auto&&
-        !hud.dialogueReady&&!hud.choice&&!hud.journal&&!hud.bigMap&&!hud.tutorialStep&&!trackQuest&&
-        pos&&pos.map==='Teyvat'&&Number.isFinite(pos.x)&&Number.isFinite(pos.y)&&
-        hp&&Number.isInteger(hp.current)&&Number.isInteger(hp.max)&&hp.current>0&&hp.current<=hp.max))return false;
-    if(hud.groundControls===true)return true;
-
-    // A world nameplate can join E or Q in both OCR reads. On a mapped walk,
-    // compare both keys on this same image before scanning it for enemies.
-    if(hud.groundControls!==false || !request || request.mission!=='navigation' ||
-        request.objective!=='Explore for Adventure Rank' || request.requireMeasuredGround!==true ||
-        request.groundHandoff!=='world' || hud.swimming || hud.loading || hud.unknownHud ||
-        rows.some(function(r){return r.x>=1500 && r.y>=975 && /Space|\b[RX]\b/i.test(r.text);}) ||
-        !actOneSeesSkillLabels(img))return false;
-    hud.groundControls=true;
-    hud.groundControlSource='skill-labels';
-    return true;
+// In a mapped field view, the two skill labels can be read directly even when
+// a nameplate runs behind them. Keep the account check from the enlarged
+// control strip, with room for the bottom of every digit.
+function readWalkingKeys(img,rows,pos,hp,request,alreadyReadCorner,scaled) {
+    if(!request || !(request.mission==='observe' ||
+        request.mission==='navigation' && request.objective==='Explore for Adventure Rank' &&
+            request.groundHandoff==='world' && request.requireMeasuredGround===true) ||
+        !pos || pos.map!=='Teyvat' || !Number.isFinite(pos.x) || !Number.isFinite(pos.y) ||
+        !hp || !Number.isInteger(hp.current) || !Number.isInteger(hp.max) ||
+        hp.current<=0 || hp.current>hp.max ||
+        rows.some(r=>r.x>=1500 && r.y>=975 && /Space|\b[RX]\b/i.test(r.text)) ||
+        !actOneSeesSkillLabels(img))return null;
+    return alreadyReadCorner ? rows :
+        actOneMergeControlCropRows(rows,scaled(img,1680,1040,240,40),1680,1040);
 }
 
 function actOneGroundControlEvidence(rows) {
@@ -11494,6 +11496,7 @@ function createActOneAdapter(sessionId,options) {
                 if (readyError) throw readyError;
             } else ready();
             enemyBarDiagnostic=null;ocrPrimitiveMs=0;ocrReadCount=0;
+            var walkingKeys=null;
             var groundEnemyRequested=actOneRequestsGroundObservation(request,inventoryUiOnly,pauseProtectionActive||towerGroundRequested,frame);
             var released=null,walkingHud=null,earlyPose=null,sourceWaitMs;
             if(hints&&hints.earlyRead){
@@ -11794,8 +11797,14 @@ function createActOneAdapter(sessionId,options) {
                     });
                     var fromScreen = cropOptional && ++bowTrial.candidates % 2 === 0;
                     if (!fromScreen) {
-                        var controlLocal = scaledRows(img, 1520, 985, 390, 80);
-                        rows = actOneMergeControlCropRows(rows, controlLocal, 1520, 985);
+                        walkingKeys=groundEnemyRequested && !choice && !trackQuest && !bowControlRequested &&
+                            !actOneDialogueReady(rows,choice) &&
+                            readWalkingKeys(img,rows,pos,hp,request,readCorner,scaledRows);
+                        if(walkingKeys)rows=walkingKeys;
+                        else {
+                            var controlLocal = scaledRows(img, 1520, 985, 390, 80);
+                            rows = actOneMergeControlCropRows(rows, controlLocal, 1520, 985);
+                        }
                     }
                     if (bowControlRequested) {
                         if (bowTrial.disabled) bowControlSource = 'disabled';
@@ -12160,7 +12169,14 @@ function createActOneAdapter(sessionId,options) {
                         session:session,frameId:frame,capturedAt:t0,reason:'not_recognized_overworld_ground',
                         candidateCount:null,acceptedCount:null};
                     hud.enemyBarObservation=groundEnemy;
-                    if(hasGroundForEnemyScan(img,hud,rows,pos,hp,trackQuest,request)){
+                    if(walkingKeys && !hud.swimming && !hud.loading && !hud.unknownHud && !hud.climbing) {
+                        hud.groundControls=true;
+                        hud.groundControlSource='skill-labels';
+                    }
+                    if(hud.world===true&&hud.groundControls===true&&hud.climbing===false&&!hud.auto&&
+                       !hud.dialogueReady&&!hud.choice&&!hud.journal&&!hud.bigMap&&!hud.tutorialStep&&!trackQuest&&
+                       pos&&pos.map==='Teyvat'&&Number.isFinite(pos.x)&&Number.isFinite(pos.y)&&
+                       hp&&Number.isInteger(hp.current)&&Number.isInteger(hp.max)&&hp.current>0&&hp.current<=hp.max){
                         try{
                             // Full-width same-image scan includes edge bars; existing level anchoring remains strict.
                             hud.enemyBars=readEnemyBars(img,rows,'any',true,true,pos);

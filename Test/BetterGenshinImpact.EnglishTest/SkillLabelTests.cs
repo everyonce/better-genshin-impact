@@ -1,3 +1,7 @@
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Text.Json;
 using BetterGenshinImpact.Core.Script.Dependence;
 using BetterGenshinImpact.GameTask.Model.Area;
 using Microsoft.ClearScript;
@@ -33,34 +37,69 @@ public sealed class SkillLabelTests : IDisposable
 
     /// <summary>Swan's title touches both buttons as we walk past him in Mondstadt.</summary>
     [Fact]
-    public void ScanForEnemiesWhenTheNpcTitleRunsIntoBothKeys()
+    public void ReadTheKeysAndKeepTheWholeAccountLabel()
     {
         using var frame = new ImageRegion(new Mat(1080, 1920, MatType.CV_8UC4, new Scalar(0, 0, 0, 255)), 0, 0);
         _engine.AddHostObject("frame", frame);
         _engine.Execute("""
-            var title = [{text:'E <KnightQ Favo', x:1682, y:1026}];
+            var title = {text:'E <KnightQ Favo', x:1682, y:1026};
+            var rows = [title, {text:'123456789', x:1728, y:1046, width:136, height:34}];
             var walk = {mission:'navigation', objective:'Explore for Adventure Rank',
                 requireMeasuredGround:true, groundHandoff:'world'};
-            var position = {map:'Teyvat', x:12, y:34};
-            function shouldScan(changes, rows = title, map = position) {
-                var hud = {world:true, climbing:false, groundControls:false, ...changes};
-                return hasGroundForEnemyScan(frame, hud, rows, map, {current:1,max:1}, false, walk);
+            var map = {map:'Teyvat', x:12, y:34};
+            function corner(image, x, y, w, h) {
+                if(image!==frame || x!==1680 || y!==1040 || w!==240 || h!==40)
+                    throw Error('Wrong account crop');
+                return [{text:label, x:6, y:27, width:531, height:66}];
             }
+            function read(request=walk, here=map) {
+                return readWalkingKeys(frame, rows, here, {current:1,max:1}, request, false, corner);
+            }
+            var label = 'UID:123456789';
             """);
 
         Draw(frame.SrcMat, "e", 1690);
-        Assert.False((bool)_engine.Evaluate("shouldScan()"));
+        Assert.Null(_engine.Evaluate("read()"));
         Draw(frame.SrcMat, "q", 1810);
-        Assert.True((bool)_engine.Evaluate("shouldScan()"));
+        Assert.True((bool)_engine.Evaluate("read().length===2 && read()[1].text===label"));
+        // A complete corner read earlier in the same capture should only cost one OCR call.
+        Assert.True((bool)_engine.Evaluate(
+            "readWalkingKeys(frame, rows, map, {current:1,max:1}, walk, true)===rows"));
 
-        Assert.False((bool)_engine.Evaluate("shouldScan({}, title, null)"));
-        Assert.False((bool)_engine.Evaluate("shouldScan({dialogueReady:true})"));
-        Assert.False((bool)_engine.Evaluate("shouldScan({climbing:true})"));
-        Assert.False((bool)_engine.Evaluate("shouldScan({}, [...title, {text:'Space', x:1650, y:1020}])"));
+        // Surface a disagreement between the two OCR reads even when both keys are visible.
+        _engine.Execute("label = 'UID:123456780';");
+        Assert.Equal("UID:123456780", (string)_engine.Evaluate("read({mission:'observe'})[2].text"));
+        Assert.Null(_engine.Evaluate("read(walk, null)"));
+        Assert.Null(_engine.Evaluate("read({mission:'questStep', step:'actTwoFieldCombat'})"));
+        _engine.Execute("rows.push({text:'Space', x:1650, y:1020});");
+        Assert.Null(_engine.Evaluate("read()"));
+    }
 
-        // When ordinary OCR succeeds, we can scan the image without loading either template.
-        _engine.Execute("actOneSeesSkillLabels = () => { throw Error('unexpected image match'); };");
-        Assert.True((bool)_engine.Evaluate("shouldScan({groundControls:true})"));
+    /// <summary>Measure the shipped matcher on the same unmodified frames as PatrolImageReplay.</summary>
+    [RecordedSkillLabels]
+    public void CostOfReadingBothKeys()
+    {
+        var folder = Environment.GetEnvironmentVariable("BETTERGI_SKILL_LABEL_IMAGES")!;
+        var samples = new List<object>();
+        foreach (var path in Directory.GetFiles(folder, "*.png").Order(StringComparer.Ordinal))
+        {
+            using var frame = new ImageRegion(Cv2.ImRead(path, ImreadModes.Unchanged), 0, 0);
+            Assert.False(frame.SrcMat.Empty());
+            _engine.AddHostObject("frame", frame);
+            for (var pass = 0; pass <= 3; pass++)
+            {
+                var start = Stopwatch.GetTimestamp();
+                var visible = (bool)_engine.Evaluate("actOneSeesSkillLabels(frame)");
+                var elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+
+                // Exclude image decoding and warmup. Include V8 dispatch and template loads.
+                if (pass > 0)
+                    samples.Add(new { image = Path.GetFileName(path), pass, visible, ms = elapsed });
+            }
+        }
+        Assert.NotEmpty(samples);
+        using var output = new FileStream(Path.Combine(folder, "skill-labels.json"), FileMode.CreateNew);
+        JsonSerializer.Serialize(output, samples);
     }
 
     /// <summary>Draw a sample on an otherwise unrelated scene.</summary>
@@ -114,5 +153,16 @@ public sealed class SkillLabelTests : IDisposable
         Draw(frame.SrcMat, "e", 1690);
         Draw(frame.SrcMat, "q", 1810);
         Assert.False((bool)_engine.Evaluate("actOneSeesSkillLabels(frame)"));
+    }
+}
+
+/// <summary>Enable this offline benchmark when a recording is supplied.</summary>
+public sealed class RecordedSkillLabelsAttribute : FactAttribute
+{
+    /// <summary>Other test runs don’t need the recorded images.</summary>
+    public RecordedSkillLabelsAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BETTERGI_SKILL_LABEL_IMAGES")))
+            Skip = "Set BETTERGI_SKILL_LABEL_IMAGES to a folder of gameplay PNGs.";
     }
 }

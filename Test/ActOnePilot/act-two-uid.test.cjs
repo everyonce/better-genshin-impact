@@ -135,6 +135,26 @@ test('guild frame 6 full-screen digits and scaled UID form one native OCR row',(
  assert.equal(bgi.originalAccount(original([bare,{text:'UID:1123456789',x:1680,y:1024}])),false);
 });
 
+test('an unclipped account crop can be almost as tall as the full-screen read',()=>{
+ const vm=require('node:vm'),ctx=vm.createContext({});
+ vm.runInContext(fs.readFileSync(require.resolve('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js'),'utf8'),ctx);
+ const full={text:'UID: 123456789',x:1682,y:1050,width:181,height:27};
+ for(const [x,y,width,height] of [[6,38,533,63],[4,36,535,68]]){
+   const crop={text:'UID:123456789',x,y,width,height};
+   const merge=row=>Array.from(ctx.actOneMergeControlCropRows([full],[row],1680,1040));
+   assert.deepEqual(merge(crop),[full]);
+
+   // These two boxes establish one printed label when both sources are known.
+   const scaled={...crop,x:1680+x/3,y:1040+y/3,width:width/3,height:height/3};
+   assert.equal(ctx.actOneCanonicalUidRows([full,scaled]).length,2);
+   assert.equal(ctx.actOneCanonicalUidRows([full,scaled],[full,scaled]).length,2);
+
+   for(const other of [{...crop,text:'UID:123456780'},{...crop,text:'UID:1234567890'},
+                       {...crop,x:x+36,width:width-36},{...crop,y:60}])
+     assert.equal(merge(other).length,2);
+ }
+});
+
 test('overlapping printed UID labels at full and crop scales can differ in colon padding',()=>{
  const vm=require('node:vm'),ctx=vm.createContext({});
  vm.runInContext(fs.readFileSync(require.resolve('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js'),'utf8'),ctx);

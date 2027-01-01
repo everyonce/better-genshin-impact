@@ -13,6 +13,8 @@
  const strategy='凯亚 e(fast), attack(1)';
  const ambushStrategy='e,attack(1)';
  const groupStrategy='凯亚 e(fast), q, attack(1)';
+ // Let the icicles keep hitting even if the wind knocks Kaeya over.
+ const burstOpening='凯亚 q, e(fast), attack(0.5)';
  function entrySettled(o,now,session,original,ordinary,pack){
   const h=o&&o.hud,hp=h&&h.health;
   const settled=!!(h&&h.world===true&&hp&&Number.isFinite(hp.current)&&Number.isFinite(hp.max)&&hp.max>0);
@@ -90,11 +92,11 @@
  // Keep the 4-second rotation deadline. BetterGI checks Q readiness
  // inside this opening rotation. Subsequent turns skip that check.
  function fieldStrategy(view, index) {
-  const inReach = b => b.height >= 7 &&
+  const inReach = b => (b.height >= 7 || (b.height >= 6 && b.width >= 80)) &&
     Math.hypot((b.x - 960) / 360, (b.y - 610) / 120) <= 1;
 
   return index === 0 && atHillCamp(view.map) && targets(view).some(inReach)
-    ? groupStrategy : strategy;
+    ? burstOpening : strategy;
  }
  function fieldPack(o){
   const h=o&&o.hud,bars=h&&h.enemyBars,n=targets(o).length;

@@ -622,7 +622,13 @@ test('fight the caster in the clearing before going up the steps', async () => {
 
     Object.assign(archer, {height:8, y:606});
     assert.equal(await firstTarget(true), archer.x);
-    assert.equal(native.fieldStrategy(view, 0), native.groupStrategy);
+    const opening = '凯亚 q, e(fast), attack(0.5)';
+    assert.equal(native.fieldStrategy(view, 0), opening);
+
+    // Kaeya dealt 128 damage from here before the tornado picked him up.
+    view.hud.enemyBars = [caster];
+    Object.assign(caster, {x: 808.5, y: 520, width: 85, height: 6});
+    assert.equal(native.fieldStrategy(view, 0), opening);
     assert.equal(native.fieldStrategy(view, 1), native.strategy);
 
     view.map.x -= 100;

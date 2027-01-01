@@ -1,0 +1,32 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1356.64,
+    "y": 2005.51,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1350.75,
+      "y": 2013.84
+    },
+    {
+      "map": "Teyvat",
+      "x": -1343.25,
+      "y": 2024.46
+    },
+    {
+      "map": "Teyvat",
+      "x": -1335.74,
+      "y": 2035.07
+    },
+    {
+      "map": "Teyvat",
+      "x": -1328.24,
+      "y": 2045.69
+    }
+  ],
+  "provenance": "Leave the palisade and return to the field above camp."
+}

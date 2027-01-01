@@ -3166,6 +3166,17 @@ class GuardedPilotProtocolTests(unittest.TestCase):
         fringe = dict(orangeCenterPixels=225, redPixels=739, unmatchedPixels=0)
         self.check_counter_publication(True, orangePixels=2258, fringe=fringe)
 
+    def test_the_statue_can_share_the_instruction_line_with_a_party_heading(self):
+        source = dict(hud={}, ocr=[
+            dict(text=" In combat Click on the character portrait to restore HP", x=23, y=27),
+            dict(text="Statue's Blessing", x=1515, y=23)
+        ])
+        self.assertTrue(route_tool.at_open_statue(source))
+        source['ocr'][0]['y'] += 70
+        self.assertFalse(route_tool.at_open_statue(source))
+        source['ocr'].pop(0)
+        self.assertFalse(route_tool.at_open_statue(source))
+
     def test_publish_a_blessing_for_the_verified_account(self):
         uid = '123456789'
         self.source['map'].update(x=-1325.43, y=2565.61)

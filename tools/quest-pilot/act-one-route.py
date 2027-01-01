@@ -1959,15 +1959,17 @@ def at_open_statue(source):
             'groundControls', 'loading', 'unknownHud', 'swimming', 'climbing')):
         return False
 
-    def label(text, left, top, right, bottom):
-        return any(row.get('text', '').casefold() == text.casefold()
+    def label(variants, left, top, right, bottom):
+        labels = {text.casefold() for text in variants}
+        return any(row.get('text', '').strip().casefold() in labels
                    and left <= row.get('x', -1) <= right and top <= row.get('y', -1) <= bottom
                    for row in source['ocr'])
 
-    if label('Statue of The Seven', 730, 800, 900, 910):
-        return label('Auto', 60, 15, 155, 70)
-    return (label("Statue's Blessing", 1375, 10, 1600, 80)
-            and label('Click on the character portrait to restore HP', 10, 15, 80, 65))
+    if label(['Statue of The Seven'], 730, 800, 900, 910):
+        return label(['Auto'], 60, 15, 155, 70)
+    instruction = 'Click on the character portrait to restore HP'
+    return (label(["Statue's Blessing"], 1375, 10, 1600, 80)
+            and label([instruction, 'In combat ' + instruction], 10, 15, 235, 65))
 
 
 def confirmed_lake_blessing(record, frame_at):

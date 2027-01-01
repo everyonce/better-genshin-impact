@@ -12,8 +12,8 @@ namespace BetterGenshinImpact.EnglishTest;
 /// Exercises BetterGI’s native matcher on the recorded tracker crops.
 /// The first two show a teleporter misread as “C”. The third is real
 /// quest text. The next four show the Guild emblem misread
-/// as “4”, “a” and twice as “Q”. The final pair show the gate at idle
-/// and just after a camera reset with the journal button over the hillside.
+/// as “4”, “a” and twice as “Q”. The final three show the gate at idle,
+/// just after a reset, and with metal trim in view beforehand.
 /// </summary>
 public sealed class TrackerLandmarkTests : IDisposable
 {
@@ -42,7 +42,9 @@ public sealed class TrackerLandmarkTests : IDisposable
         /// <summary>Stationary gate view that read as U on the ninth walk.</summary>
         IdleGate,
         /// <summary>The journal button misread as “Ei” after the sixth patrol.</summary>
-        AfterGateReset
+        AfterGateReset,
+        /// <summary>Gate with the sunlit teleporter visible below the button.</summary>
+        BeforeReset
     }
 
     /// <summary>Load the shipped script and template, without a game window.</summary>
@@ -74,7 +76,7 @@ public sealed class TrackerLandmarkTests : IDisposable
     private Mat Screen(View row)
     {
         var image = new Mat(1080, 1920, MatType.CV_8UC3, Scalar.Black);
-        // The earlier captures start at (50, 190). The last two include the journal.
+        // The earlier captures start at (50, 190). The last three include the journal.
         const int firstTall = (int)View.IdleGate;
         int index = (int)row;
         var bounds = index >= firstTall ? new Rect(40, 175, 655, 180) : new Rect(50, 190, 645, 165);
@@ -122,12 +124,14 @@ public sealed class TrackerLandmarkTests : IDisposable
                     hud.objectives = ['4'];
                 }
             """ + "\n" + mutation + ";\n" + """
+                const before = JSON.stringify(hud.objectives);
                 checkTrackerLandmarks(image, request, hud, pos, rows, full, v => v?.dispose?.());
                 if (atMargin) {
                     const page = hud.trackerMarginButton;
                     if (!page) return false;
                     if (page.row !== full[1] || !(page.score >= .96) || page.session !== 'gate' ||
-                        page.frameId !== 3 || page.capturedAt !== 342 || hud.groundObjectiveIgnored)
+                        page.frameId !== 3 || page.capturedAt !== 342 || hud.groundObjectiveIgnored ||
+                        before !== JSON.stringify(hud.objectives))
                         throw Error("Missing native evidence at the tracker margin");
                     return true;
                 }
@@ -251,6 +255,28 @@ public sealed class TrackerLandmarkTests : IDisposable
 
         screen.SetTo(Scalar.Black);
         Assert.False(Removed(screen));
+    }
+
+    /// <summary>The crop read the metal trim as “7” while the full pass read the button as “B”.</summary>
+    [Fact]
+    public void KeepTheTrackerFragmentBelowTheMatchedButton()
+    {
+        using var scene = Screen(View.BeforeReset);
+        const string both = """
+            Object.assign(pos, {x:-1119.87, y:2190.89, cameraAngle:3});
+            Object.assign(request, {mission:'questStep', step:'explorationWaypointRelook',
+                objective:'Explore for Adventure Rank'});
+            full[1] = {text:'B', x:24, y:160, width:72, height:75};
+            hud.objectives = ['7'];
+            rows.push({text:'7', x:63, y:262, width:81, height:56});
+            """;
+
+        Assert.True(JournalAtGate(scene, both));
+        Assert.False(JournalAtGate(scene, both + "rows[0].y = 234"));
+        Assert.False(JournalAtGate(scene, both + "hud.objectives[0] = rows[0].text = 'Walk'"));
+        Assert.False(JournalAtGate(scene, both + "full[2] = rows[0]"));
+        Cv2.Rectangle(scene, new Rect(65, 234, 1, 1), Scalar.White, -1);
+        Assert.False(JournalAtGate(scene, both));
     }
 
     /// <summary>The button stays white against dark stone. Its OCR box extends into a shaded, empty tracker.</summary>

@@ -601,6 +601,62 @@ test('a “4” at the Guild stairs costs two observations before the turn',asyn
     }
 });
 
+// On the twelfth lap the gate reset saw metal trim below the journal.
+// Only the full-screen box around the icon had a native template match.
+function resetWithSunlitTrim(change = () => {}) {
+    const plan = {...grid, expectedFrameId: 726, waypoints: [{map:'Teyvat', x:-1148, y:2193}]};
+    const views = [1000, 1230, 2380, 2610, 2840, 3070].map((t,i) => {
+        const f = gridFrame(727+i, t, 3, 'clear');
+        Object.assign(f.map, {x:-1119.87, y:2190.89});
+        if (i<2) f.hud.objectives = ['7'];
+        return f;
+    });
+    const row = {text:'B', x:24, y:160, width:72, height:75};
+    const second = views[1];
+    second.ocr.push({...row});
+    const match = {row, score:.9604, ...second.hud.captureStamp};
+    second.hud.trackerMarginButton = match;
+    change(match, second, views.slice(2));
+    return gridRun(views[0], views.slice(1), null, plan);
+}
+
+test('use both stationary images without rereading the icon at the gate', async () => {
+    const {result, inputs} = resetWithSunlitTrim();
+    const measured = await result;
+    assert.deepEqual(inputs, ['reset']);
+    assert.equal(measured.sourceFrameId, 728);
+    assert.equal(measured.frameId, 729);
+    assert.equal(measured.gateVerifiedAfterReset, true);
+});
+
+test('keep the camera still without evidence for the full-image box', async () => {
+    for (const invalidate of [
+        b => b.frameId--,
+        b => b.session += '-old',
+        b => b.capturedAt--,
+        b => b.score = .959,
+        b => b.row.y++,
+        (_, f) => f.ocr.push(f.ocr.at(-1)),
+        (_, f) => f.hud.objectives = ['Meet']
+    ]) {
+        const {result, inputs} = resetWithSunlitTrim((match, current, next) => {
+            invalidate(match, current);
+            // Neither of the ordinary rechecks resolves the tracker.
+            for (const view of next) view.hud.objectives = ['7'];
+        });
+        await assert.rejects(result, /tracker|clear street/);
+        assert.deepEqual(inputs, []);
+    }
+});
+
+test('still require the metal to leave the tracker after resetting', async () => {
+    const {result, inputs} = resetWithSunlitTrim((_, f, next) => {
+        for (const view of next) view.hud.objectives = f.hud.objectives;
+    });
+    assert.equal((await result).gateVerifiedAfterReset, false);
+    assert.deepEqual(inputs, ['reset']);
+});
+
 test('discard a journal icon overlapping the tracker and recapture the pair',async()=>{
     const req={...grid,waypoints:[{map:'Teyvat',x:-1148,y:2193}]};
     function replay(change=()=>{}){

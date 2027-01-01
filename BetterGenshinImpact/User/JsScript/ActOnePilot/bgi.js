@@ -102,11 +102,11 @@ function readTrackerMargin(screen){
 
 // Actual quest titles are white, and distances are yellow. Keep the
 // objective even if only a few pixels of either survive in the crop.
-function noTrackerInk(img,dispose,x,width){
+function noTrackerInk(img,dispose,x,width,height=85){
     const cv=OpenCvSharp.OpenCvSharp;
     let crop,white,gold;
     try{
-        crop=img.deriveCrop(x,230,width,85);
+        crop=img.deriveCrop(x,230,width,height);
         white=crop.srcMat.inRange(new cv.Scalar(225,225,225),new cv.Scalar(255,255,255,255));
         if(Number(cv.Cv2.countNonZero(white))!==0)return false;
         gold=crop.srcMat.inRange(new cv.Scalar(0,155,212),new cv.Scalar(110,255,255,255));
@@ -257,20 +257,27 @@ function checkTrackerLandmarks(img,request,hud,pos,rows,screen,dispose){
         }
     }
 
-    // Full OCR attached “Ei” to the banner after a gate reset. Only inspect
-    // the overlapping strip if the independent tracker crop found no text.
-    if(request.mission==='observe'&&hud.objectiveChanged===false&&
-       rows?.length===0&&hud.objectives?.length===0&&pos?.map==='Teyvat'&&
-       Math.hypot(pos.x+1120.63,pos.y-2190.83)<=2){
-        const row=readTrackerMargin(screen)?.journalRow;
-        if(row){
-            const started=Date.now(), button=matchJournalButton(img,dispose,row);
-            // Extend through the tracker below the widest possible icon box.
-            if(button&&noTrackerInk(img,dispose,0,110)){
-                button.durationMs=Date.now()-started;
-                hud.trackerMarginButton=Object.assign(button,hud.captureStamp);
-            }
-        }
+    // Full OCR attached “Ei” to the banner after a gate reset. Before
+    // another reset, it found “B” there while the teleporter's bright
+    // rim sat 45 pixels below it. Keep those two readings independent.
+    if(hud.objectiveChanged!==false||pos?.map!=='Teyvat'||!(Math.hypot(pos.x+1120.63,pos.y-2190.83)<=2)||
+       request.mission!=='observe'&&request.step!=='explorationWaypointRelook')return;
+
+    const blank=rows?.length===0&&hud.objectives?.length===0;
+    const fragment=rows?.length===1&&Number.isFinite(rows[0]?.y)&&hud.objectives?.length===1&&rows[0]?.text===hud.objectives[0]&&
+        typeof ActOneMission!=='undefined'&&ActOneMission.shortGateLabel?.(rows[0].text);
+    if(!blank&&!fragment)return;
+    const row=readTrackerMargin(screen)?.journalRow;
+    if(!row)return;
+
+    // Extend through the tracker below the widest possible icon box.
+    // With a fragment below the icon, check only the overlap for quest text.
+    const height=blank ? 85 : Math.ceil(row.y+row.height)-230;
+    if(!blank&&!(height>0&&rows[0].y>=230+height))return;
+    const started=Date.now(), button=matchJournalButton(img,dispose,row);
+    if(button&&noTrackerInk(img,dispose,0,110,height)){
+        button.durationMs=Date.now()-started;
+        hud.trackerMarginButton=Object.assign(button,hud.captureStamp);
     }
 }
 

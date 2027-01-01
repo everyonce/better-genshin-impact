@@ -1338,12 +1338,12 @@ def tracker_permits_look(source, *, allow_fragment=False, allow_edge=False):
 
 
 def measured_journal_button(source, row):
-    """Recognize only the exact OCR box native vision matched above a blank tracker."""
+    """Recognize only the exact OCR box native vision matched, independently of the cropped tracker result."""
     hud = source.get('hud') or {}
     button = hud.get('trackerMarginButton')
     timestamp = source.get('timestamp')
     if (not isinstance(button, dict) or button.get('row') != row
-            or hud.get('objectives') != [] or type(timestamp) is not int
+            or type(timestamp) is not int
             or not source.get('session') or type(source.get('frameId')) is not int
             or not fresh_ground_observation(source, timestamp)):
         return False

@@ -636,6 +636,19 @@ var ActOneMission = (function () {
             row.width>=36 && row.width<=80 && row.height>=36 && row.height<=80 &&
             row.y+row.height<=244;
     }
+    // The gate's metal rim can resemble a digit or two letters in the crop.
+    function shortGateLabel(text) {
+        return typeof text==='string' && /^(?:[A-Z]{1,2}|[0-9]{1,2})$/.test(text.trim());
+    }
+
+    // Require the button match and the overlapping box to come from this image.
+    function matchedJournalButton(frame,row) {
+        var match=frame.hud.trackerMarginButton;
+        if(!match||!match.row||!Number.isFinite(match.score)||!(match.score>=.96&&match.score<=1)||!isJournalButton(row)||
+            !freshGroundScanIdentity(frame,frame.timestamp))return false;
+        return ['session','source','frameId','capturedAt'].every(k=>match[k]===frame.hud.captureStamp[k]) &&
+            ['text','x','y','width','height'].every(k=>row[k]===match.row[k]);
+    }
     // A flame can enter the last image after both native arrivals. Keep the waypoint,
     // release all controls and hand off through inventory as for a failed second scan.
     function pauseAtArrival(request,result,image,now) {
@@ -693,21 +706,25 @@ var ActOneMission = (function () {
             // must still have an empty tracker before the route continues.
             // A lone lowercase letter can come from the cropped pass on foliage.
             // It allows another observation after a reset, never a camera input.
-            return (/^(?:[A-Z]{1,2}|[0-9]{1,2})$/.test(rows[0].trim())||
+            return (shortGateLabel(rows[0])||
                 purpose==='confirmGate'&&/^[a-z]$/.test(rows[0].trim()))&&
                 // The journal button can overhang the crop when the horizon returns.
                 // Both exceptions permit only an observation while standing still.
-                noTrackerTextInFullImage(frame,purpose==='recheckTracker'||purpose==='confirmGate');
+                noTrackerTextInFullImage(frame,purpose==='recheckTracker'||purpose==='confirmGate',true);
         }
 
         // The cropped and full-image OCR passes can disagree on scenery.
         // Malformed or missing OCR never counts as an empty tracker region.
-        function noTrackerTextInFullImage(frame,allowJournal){
-            return Array.isArray(frame.ocr)&&frame.ocr.length>0&&!frame.ocr.some(row=>
-                !row||!Number.isFinite(row.x)||!Number.isFinite(row.y)||row.height!==undefined&&!Number.isFinite(row.height)||
-                typeof row.text!=='string'||
-                row.text.trim()&&row.x<700&&row.y<315&&row.y+(row.height||0)>=230&&
-                !(allowJournal&&isJournalButton(row)));
+        function noTrackerTextInFullImage(frame,allowJournal,atGate){
+            var buttonSeen=false;
+            return Array.isArray(frame.ocr)&&frame.ocr.length>0&&frame.ocr.every(row=>{
+                if(!row||typeof row.text!=='string'||!Number.isFinite(row.x)||!Number.isFinite(row.y)||
+                   row.height!==undefined&&!Number.isFinite(row.height))return false;
+                if(!row.text.trim()||row.x>=700||row.y>=315||row.y+(row.height||0)<230)return true;
+                if(buttonSeen)return false;
+                buttonSeen=true;
+                return allowJournal&&isJournalButton(row) || atGate&&matchedJournalButton(frame,row);
+            });
         }
 
         // At the Guild stairs the emblem above Katheryne can read as “4”.
@@ -3743,6 +3760,6 @@ var ActOneMission = (function () {
             if(current&&current.hud&&current.hud.climbing) grounded=0;
         }
     }
-    return { namedDialogueAccount:namedDialogueAccount, isJournalButton:isJournalButton, needsArrivalImage:needsArrivalImage, pauseAtArrival:pauseAtArrival, keyboardFarewell:keyboardFarewell, guildNavigationFromInventory:guildNavigationFromInventory, travelHoldMs:travelHoldMs, reviewedClimbRelease:reviewedClimbRelease, settledClimbLanding:settledClimbLanding, statueHealingApproach:statueHealingApproach, navigationTurnPixels: navigationTurnPixels, runNavigation: runNavigation, runDialogue: runDialogue, runQuestStep:runQuestStep, bearing: bearing, objectiveMatches: objectiveMatches, selectDialogueChoice: selectDialogueChoice };
+    return { namedDialogueAccount:namedDialogueAccount, isJournalButton:isJournalButton, shortGateLabel:shortGateLabel, needsArrivalImage:needsArrivalImage, pauseAtArrival:pauseAtArrival, keyboardFarewell:keyboardFarewell, guildNavigationFromInventory:guildNavigationFromInventory, travelHoldMs:travelHoldMs, reviewedClimbRelease:reviewedClimbRelease, settledClimbLanding:settledClimbLanding, statueHealingApproach:statueHealingApproach, navigationTurnPixels: navigationTurnPixels, runNavigation: runNavigation, runDialogue: runDialogue, runQuestStep:runQuestStep, bearing: bearing, objectiveMatches: objectiveMatches, selectDialogueChoice: selectDialogueChoice };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = ActOneMission;

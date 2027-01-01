@@ -692,9 +692,10 @@ def run_worker(config, *, control, rdp, execute=execute_route, game_probe=foregr
                 # Give each lap its own evidence budget. Verify it before its final capture expires.
                 lap_dir = output / ('lap-%03d' % lap_number)
                 lap_dir.mkdir()
-                crossings = (PATHS.OUTBOUND, PATHS.INBOUND) if PATHS.walks_bridge(lap_config) else ()
+                checkpoints = PATHS.WALK_CHECKPOINTS.get(lap_config['patrolPath'], {})
+                arrivals = [v for key, v in checkpoints.items() if key != 'guild']
                 archive = evidence.EncounterArchive(pilot, lap_dir, FILE_PROTOCOL, save, gate_circuit=True,
-                    crossing_legs=tuple(index+i+1 for i in crossings))
+                    crossing_legs=tuple(index+i+1 for i in arrivals))
             current = status()
             root = rdp.exchange('status', root_expected['processId'], root_expected['windowsSessionId'])
             select_owner(dict(instances=[root, current], unavailable=[]), expected_owner=config['owner'])
@@ -1079,7 +1080,8 @@ def verify_gate_circuit(config, state, output, pilot, route_cli, *, require_arch
     walking = PATHS.walks_bridge(config)
     path = config.get('patrolPath','waypoints')
     # On either teleport route the counter visit is followed by the return to the street and then the gate.
-    visit = PATHS.GUILD_VISIT if walking else len(PATHS.lengths(config))-3
+    checkpoints = PATHS.WALK_CHECKPOINTS.get(path, {})
+    visit = checkpoints['guild'] if walking else len(PATHS.lengths(config))-3
     counts = [p['nextWaypointIndex'] for p in legs]
     if 'routes' in config:
         require(counts == [len(read(r['path'])['waypoints']) for r in config['routes'][:len(PATHS.lengths(config))]],
@@ -1150,18 +1152,18 @@ def verify_gate_circuit(config, state, output, pilot, route_cli, *, require_arch
             frame = archived_frame(output, session, retained[number])
             require(frame['session'] == session and frame['frameId'] == number, 'Mixed encounter frame.')
 
-    def bridge_capture(index):
-        """Require the native receipt and its archived image to agree on crossing the midpoint."""
+    def checkpoint_frame(index, place='bridge-midpoint', point=PATHS.BRIDGE_MIDPOINT):
+        """Require the native receipt and its archived image to agree that Kaeya walked to this point."""
         record = final_arrival_record(legs[index], native, route_cli.continuous_ground_ready, uid)
         req, measured = record['request'], result(record)
         require(req.get('mission') == 'navigation' and record['receipt']['status'] == 'completed'
-                and measured.get('status') == 'arrived' and req['waypoints'][-1] == PATHS.BRIDGE_MIDPOINT,
-                'The bridge leg did not reach its checkpoint.')
+                and measured.get('status') == 'arrived' and req['waypoints'][-1] == point,
+                f'Did not reach {place}.')
         arrival, pause = measured.get('worldArrival'), measured.get('pauseProof')
         if arrival:
-            require(arrival['session'] == session and arrival['waypoint'] == PATHS.BRIDGE_MIDPOINT
+            require(arrival['session'] == session and arrival['waypoint'] == point
                     and arrival['arrivalFrameId'] < arrival['confirmedFrameId'],
-                    'No settled bridge arrival.')
+                    f'No settled arrival at {place}.')
             number = arrival['confirmedFrameId']
         else:
             require(pause and pause['session'] == session and pause['kind'] == 'inventory'
@@ -1170,20 +1172,21 @@ def verify_gate_circuit(config, state, output, pilot, route_cli, *, require_arch
             number = pause['sourceFrameId']
         digest = hashlib.sha256(native(record)).hexdigest()
         matches = [e for e in frames if e['session'] == session and e['frameId'] == number and any(
-            u['role'] == 'bridge-midpoint' and u['requestId'] == req['id'] and u['receiptSha256'] == digest
+            u['role'] == place and u['requestId'] == req['id'] and u['receiptSha256'] == digest
             for u in e['uses'])]
         require(len(matches) == 1 and req['expectedFrameId'] < number <= record['receipt']['frameId'],
-                'Missing bridge capture for this leg.')
+                f'Missing {place} capture for this leg.')
         frame = archived_frame(output, session, matches[0])
-        x, y = (PATHS.BRIDGE_MIDPOINT[k] for k in ('x','y'))
+        x, y = (point[k] for k in ('x','y'))
         require(frame['frameId'] == number and route_cli.continuous_ground_ready(frame, session, uid, frame['timestamp'])
-                and math.hypot(frame['map']['x']-x, frame['map']['y']-y) <= 2, 'Unverified bridge location.')
+                and math.hypot(frame['map']['x']-x, frame['map']['y']-y) <= 2, f'Unverified {place} location.')
         return number
 
     if walking:
         require(not any(leg.get('teleportArrival') or leg['route'].get('teleportTo') for leg in legs[1:]),
                 'Travel on the bridge lap included a teleport.')
-        outward, homeward = bridge_capture(PATHS.OUTBOUND), bridge_capture(PATHS.INBOUND)
+        outward = checkpoint_frame(checkpoints['to_city'])
+        homeward = checkpoint_frame(checkpoints['home'])
     else:
         city, back = (legs[i]['teleportArrival'] for i in (2,-1))
         require(city['destination'] == 'mondstadt-city' and back['destination'] == 'mondstadt-gate',
@@ -1224,6 +1227,11 @@ def verify_gate_circuit(config, state, output, pilot, route_cli, *, require_arch
     require(final['session'] == session and final['frameId'] == final_frame
             and route_cli.source_account_matches(final,uid)
             and route_cli.ground_scan_is_clear(final, final['timestamp']), 'Return to clear ground unverified.')
+    extra = {}
+    if 'hut' in checkpoints:
+        hut = checkpoint_frame(checkpoints['hut'], 'hill-camp', ENCOUNTERS.HILL_CAMP)
+        require(first < hut < outward, 'Missing visit to the hill camp on the way to the guild.')
+        extra['hillCampFrameId'] = hut
     for pos in (start['position'], final['map']):
         require(pos['map'] == 'Teyvat' and math.hypot(pos['x']+1120.63,pos['y']-2190.83) <= 5,
                 'Gate circuit endpoints are outside the surveyed gate.')
@@ -1232,7 +1240,7 @@ def verify_gate_circuit(config, state, output, pilot, route_cli, *, require_arch
                 conversation=talk, path=path,
                 crossingFrameIds=[outward,homeward] if walking else [],
                 finalFrameId=final['frameId'], finalPosition=final['map'],
-                finalHealth=final['hud']['health'], elapsedMs=legs[-1]['finishedAt']-legs[0]['startedAt'])
+                finalHealth=final['hud']['health'], elapsedMs=legs[-1]['finishedAt']-legs[0]['startedAt'], **extra)
 
 
 def resume_defeated_route(directory, expected_uid, route_cli):

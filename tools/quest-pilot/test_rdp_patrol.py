@@ -170,9 +170,9 @@ class PatrolTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             launcher.verify_split_routes(dict(config, allowDialogue=False))
 
-    def play(self, *options, park=False, cleanup_failed=False, interrupt_pairs=(), collect_modes=None, routes=None):
+    def play(self, *options, park=False, cleanup_failed=False, interrupt_pairs=(), collect_modes=None, routes=None, first_game=None):
         """Give each invocation a new session and require the second one to pin the previous game."""
-        expected_game = None
+        expected_game = first_game
 
         def run(args, expected_owner, dependencies):
             if collect_modes is not None:
@@ -206,12 +206,17 @@ class PatrolTests(unittest.TestCase):
             return dict(exitCode=0)
 
         with (patch.object(launcher, 'helpers', return_value=(Mock(),None,None)),
-              patch.object(launcher, 'select_owner', return_value=self.owner),
+              patch.object(launcher, 'select_owner', return_value=self.owner) as select,
               patch.object(patrol.shutil, 'disk_usage', return_value=SimpleNamespace(free=10*1024**3)),
               patch.object(patrol, 'check_desktop'),
               patch.object(patrol.patrol_report_archive,'retire',return_value=(0,[])),
               patch.object(launcher, 'run', side_effect=run) as calls):
-            code = patrol.play(patrol.parse_args(self.flags+list(options)))
+            args = patrol.parse_args(self.flags+list(options))
+            if first_game:
+                code = patrol.play(args, expected_owner=self.owner, expected_game=first_game)
+                self.assertEqual(select.call_args.args[-1], self.owner)
+            else:
+                code = patrol.play(args)
         return calls.call_count, code, launcher.read(self.output/'status.json')
 
     def test_resume_walking_after_a_successful_detour(self):
@@ -290,6 +295,44 @@ class PatrolTests(unittest.TestCase):
         Path(legs[-1]['path']).write_text('{}', encoding='utf-8')
         with self.assertRaisesRegex(RuntimeError, 'snapshot changed'):
             mode(config, 1, visit)
+
+    def test_hill_laps_keep_the_original_game(self):
+        """Switch GPU sessions and script sessions while keeping the same game."""
+        calls, code, state = self.play('--travel', 'hill', '--laps', '2', first_game=dict(processId=200))
+        self.assertEqual((calls, code, state['verifiedLaps']), (2, 0, 2))
+
+    def test_hill_laps_keep_the_whole_expedition(self):
+        """Two planned circuits, with admission at the start of each."""
+        self.output.mkdir()
+        args = patrol.parse_args(self.flags + ['--travel', 'hill', '--laps', '2', '--laps-per-load', '2'])
+        batch = patrol.next_batch(args, self.output, self.output/'trip.json', None, 0, False, 'hill')
+
+        paths = launcher.PATHS
+        config = dict(patrolPath='hill', patrolPaths=batch.patrol_paths, patrolLaps=batch.patrol_laps,
+                      continuous=True, gpuAdviser=True, saveEncounterFrames=True,
+                      allowDialogue=True, allowFieldCombat=True, brokerDeadline=3600)
+        setup = 80 + launcher.GPU_SETUP_SECONDS + 17
+        sizes = paths.lap_sizes(config)
+        self.assertEqual(sizes, [20, 20])
+        self.assertTrue(paths.fits_lap(paths.BROKER_SECONDS - setup, batch.deadline_ms, sizes[0]))
+
+        saved, originals = launcher.snapshot_routes(batch.route, self.output/'hill.rdp', launcher.helpers()[2],
+                                                    broker_leg_limit=sum(sizes), expansion_limit=sum(sizes))
+        launcher.verify_split_routes(dict(config, routes=saved, splitRoutes=originals))
+        routes = [launcher.read(entry['path']) for entry in saved]
+        self.assertEqual([r.get('teleportTo') for r in routes], ['mondstadt-gate'] + [None]*39)
+
+        names = [*paths.HILL_ROUTES[:3], 'mondstadt-guild-to-departure']
+        directory = batch.route[1].parent
+        expedition = [point for name in names for point in launcher.read(directory/(name+'.json'))['waypoints']]
+        stops = paths.WALK_CHECKPOINTS['hill']
+        for lap in (routes[:20], routes[20:]):
+            self.assertEqual([p for leg in lap for p in leg['waypoints']], expedition)
+            self.assertEqual([len(leg['waypoints']) for leg in lap], paths.lengths(config))
+            self.assertEqual(lap[stops['hut']]['waypoints'][-1], launcher.ENCOUNTERS.HILL_CAMP)
+            self.assertEqual(lap[stops['to_city']]['waypoints'][-1], paths.BRIDGE_MIDPOINT)
+            self.assertEqual(lap[stops['guild']]['talkTo'], 'Katheryne')
+            self.assertEqual(lap[stops['home']]['waypoints'][-1], paths.BRIDGE_MIDPOINT)
 
     def test_bridge_lap_snapshots_both_crossings_and_only_teleports_on_initial_arrival(self):
         """Check the routes expanded under the real broker limit against the verifier's layout."""

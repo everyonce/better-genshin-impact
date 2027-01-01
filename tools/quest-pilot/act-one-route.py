@@ -603,8 +603,8 @@ class GuardedPilot:
                 raise RouteError('Invalid field combat deadline.')
             expected_fields['questStep'].add('deadlineMs')
         if mission == 'questStep' and fields.get('step') == 'actTwoFaceFieldEnemy':
-            if fields.get('expectedUid') != '693306810' or not field_entry_arrow(source, self.session, fields['expectedUid'], int(time.time()*1000)):
-                raise RouteError('First-contact search requires a fresh measured hostile arrow on healthy ground.')
+            if 'lookAt' in fields:
+                expected_fields['questStep'].add('lookAt')
             expected_fields['questStep'].add('expectedUid')
         if mission == 'questStep' and fields.get('step') == 'receiveStarfellBlessing':
             uid = fields.get('expectedUid')
@@ -709,7 +709,17 @@ class GuardedPilot:
                           'actTwoStarfellInventoryTeleport'):
                 if not self.inventory_ready(source):
                     raise InventoryEntryUnavailable('A recognized inventory is required for this native step.')
-            elif step in ('actTwoFaceFieldEnemy', 'actTwoFaceRemainingEnemy'):
+            elif step == 'actTwoFaceFieldEnemy':
+                uid, now = fields.get('expectedUid'), int(time.time() * 1000)
+                if uid != '693306810':
+                    raise RouteError('Unexpected account for an enemy search.')
+                if 'lookAt' in fields:
+                    # Revalidate the destination and current view just before publishing.
+                    if not look_toward_hut(source, self.session, uid, now, [fields['lookAt']]):
+                        raise RouteError('This view no longer permits looking toward the hut.')
+                elif not field_entry_arrow(source, self.session, uid, now):
+                    raise RouteError('First-contact search requires a fresh measured hostile arrow on healthy ground.')
+            elif step == 'actTwoFaceRemainingEnemy':
                 if field_direction_side(source) is None:
                     raise RouteError('A measured single hostile direction arrow is required.')
             elif grid_relook:

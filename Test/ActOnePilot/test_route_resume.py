@@ -3189,6 +3189,32 @@ class GuardedPilotProtocolTests(unittest.TestCase):
         (self.root / 'observation.json').write_text(json.dumps(source), encoding='utf-8')
         self.source = source
 
+    def test_look_toward_the_hut_reaches_the_request_file_after_revalidation(self):
+        hut = dict(map='Teyvat', x=-1478.27, y=2195.04)
+        self.source = controller_scene(objective='')
+        self.source.update(timestamp=self.clock.milliseconds(),
+                           map=dict(hut, x=-1496, cameraAngle=309.5))
+        record_ground_scan(self.source)
+        scan = self.source['hud']['enemyBarObservation']
+        scan.update(state='ambiguous', candidateCount=2, acceptedCount=0,
+                    reason='unanchored_bar_shaped_components')
+        self.save_frame(self.source)
+
+        def turn(**options):
+            fields = dict(step='actTwoFaceFieldEnemy', expectedUid='693306810')
+            return self.pilot.execute('questStep', self.source, dict(fields, **options),
+                                      self.clock.monotonic() + 10, lambda _: None)
+
+        for invalid in ({}, dict(lookAt=None), dict(lookAt=dict(hut, x=-1475)),
+                        dict(lookAt=hut, expectedUid='1' * 9)):
+            with self.subTest(invalid=invalid), self.assertRaises(route_tool.RouteError):
+                turn(**invalid)
+        self.assertFalse(self.writes)
+
+        self.assertEqual(turn(lookAt=hut)['receipt']['status'], 'completed')
+        request, = [q for name, q in self.writes if name == 'request.json']
+        self.assertEqual(request['lookAt'], hut)
+
     def test_guild_seam_can_request_a_look(self):
         self.check_counter_publication(seam=True)
 

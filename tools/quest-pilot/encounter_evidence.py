@@ -57,10 +57,13 @@ def tower_destination(points):
             and math.hypot(p['x'] + 1178.748, p['y'] - 2208.9365) <= 0.1)
 
 
+HILL_CAMP = dict(map='Teyvat', x=-1478.27, y=2195.04)
+
+
 def hill_camp_destination(points):
     """Does this walk end in front of the Thousand Winds hut?"""
     return (isinstance(points, list) and 1 <= len(points) <= 4
-            and points[-1] == dict(map='Teyvat', x=-1478.27, y=2195.04))
+            and points[-1] == HILL_CAMP)
 
 
 def combat_destination(points):
@@ -172,10 +175,11 @@ def _selected(request, receipt, rewards):
     elif request['mission'] == 'navigation':
         if receipt['status'] == 'completed' and result.get('status') == 'arrived':
             arrival, pause = result.get('worldArrival'), result.get('pauseProof')
+            place = 'hill-camp' if hill_camp_destination(request.get('waypoints')) else 'bridge-midpoint'
             if arrival:
-                yield 'bridge-midpoint', arrival['confirmedFrameId']
+                yield place, arrival['confirmedFrameId']
             elif pause and pause.get('verified'):
-                yield 'bridge-midpoint', pause['sourceFrameId']
+                yield place, pause['sourceFrameId']
         return
     if request['mission'] == 'dialogue':
         if result.get('talkTo', request['talkTo']) != request['talkTo']:

@@ -40,7 +40,7 @@ def parse_args(argv=None):
     parser.add_argument('--allow-field-combat', action='store_true', required=True)
     parser.add_argument('--output', type=Path, required=True, help='New directory for progress and recordings.')
     parser.add_argument('--travel', choices=(*patrol_paths.LAP_LENGTHS, *CYCLES), default='waypoints',
-                        help='City approach for each lap. Try bridge-and-windmill to alternate between '
+                        help='Visit the Thousand Winds hut with hill. Try bridge-and-windmill to alternate between '
                              'walking the bridge and taking the street beneath the windmill.')
     parser.add_argument('--laps-per-load', type=int, choices=range(1, patrol_paths.MAX_WARM_LAPS+1),
                         help='Keep the GPU model and pilot across laps in each RDP job. '
@@ -128,6 +128,11 @@ def batch_args(args, output, progress, game, laps, *, after_return=False, return
         require(laps == 1, 'Run bridge laps individually.')
         routes = batch.route[0].parent
         batch.route[1:] = [routes/(name+'.json') for name in patrol_paths.BRIDGE_ROUTES]
+    elif travel == 'hill':
+        require(laps == 1, 'Plan one hill expedition at a time.')
+        routes = batch.route[0].parent
+        batch.route = [routes/(name+'.json') for name in patrol_paths.HILL_ROUTES]
+        batch.deadline_ms = 140000
     elif travel == 'stairs':
         require(laps == 1, 'Build one stair lap at a time.')
         # Replace the approach to the fountain and the street behind it with the surveyed stairs.
@@ -139,7 +144,7 @@ def batch_args(args, output, progress, game, laps, *, after_return=False, return
     road = launcher.read(batch.route[0])
     require(road.pop('teleportTo') == 'mondstadt-gate' and road['startNear']['radius'] <= 10,
             'Missing measured departure gate.')
-    walk = output/'walk-from-gate.json'
+    walk = output/('walk-to-hill.json' if travel == 'hill' else 'walk-from-gate.json')
     if not walk.exists():
         with walk.open('x', encoding='utf-8') as stream:
             json.dump(road, stream)
@@ -383,13 +388,13 @@ def restart_path(route_cli, output, pilot, uid, worker):
         return None
 
 
-def play(args):
+def play(args, *, expected_owner=None, expected_game=None):
     """Hand off serial batches in the same game, leaving diagnostic evidence on any failure."""
     require(args.allow_dialogue and args.allow_field_combat, 'Both gameplay permissions are required.')
     args = copy(args)  # Keep a route change local to this patrol.
     deps = launcher.helpers()
     rdp = deps[0]
-    owner = launcher.select_owner(rdp.discover(), args.process_id)
+    owner = launcher.select_owner(rdp.discover(), args.process_id, expected_owner)
     output = args.output.resolve()
     pilot = Path(owner['child']['appDirectory'])/'User/JsScript/ActOnePilot'
     require(not output.is_relative_to(pilot.resolve()), 'Keep patrol evidence separate from native files.')
@@ -428,6 +433,10 @@ def play(args):
             directory = progress.with_suffix('.rdp')
             publish('running', batch=number, travel=args.travel if args.laps_per_load else travel, runDirectory=str(directory), live={}, **comparison)
             with monitor(rdp, owner, output, directory, args.keep_session_private, status, pilot):
+                if number == 1 and expected_game is not None:
+                    # Keep the first batch on the caller's verified game,
+                    # including when it still needs the gate teleport.
+                    batch.patrol_game = expected_game
                 result = launcher.run(batch, expected_owner=owner, dependencies=deps)
             worker = launcher.read(directory/'worker-result.json')
             if 'gateHandoff' in worker:

@@ -13,14 +13,30 @@ BRIDGE_ROUTES = (
     'mondstadt-across-bridge',
     'mondstadt-back-to-gate',
 )
+HILL_ROUTES = (
+    'mondstadt-return-to-hill-camp',
+    'mondstadt-hill-camp-to-city',
+    'mondstadt-to-guild',
+    'mondstadt-leave-city',
+    'mondstadt-bridge-to-road',
+    'mondstadt-from-bridge-midpoint',
+)
 LAP_LENGTHS = {
     'waypoints': WAYPOINT_LENGTHS,
     'bridge': BRIDGE_LENGTHS,
+    # Eight legs to the hut, eight back to town, the guild, then the walk home.
+    'hill': ([4] * 7 + [2]) * 2 + [3, 4, 1, 4],
     'stairs': [3,2,4,4,4,3,1,1,1],
     'windmill': [3,2,4,4,4,4,4,4,3,1,1],
 }
 # Both of these legs end at the surveyed bridge midpoint.
 OUTBOUND, GUILD_VISIT, INBOUND = 5, 7, 9
+
+# Index of each leg whose arrival we verify against its original image.
+WALK_CHECKPOINTS = {
+    'bridge': dict(to_city=OUTBOUND, guild=GUILD_VISIT, home=INBOUND),
+    'hill': dict(hut=7, to_city=14, guild=16, home=18),
+}
 BRIDGE_MIDPOINT = dict(map='Teyvat', x=-999.8, y=2198.8)
 GUILD_COUNTER = dict(map='Teyvat', x=-913.51, y=2232.67)
 
@@ -30,7 +46,7 @@ def walks_bridge(config):
     route = config.get('patrolPath', 'waypoints')
     if route not in LAP_LENGTHS:
         raise ValueError('Unknown Mondstadt patrol path.')
-    return route == 'bridge'
+    return route in WALK_CHECKPOINTS
 
 
 def lengths(config):

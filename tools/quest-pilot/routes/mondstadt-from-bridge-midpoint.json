@@ -1,0 +1,32 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -999.8,
+    "y": 2198.8,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1025.9499999999998,
+      "y": 2185.3500000000004
+    },
+    {
+      "map": "Teyvat",
+      "x": -1052.1,
+      "y": 2171.9
+    },
+    {
+      "map": "Teyvat",
+      "x": -1100,
+      "y": 2190
+    },
+    {
+      "map": "Teyvat",
+      "x": -1120.64,
+      "y": 2190.83
+    }
+  ],
+  "provenance": "From the midpoint of the bridge, keep walking along the surveyed road to the gate waypoint."
+}

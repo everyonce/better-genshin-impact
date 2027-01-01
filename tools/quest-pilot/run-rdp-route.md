@@ -308,6 +308,10 @@ python -B tools/quest-pilot/run-rdp-route.py `
 
 Start with `mondstadt-gate-to-hill-camp.json` instead if he's already at the gate. He'll take the road east, climb to the lookout, and go around the fence. If he sees enemies on the final approach to the hut, he can defend himself in that same walk. Like the watchtower patrol, this route can finish with an empty camp. Check the combat records and experience awards before logging a kill.
 
+To test two whole laps, use the [unattended patrol command](#repeat-the-patrol-unattended) with `--travel hill --laps 2`. Leave out `--laps-per-load` to give each lap its own GPU session. Omit `--laps` to keep playing.
+
+The repeat patrol follows the same 72 points. It records `hillCampFrameId` in each lap's `result.json`. That's the view that proves he reached clear ground in front of the hut. Before starting another lap, he also has to cross the bridge both ways, speak with Katheryne and walk back to the departure point. If he can't verify any of those, he stops.
+
 ## Update idle pilot scripts
 
 After a public route has retired, replace named scripts in its existing RDP child. Pass the completed run’s `.rdp` directory, the Git commit matching the installed files, the desired commit and the top-level JavaScript filenames.

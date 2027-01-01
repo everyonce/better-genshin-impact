@@ -1834,18 +1834,37 @@ def field_direction_side(source):
     return arrow['side']
 
 
-def field_entry_arrow(source, session, expected_uid, now_ms):
-    """One field marker can direct a camera turn while only measured bars admit combat."""
+def ready_to_find_enemy(source, session, expected_uid, now_ms):
+    """Require a healthy world view with unresolved shapes and no verified bars."""
     if (expected_uid != '693306810' or not positive_parking_field(source, session, expected_uid)
-            or not field_direction_side(source) or not unanchored_ground_scan(source, expected_uid, now_ms)):
+            or not unanchored_ground_scan(source, expected_uid, now_ms)):
         return False
     hud = source['hud']
     hp = hud['health']
     angle = source['map'].get('cameraAngle')
     return (type(angle) in (float, int) and math.isfinite(angle)
             and not any(hud.get(k) for k in ('interact', 'aerialBossVisible', 'lowHealth'))
-            and hp['current'] >= .85 * hp['max'] and not any(hud['objectives'])
-            and hud['enemyBarObservation']['candidateCount'] == 1)
+            and hp['current'] >= .85 * hp['max'] and not any(hud['objectives']))
+
+
+def field_entry_arrow(source, session, expected_uid, now_ms):
+    """A single verified warning can direct the camera."""
+    return (ready_to_find_enemy(source, session, expected_uid, now_ms) and bool(field_direction_side(source))
+            and source['hud']['enemyBarObservation']['candidateCount'] == 1)
+
+
+def look_toward_hut(source, session, expected_uid, now_ms, points):
+    """Find the fight again if a hit turned Kaeya away from his destination."""
+    if not ENCOUNTERS.hill_camp_destination(points) or not ready_to_find_enemy(source, session, expected_uid, now_ms):
+        return None
+    here, hut = source['map'], points[-1]
+    dx, dy = here['x'] - hut['x'], here['y'] - hut['y']
+    if not 8 <= math.hypot(dx, dy) <= 35:
+        return None
+    turn = (math.degrees(math.atan2(dy, dx)) - here['cameraAngle'] + 180) % 360 - 180
+    if abs(turn) >= 35:
+        return dict(side='left' if turn < 0 else 'right', lookAt=hut)
+    return None
 
 
 def field_search_reward(source, expected_uid, now_ms, state):
@@ -3395,12 +3414,20 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 and state['records'][entry_records-2]['request'].get('step') == 'worldInventoryClose'))
             search_allowed = allow_field_combat and objective == EXPLORATION_OBJECTIVE
             reward = field_search_reward(source, expected_uid, now_ms, state) if search_allowed and phase == 'wait' else None
-            def can_face_first_enemy():
-                return (search_allowed and phase == 'wait' and inventory_navigation is None
-                        and not state.get('fieldCombatRewards') and 'fieldEntryCamera' not in state
-                        and field_entry_arrow(source, pilot.session, expected_uid, now_ms)
-                        and (not start_near or 'startNearVerified' in state or
-                             math.hypot(source['map']['x']-start_near['x'], source['map']['y']-start_near['y']) <= start_near['radius']))
+            def first_enemy_view():
+                if (not search_allowed or phase != 'wait' or inventory_navigation is not None
+                        or state.get('fieldCombatRewards') or 'fieldEntryCamera' in state):
+                    return None
+                look = look_toward_hut(source, pilot.session, expected_uid, now_ms, points)
+                if not look:
+                    if not field_entry_arrow(source, pilot.session, expected_uid, now_ms):
+                        return None
+                    look = dict(side=field_direction_side(source))
+                if start_near and 'startNearVerified' not in state:
+                    p = source['map']
+                    if math.hypot(p['x'] - start_near['x'], p['y'] - start_near['y']) > start_near['radius']:
+                        return None
+                return look
 
             # When the city stalls already fill an eligible view, the guarded look
             # below checks two stationary images. Avoid queuing more copies of that view.
@@ -3415,7 +3442,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             gate_view = (phase == 'wait' and recent_look.get('pendingGateScan') and cursor < len(points)
                          and grid_relook_ready(source, pilot.session, expected_uid, points[cursor], now_ms)
                          and at_gate_departure(source['map'], points[cursor]))
-            if (not reward and not heading_view and not gate_view and not can_face_first_enemy() and objective == EXPLORATION_OBJECTIVE and new_world and 'groundReacquisition' not in state
+            if (not reward and not heading_view and not gate_view and not first_enemy_view() and objective == EXPLORATION_OBJECTIVE and new_world and 'groundReacquisition' not in state
                     and unanchored_ground_scan(source, expected_uid, now_ms)):
                 began = monotonic()
                 scan_deadline = min(deadline, began + STATIONARY_SCAN_WINDOW_SECONDS)
@@ -3448,7 +3475,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                         break
                     if search_allowed and phase == 'wait':
                         reward = field_search_reward(source, expected_uid, now_ms, state)
-                        if reward or can_face_first_enemy():
+                        if reward or first_enemy_view():
                             break
                     if not unanchored_ground_scan(source, expected_uid, now_ms):
                         phase, value = 'wait', 'Stationary reacquisition found threat or other unsafe evidence'
@@ -3470,11 +3497,13 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 if not source_account_matches(source, expected_uid) or not pilot.inventory_ready(source):
                     raise RouteError('Owned exploration pause is not verified in the fresh source.')
                 phase, value = 'navigation', inventory_navigation
-            if can_face_first_enemy() and deadline - monotonic() >= 3:
-                search = dict(sourceFrameId=source['frameId'], side=field_direction_side(source), turnSent=None)
+            look = first_enemy_view()
+            if look and deadline - monotonic() >= 3:
+                search = dict(sourceFrameId=source['frameId'], turnSent=None, **look)
                 state['fieldEntryCamera'] = search
                 save()
-                turn = dispatch('questStep', source, dict(step='actTwoFaceFieldEnemy', expectedUid=expected_uid))
+                turn = dispatch('questStep', source, dict(step='actTwoFaceFieldEnemy', expectedUid=expected_uid,
+                    **(dict(lookAt=look['lookAt']) if 'lookAt' in look else {})))
                 post = pilot.current()
                 require_fresh_source(post, pilot.session, clock_ms())
                 if isinstance(turn, dict):
@@ -3485,7 +3514,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                         or type(turn.get('capturedAt')) is not int
                         or not source['timestamp'] < turn['capturedAt'] <= post['timestamp']
                         or not positive_parking_field(post, pilot.session, expected_uid)):
-                    state.update(status='waiting', reason='Field arrow turn did not confirm a new measured view')
+                    state.update(status='waiting', reason='Camera turn did not confirm a new measured view')
                     break
                 search.update(verifiedFrameId=post['frameId'], capturedAt=turn['capturedAt'])
                 save()

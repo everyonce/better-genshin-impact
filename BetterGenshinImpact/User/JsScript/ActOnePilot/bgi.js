@@ -990,7 +990,12 @@ function actOneWarningsAgree(parts, read) {
     // it can also fill the gap between the chevron and its center.
     const readings = groups.map(({origin, parts}) =>
         read(origin, parts, true) || read(origin, parts, false));
-    const single = readings.find(p => p?.arrow);
+    // Lead with the uppermost isolated arrow. Contour order can
+    // swap between frames even if neither warning has moved.
+    let single;
+    for (const item of readings) {
+        if (item?.arrow && (!single || item.arrow.y < single.arrow.y)) single = item;
+    }
     if (!single || readings.some(p => (p?.arrow?.side ?? p?.side) !== single.arrow.side)) return null;
     return {...single, readings:groups.map(({origin}, i) => ({origin, ...readings[i]}))};
 }
@@ -1031,8 +1036,8 @@ function actOneJoinedWarning(parts,origin,shapes){
     return arrow?{arrow:arrow,diamond:diamond}:null;
 }
 // Both camera searches require a direction shape from one current native capture.
-function actOneFieldArrowSide(o,request,now){
-    var h=o&&o.hud,s=h&&h.enemyBarObservation,a=h&&h.hostileDirectionArrow,stamp=h&&h.captureStamp,p=o&&o.map;
+function actOneCanLookForEnemy(o,request,now){
+    var h=o&&o.hud,s=h&&h.enemyBarObservation,stamp=h&&h.captureStamp,p=o&&o.map;
     if(!o||!h||o.fastSample||o.mapPositionInherited||o.session!==request.session||!p||p.map!=='Teyvat'||!Number.isFinite(p.x)||!Number.isFinite(p.y)||h.swimming||
        !actTwoOriginalAccount(o.ocr)||h.world!==true||h.groundControls!==true||!h.health||
        !Number.isInteger(h.health.current)||!Number.isInteger(h.health.max)||h.health.max<=0||
@@ -1040,12 +1045,45 @@ function actOneFieldArrowSide(o,request,now){
        h.climbing||h.tutorialStep||h.journal||h.bigMap||h.choice||h.dialogueReady||h.auto||
        !Array.isArray(h.objectives)||h.objectives.some(function(v){return typeof v!=='string'||v.trim();})||
        !Array.isArray(h.enemyBars)||h.enemyBars.length||!stamp||
-       !actOneMeasuredWarning(s,a,h.enemyBarDiagnostic&&h.enemyBarDiagnostic.fieldCandidates)||
+       !s||
        s.frameId!==o.frameId||s.session!==request.session||
        stamp.source!=='game-capture-start'||stamp.frameId!==o.frameId||stamp.session!==o.session||
        stamp.capturedAt!==s.capturedAt||!Number.isFinite(stamp.capturedAt)||!Number.isFinite(o.timestamp)||stamp.capturedAt>o.timestamp||
-       o.timestamp>now||now-stamp.capturedAt>1000)return null;
-    return a.side;
+       o.timestamp>now||now-stamp.capturedAt>1000)return false;
+    return true;
+}
+
+function actOneFieldArrowSide(o, request, now) {
+    if (!actOneCanLookForEnemy(o, request, now)) return null;
+    const h = o.hud, arrow = h.hostileDirectionArrow;
+    return actOneMeasuredWarning(h.enemyBarObservation, arrow, h.enemyBarDiagnostic?.fieldCandidates)
+        ? arrow.side : null;
+}
+
+// The route already names the clearing we're headed for. If the camera
+// gets turned away during a fight, use the minimap to look back.
+function actOneHutBearing(view, hut) {
+    const p = view?.map;
+    if (hut?.map !== 'Teyvat' || hut.x !== -1478.27 || hut.y !== 2195.04 ||
+        p?.map !== hut.map || !Number.isFinite(p.cameraAngle)) return null;
+    const dx = p.x - hut.x, dy = p.y - hut.y, distance = Math.hypot(dx, dy);
+    if (!(distance >= 8 && distance <= 35)) return null;
+    const heading = Math.atan2(dy, dx) * 180 / Math.PI;
+    const relative = ((heading - p.cameraAngle) % 360 + 540) % 360 - 180;
+    return {heading, relative, side: relative < 0 ? 'left' : 'right'};
+}
+
+function actOneHutLookSide(o, request, now) {
+    if (!actOneCanLookForEnemy(o, request, now)) return null;
+    const h = o.hud, scan = h.enemyBarObservation;
+    if (h.interact || h.aerialBossVisible || scan.state !== 'ambiguous' ||
+        scan.version !== 1 || scan.kind !== 'normal-ground-enemy-observation-v1' ||
+        scan.reason !== 'unanchored_bar_shaped_components' || scan.acceptedCount !== 0 ||
+        !Number.isInteger(scan.candidateCount) || scan.candidateCount < 1 ||
+        scan.candidateCount > 64) return null;
+
+    const target = actOneHutBearing(o, request.lookAt);
+    return target && Math.abs(target.relative) >= 35 ? target.side : null;
 }
 // Only the surveyed firing lane may expand a one-use arrow turn. Other
 // locations and unsupported party layouts retain the normal camera search.
@@ -1090,19 +1128,21 @@ function actOneCampWarning(view, inSurveyedCamp) {
 // is behind us. Stop when the enemy enters the view, the marker stops
 // converging, or there is no time left to verify the next pan.
 async function actOneFaceCampEnemy(source, initial, request, api) {
-    var first = actOneCampWarning(source, api.inSurveyedCamp);
+    const hut = request.lookAt;
+    const locate = view => hut ? actOneHutBearing(view, hut) : actOneCampWarning(view, api.inSurveyedCamp);
+    var first = locate(source);
     if (!first) return null;
-    var side = source.hud.hostileDirectionArrow.side;
-    var warning = actOneCampWarning(initial, api.inSurveyedCamp);
+    var side = hut ? first.side : source.hud.hostileDirectionArrow.side;
+    var warning = locate(initial);
     var diff = (a, b) => ((a - b) % 360 + 540) % 360 - 180;
 
     function sameField(view, mark) {
         return mark &&
             source.hud.health.max === view.hud.health.max &&
-            Math.hypot(view.map.x - source.map.x, view.map.y - source.map.y) <= 1.5;
+            Math.hypot(view.map.x - source.map.x, view.map.y - source.map.y) <= (hut ? 4 : 1.5);
     }
     if (!sameField(initial, warning) || Math.abs(diff(warning.heading, first.heading)) > 10 ||
-        Math.abs(diff(initial.map.cameraAngle, source.map.cameraAngle)) > 4) return null;
+        Math.abs(diff(initial.map.cameraAngle, source.map.cameraAngle)) > (hut ? 12 : 4)) return null;
 
     var deadline = request.createdAt + Math.min(request.deadlineMs ?? 6000, 6000);
     var view = initial, result;
@@ -1131,7 +1171,7 @@ async function actOneFaceCampEnemy(source, initial, request, api) {
         };
         if (!changed || after.hud.enemyBars?.length) break;
 
-        var next = actOneCampWarning(after, api.inSurveyedCamp);
+        var next = locate(after);
         // The projected marker isn't a compass. As the camera moved
         // 18 and 58 degrees, the same enemy's marker advanced 17 and 43
         // degrees. A marker that stands still or jumps to a different
@@ -6612,16 +6652,24 @@ function createActOneAdapter(sessionId,options) {
             if(request.expectedUid!=='693306810'||file.isExists(used)||initial.frameId!==request.expectedFrameId+1)
                 return {status:'completed',turnSent:false};
             var source=JSON.parse(file.readTextSync('observations/'+request.session+'/frame-'+String(request.expectedFrameId).padStart(4,'0')+'.json'));
-            var now=Date.now(),side=actOneFieldArrowSide(initial,request,now);
+            const hut = request.lookAt;
+            const direction = hut ? actOneHutLookSide : actOneFieldArrowSide;
+            var now=Date.now(),side=direction(initial,request,now);
             function matchingGround(o){
                 return o.hud&&!o.hud.interact&&!o.hud.aerialBossVisible&&Number.isFinite(o.map&&o.map.cameraAngle);
             }
-            if(!side||source.frameId!==request.expectedFrameId||actOneFieldArrowSide(source,request,source.timestamp)!==side||
+            if(!side||source.frameId!==request.expectedFrameId||direction(source,request,source.timestamp)!==side||
                !matchingGround(source)||!matchingGround(initial)||now-source.timestamp>3500||
                source.timestamp>=initial.hud.captureStamp.capturedAt||
-               source.hud.health.max!==initial.hud.health.max||Math.hypot(source.map.x-initial.map.x,source.map.y-initial.map.y)>2)
+               source.hud.health.max!==initial.hud.health.max||Math.hypot(source.map.x-initial.map.x,source.map.y-initial.map.y)>(hut?4:2))
                 return {status:'completed',turnSent:false};
-            if(source.hud.health.current!==initial.hud.health.current){
+            if(hut) {
+                // A wind hit can turn the camera and move Kaeya between
+                // these views. Recompute from his actual position.
+                const damage = source.hud.health.current - initial.hud.health.current;
+                if (!(damage >= 0 && damage <= source.hud.health.max * .025))
+                    return {status:'completed',turnSent:false};
+            } else if(source.hud.health.current!==initial.hud.health.current){
                 // A gate arrow hit between the passive frame and this request. Only a
                 // small isolated hit on the surveyed approach earns one more observation.
                 var lost=source.hud.health.current-initial.hud.health.current;
@@ -6629,7 +6677,7 @@ function createActOneAdapter(sessionId,options) {
                    Math.abs(actOneFieldDirectionPixels(source,initial,side))<=200)return {status:'completed',turnSent:false};
                 source=initial;
                 checkStop();await sleep(120);initial=await observe();now=Date.now();
-                if(actOneFieldArrowSide(initial,request,now)!==side||!matchingGround(initial)||
+                if(direction(initial,request,now)!==side||!matchingGround(initial)||
                    initial.frameId!==source.frameId+1||initial.hud.captureStamp.capturedAt<=source.timestamp||
                    now-source.timestamp>1800||source.hud.health.current!==initial.hud.health.current||
                    source.hud.health.max!==initial.hud.health.max||
@@ -6639,9 +6687,9 @@ function createActOneAdapter(sessionId,options) {
             if(!file.writeTextSync(used,JSON.stringify({id:request.id,frameId:initial.frameId,side:side}))||!file.isExists(used))
                 throw new Error('Could not retain the first-contact camera turn');
             var search = await followCampWarning(source, initial, observe,
-                (view, at) => actOneFieldArrowSide(view, request, at),
-                {type: 'fieldEntryDirectionTurn'});
-            if (search) return search;
+                (view, at) => direction(view, request, at),
+                {type: 'fieldEntryDirectionTurn', waypoint: hut});
+            if (search || hut) return search ?? {status:'completed', turnSent:false};
             var dx=actOneFieldDirectionPixels(source,initial,side),started=Date.now();
             events.push({type:'fieldEntryDirectionTurn',frameId:initial.frameId,dx:dx,startedAt:started});
             moveMouseBy(dx,0);await sleep(250);

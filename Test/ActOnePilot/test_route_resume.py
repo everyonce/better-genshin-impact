@@ -2014,17 +2014,28 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         self.assertEqual(route_tool.run_route.__kwdefaults__['deadline_ms'], 90000)
 
     def test_initial_arrow_is_camera_only_and_requires_new_measured_bars(self):
+        self.check_camera_only()
+
+    def test_look_toward_the_hut_after_knockback(self):
+        self.route['waypoints'] = [dict(map='Teyvat', x=-1478.27, y=2195.04)]
+        self.check_camera_only(at_hut=True)
+
+    def check_camera_only(self, *, at_hut=False):
         self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
         for enabled, changed, after_bars in ((False, True, False), (True, False, False),
                                               (True, True, False), (True, True, True)):
             self.progress = Path(self.temp.name) / ('entry-%s-%s-%s.json' % (enabled,changed,after_bars))
             arrow = controller_scene(objective='')
-            marker = dict(kind='single-hostile-direction-arrow', side='right', x=1451, y=428.5)
-            arrow['hud'].update(hostileDirectionArrow=marker,
-                                enemyBarDiagnostic=dict(fieldCandidates=[dict(x=1451, y=428.5)]))
             post = controller_scene(objective='', enemies=True) if after_bars else arrow
+            side = 'left' if at_hut else 'right'
+            if at_hut:
+                arrow['map'] = post['map'] = dict(map='Teyvat', x=-1496, y=2195, cameraAngle=309)
+            else:
+                marker = dict(kind='single-hostile-direction-arrow', side='right', x=1451, y=428.5)
+                arrow['hud'].update(hostileDirectionArrow=marker,
+                                    enemyBarDiagnostic=dict(fieldCandidates=[dict(x=1451, y=428.5)]))
             turn = dict(mission='questStep', source=post, frames=2,
-                        result=dict(turnSent=True,viewChanged=changed,side='right',sourceFrameId=3,frameId=4))
+                        result=dict(turnSent=True,viewChanged=changed,side=side,sourceFrameId=3,frameId=4))
             steps = [turn] if enabled else []
             if after_bars:
                 # Stop once the real controller requests combat from its later independent sample.
@@ -2035,8 +2046,8 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 result = execute(mission, source, fields, deadline, save_pending)
                 if fields.get('step') == 'actTwoFaceFieldEnemy':
                     result['receipt']['details']['result']['capturedAt'] = self.clock.milliseconds()
-                if mission == 'observe' and pilot.source['hud'].get('hostileDirectionArrow'):
-                    pilot.source['hud']['enemyBarObservation'].update(state='ambiguous', candidateCount=1,
+                if mission == 'observe' and not pilot.source['hud']['enemyBars']:
+                    pilot.source['hud']['enemyBarObservation'].update(state='ambiguous', candidateCount=3 if at_hut else 1,
                         acceptedCount=0, reason='unanchored_bar_shaped_components')
                     result['observation'] = pilot.current()
                 return result
@@ -2048,6 +2059,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             self.assertNotIn('navigation',calls)
             self.assertFalse(result.get('fieldCombatRewards'))
             if enabled:
+                self.assertEqual(pilot.calls[1].get('lookAt'), self.route['waypoints'][-1] if at_hut else None)
                 self.assertEqual(calls[:2], ['observe','actTwoFaceFieldEnemy'])
                 self.assertEqual(calls[2:], ['observe','worldInventory'] if after_bars else ['observe'] if changed else [])
                 self.assertEqual(result['fieldEntryCamera']['viewChanged'], changed)

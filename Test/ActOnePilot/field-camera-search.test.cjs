@@ -334,11 +334,54 @@ test('distinguish a sliver of the chevron from a health bar', () => {
         ));
     };
 
-    assert.equal(ctx.actOneWarningsAgree(parts, read)?.arrow.side, 'left');
+    for (const order of [parts, parts.slice().reverse()]) {
+        const arrow = ctx.actOneWarningsAgree(order, read).arrow;
+        assert.equal(arrow.side, 'left');
+        assert.equal(arrow.y, 586, 'track the same arrow between views');
+    }
     assert.equal(ctx.actOneWarningsAgree(parts, () => null), null);
 
     for (const rectangularity of [.65, .95, NaN]) {
         parts[4].rectangularity = rectangularity;
         assert.equal(ctx.actOneWarningsAgree(parts, read), null);
     }
+});
+
+test('look back toward the hut after a hit turns Kaeya away', async () => {
+    const engine = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/engine.js');
+    const hut = {map:'Teyvat', x:-1478.27, y:2195.04};
+    const h = harness(true, true);
+    const {ctx, source, fresh} = h;
+    const request = {
+        mission:'questStep', step:'actTwoFaceFieldEnemy', id:'look-back',
+        session:source.session, expectedFrameId:source.frameId, createdAt:source.timestamp,
+        expectedUid:h.request.expectedUid, lookAt:hut
+    };
+    const validate = r => engine.validate(r, source.session, source.frameId, {}, source.timestamp);
+    assert.ok(!validate(request), validate(request));
+    for (const lookAt of [null, {...hut,x:0}, {...hut,move:true}]) {
+        assert.ok(validate({...request, lookAt}));
+    }
+
+    [source.map,fresh.map] = [{"x":-1494.1,"y":2194.38,"map":"Teyvat","cameraAngle":302},{"x":-1496.89,"y":2195.48,"map":"Teyvat","cameraAngle":308.5}];
+    for (const v of [source,fresh]) {
+        delete v.hud.hostileDirectionArrow;
+        v.hud.enemyBarObservation.candidateCount = 4;
+    }
+    const side = (view, t) => ctx.actOneHutLookSide(view, request, t);
+    assert.equal(side(source, source.timestamp), 'left');
+    assert.equal(side(fresh, fresh.timestamp), 'left');
+    assert.equal(side(fresh, fresh.timestamp+2000), null);
+    for (const change of [{interact:true}, {enemyBars:[{}]}, {world:false}, {lowHealth:true}]) {
+        assert.equal(side({...fresh, hud:{...fresh.hud,...change}}, fresh.timestamp), null);
+    }
+
+    const turns = [];
+    const result = await ctx.actOneFaceCampEnemy(source, fresh, request, {
+        checkStop(){}, ready(){}, now:() => fresh.timestamp,
+        isCurrent:v => v === fresh, direction:side,
+        turn:(_,dx) => turns.push(dx), observe:() => fresh
+    });
+    assert.deepEqual(turns, [-600]);
+    assert.equal(result.viewChanged, false);
 });

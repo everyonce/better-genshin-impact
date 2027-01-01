@@ -76,6 +76,10 @@ var ActOnePilot = (function () {
         if(r.mission==='questStep'&&r.step==='actTwoFaceFieldEnemy'){
             if(r.expectedUid!=='693306810')return 'Invalid first-contact field account';
             allowed.push('expectedUid');
+            if (r.lookAt !== undefined) {
+                if (!hillCampDestination(r.lookAt)) return 'Expected the surveyed hill waypoint';
+                allowed.push('lookAt');
+            }
         }
         if(r.mission==='questStep'&&r.step==='actTwoFaceRemainingEnemy'){
             if(!/^mission-[0-9a-f]{32}$/.test(r.combatRequestId)||!integer(r.rewardFrameId,1,r.expectedFrameId-1))return 'Invalid prior combat reward';

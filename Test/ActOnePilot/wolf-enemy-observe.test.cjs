@@ -640,19 +640,101 @@ test('sunset can light up a short arc inside Amber’s burst button',async()=>{
 });
 
 // Replay the little arc alongside the glyph, including every red pixel in its crop.
-async function scanSunsetBurst(sample, change) {
-  const {x,y,w,h,area,contour,rgbRows} = sample;
-  const top = y - 30; // The native search starts 30 pixels below the top of the screen.
-  const rim = contour.map(([dx,dy]) => ({x:x+dx, y:top+dy}));
-  Object.assign(rim,{x,y:top,width:w,height:h,area});
+async function scanSunsetFragments(samples, change) {
+  const contours = samples.map(({x,y,w,h,area,contour}) => {
+    const top = y - 30; // The native search starts 30 pixels below the top of the screen.
+    const rim = contour.map(([dx,dy]) => ({x:x+dx, y:top+dy}));
+    return Object.assign(rim,{x,y:top,width:w,height:h,area});
+  });
+  const terrainTiles = samples.map(({x,y,w,h,rgbRows}) =>
+    ({x,y,w,h,rgb:Buffer.from(rgbRows.join(''),'hex')}));
   const options={
     hits:[{x:1600,y:354,width:34,height:30,matchScore:.93}],
-    contours:[rim], terrainTiles:[{x,y,w,h,rgb:Buffer.from(rgbRows.join(''),'hex')}],
+    contours, terrainTiles,
     rows:[...groundRows(),row('Amber',1690,347,71,23)]
   };
   if (change) change(options);
   return (await measure(options)).observation.hud;
 }
+
+function scanSunsetBurst(sample, change) {
+  return scanSunsetFragments([sample], change);
+}
+
+const roadsideGlow = require('./fixtures/amber-at-the-roadside.json');
+
+function readRoadsideGlow(frame, change) {
+  return scanSunsetFragments(frame.fragments, o => {
+    const a = frame.anchor;
+    o.hits = a ? [{x:a.x-17,y:a.y-15,width:34,height:30,matchScore:a.score}] : [];
+    if (change) change(o);
+  });
+}
+
+for (const frame of roadsideGlow.cases.slice(0,3)) {
+  test('Kaeya can walk to the waypoint past Amber’s glowing icon (frame '+frame.frame+')', async()=>{
+    const first = await readRoadsideGlow(frame);
+    assert.equal(first.enemyBarObservation.state,'clear');
+    assert.equal(first.enemyBarDiagnostic.partyButton.fragments.length,frame.fragments.length);
+    const reversed = await readRoadsideGlow(frame,o=>o.contours.reverse());
+    assert.equal(reversed.enemyBarObservation.state,'clear');
+  });
+}
+
+test('a piece of the ring must still match independently', async()=>{
+  const frame=roadsideGlow.cases[0];
+  for(const change of [
+    o=>o.contours.splice(0,frame.alreadyRecognized),
+    o=>o.hits.length=0,
+    o=>{o.rows=o.rows.filter(r=>r.text!=='Amber')}
+  ]){
+    const hud=await readRoadsideGlow(frame,change);
+    assert.equal(hud.enemyBarObservation.state,'ambiguous');
+  }
+});
+
+test('keep a warning if even one pink health pixel overlays the orange rim', async()=>{
+  const frame=roadsideGlow.cases[0];
+  const firstUnresolved=frame.alreadyRecognized;
+  const sample=frame.fragments[firstUnresolved];
+  const hud=await readRoadsideGlow(frame,o=>{
+    const [x,y]=sample.contour[0];
+    o.terrainTiles[firstUnresolved].rgb.set([255,87,94],3*(y*sample.w+x));
+  });
+  assert.equal(hud.enemyBarObservation.state,'ambiguous');
+  assert.ok(hud.enemyBarDiagnostic.fieldCandidates.some(bar=>
+    bar.x===sample.x+sample.w/2&&bar.y===sample.y+sample.h/2));
+});
+
+test('keep reading the field beyond the burst button', async()=>{
+  // A windmill tip after closing inventory, and a reed crossing Lisa’s button.
+  for(const frame of roadsideGlow.cases.slice(3)){
+    const hud=await readRoadsideGlow(frame);
+    const shape=frame.fragments.at(-1);
+    assert.equal(hud.enemyBarObservation.state,'ambiguous');
+    assert.equal(hud.enemyBarDiagnostic.fieldCandidates.length,1);
+    const [remaining]=hud.enemyBarDiagnostic.fieldCandidates;
+    assert.equal(remaining.x,shape.x+shape.w/2);
+    assert.equal(remaining.y,shape.y+shape.h/2);
+  }
+});
+
+test('a level-five enemy is visible even with only a sliver of health at the rim', async()=>{
+  const frame=roadsideGlow.cases[0];
+  const sample=frame.fragments[frame.alreadyRecognized];
+  const hud=await readRoadsideGlow(frame,o=>o.rows.push(row('Lv. 5',1565,337,40,18)));
+  assert.equal(hud.enemyBarObservation.state,'threat');
+  assert.ok(hud.enemyBarDiagnostic.fieldCandidates.some(bar=>
+    bar.x===sample.x+sample.w/2&&bar.y===sample.y+sample.h/2));
+});
+
+test('keep an unlabelled enemy bar in view when it crosses the glowing button', async()=>{
+  const hud=await readRoadsideGlow(roadsideGlow.cases[0],o=>
+    o.contours.push({x:1570,y:333,width:78,height:6}));
+  // Without a level label, this edge bar needs a fresh view before walking.
+  assert.equal(hud.enemyBarObservation.state,'ambiguous');
+  assert.ok(hud.enemyBarDiagnostic.fieldCandidates.some(bar=>bar.width===78&&bar.height===6));
+});
 
 const bridgeSparks = require('./fixtures/amber-spark-by-the-bridge.json');
 for (const sample of bridgeSparks) {

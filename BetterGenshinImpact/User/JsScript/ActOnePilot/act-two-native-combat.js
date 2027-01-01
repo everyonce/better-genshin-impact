@@ -61,9 +61,40 @@
  // Explicit untracked field combat requires every measured bar to qualify.
  // At Thousand Winds, the hilichurls by the cooking pot can join
  // the ones on the hut steps. Kaeya can fight all five here.
+ const hillClearing = { x: -1478.27, y: 2195.04 };
  function atHillCamp(p) {
   return p?.map === 'Teyvat' && Number.isFinite(p.x) && Number.isFinite(p.y) &&
-    Math.hypot(p.x + 1478.27, p.y - 2195.04) <= 35;
+    Math.hypot(p.x - hillClearing.x, p.y - hillClearing.y) <= 35;
+ }
+
+ function bearing(view, bar) {
+  return view.map.cameraAngle + Math.atan2(bar.x - 960, 730) * 180 / Math.PI;
+ }
+ function angleDiff(a, b) {
+  return ((a - b) % 360 + 540) % 360 - 180;
+ }
+
+ function enemyOnPath(view, bars) {
+  // Approaching the hut, fight the enemy out in the clearing first.
+  // Going straight to the steps leaves him free to cast from behind us.
+  if (bars.length < 2 || !atHillCamp(view.map) ||
+      bars.some(b => b.height >= 7 || b.y >= 620 || b.damageTrail)) return null;
+
+  const dx = view.map.x - hillClearing.x, dy = view.map.y - hillClearing.y;
+  if (Math.hypot(dx, dy) < 8) return null;
+  const heading = Math.atan2(dy, dx) * 180 / Math.PI;
+  const ahead = bars.filter(b => Math.abs(angleDiff(bearing(view, b), heading)) <= 15);
+  return ahead.length === 1 ? ahead[0] : null;
+ }
+
+ // Keep the 4-second rotation deadline. BetterGI checks Q readiness
+ // inside this opening rotation. Subsequent turns skip that check.
+ function fieldStrategy(view, index) {
+  const inReach = b => b.height >= 7 &&
+    Math.hypot((b.x - 960) / 360, (b.y - 610) / 120) <= 1;
+
+  return index === 0 && atHillCamp(view.map) && targets(view).some(inReach)
+    ? groupStrategy : strategy;
  }
  function fieldPack(o){
   const h=o&&o.hud,bars=h&&h.enemyBars,n=targets(o).length;
@@ -219,8 +250,6 @@
   // At this camera zoom, a target about 30 degrees to the side was
   // 420 pixels from center. Its bearing held to within two degrees
   // through the four recorded pans, even as the bar changed size.
-  const bearing = (v, b) => v.map.cameraAngle + Math.atan2(b.x - 960, 730) * 180 / Math.PI;
-  const angleDiff = (a, b) => ((a - b) % 360 + 540) % 360 - 180;
   const yaw = angleDiff(view.map.cameraAngle, before.map.cameraAngle);
   if (turning ? !(yaw / last.dx >= .06 && yaw / last.dx <= .14) : !(Math.abs(yaw) <= 5)) return null;
 
@@ -326,7 +355,7 @@
     if(deadline-api.now()<4500){reason='native_drain_headroom';break;}
     let close=api.closeTargets?api.closeTargets(current):[];
     if(!close.length){
-     current=await approachFieldTarget(current,scope);
+     current=await approachFieldTarget(current,scope,index === 0);
      close=api.closeTargets?api.closeTargets(current):[];
     }
     scope.checkStop();
@@ -501,7 +530,7 @@
   return Math.abs(pan) > Math.abs(dx) ? pan : dx;
  }
 
- async function approachFieldTarget(initial,api){
+ async function approachFieldTarget(initial,api,firstApproach=false){
   let canSettle = true;
   let lastMove = null, hit = null;
   let current=initial,turns=api.approachBudget?api.approachBudget.turns:0,steps=api.approachBudget?api.approachBudget.steps:0;
@@ -518,7 +547,8 @@
    if(api.closeTargets&&api.closeTargets(current).length)return current;
    if(api.towerCandidate&&api.towerCandidate(current))return current;
    const bars = api.guardsAtFence?.(current)?.guards || targets(current);
-   const nearest = fieldTarget(current, api.pack, bars);
+   const pathTarget = firstApproach && !lastMove && routeApproach && api.pack && enemyOnPath(current, bars);
+   const nearest = pathTarget || fieldTarget(current, api.pack, bars);
    const previous = lastMove;
    const tracked = routeApproach && approachedEnemy(previous, current, bars, nearest);
    const bar = tracked || nearest;
@@ -674,6 +704,6 @@
   if(p.shieldProbe===true){if(p.shieldReviewed!==true||p.nativeAvatar!=='Kaeya'||p.enemyLevel!==13)throw new Error('Reviewed Kaeya shield probe required');return {strategy:'English Whopperflower Shield Probe',seconds:2,deadlineMs:3000,sampleAfterMs:750,minimumHealth:.85};}
   return {strategy:p.nativeAvatar==='Lumina'?'English Ley Line Anemo':'English Ley Line Defense',seconds:6,deadlineMs:8000,sampleAfterMs:2500,minimumHealth:.5};
  }
- root.ActTwoNativeCombat={rewardFeedback,localLevel,leyLineProfile,strategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,approachFieldTarget,encounter,finish,chunk,assessProgress,progress,sequence};
+ root.ActTwoNativeCombat={rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,approachFieldTarget,encounter,finish,chunk,assessProgress,progress,sequence};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.ActTwoNativeCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

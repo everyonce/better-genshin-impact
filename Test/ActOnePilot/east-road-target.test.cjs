@@ -593,3 +593,38 @@ test('use Frostgnaw as the nearby archer retreats to one side', async()=>{
     await assert.rejects(approach({...near, y:300}), /face the archer/);
     await assert.rejects(approach(near, 0, {...map, x:-1250}), /face the archer/);
 });
+
+test('fight the caster in the clearing before going up the steps', async () => {
+    // Last bend before the hut. Both bars were five pixels tall.
+    const view = {
+        map: {x:-1487.921875, y:2174.73046875, map:'Teyvat', cameraAngle:267},
+        hud: {enemyBars: [
+            {x:621, y:576.5, width:64, height:5, rectangularity:0.9761904761904762},
+            {x:1049, y:533.5, width:44, height:5, rectangularity:0.8488372093023255}
+        ]}
+    };
+    async function firstTarget(onPath) {
+        let x;
+        const turn = new Error('chose enemy');
+        const result = await native.fieldSequence(view, {
+            eligible:() => true, pack:true, checkStop(){}, now:() => 0,
+            ...(onPath ? {encounterDeadline:30000} : {}),
+            cameraDelta([bar]) { x = bar.x; throw turn; }
+        });
+        assert.equal(result.error, turn.message);
+        return x;
+    }
+
+    const [caster, archer] = view.hud.enemyBars;
+    assert.equal(await firstTarget(false), archer.x);
+    assert.equal(await firstTarget(true), caster.x);
+    assert.equal(native.fieldStrategy(view, 0), native.strategy);
+
+    Object.assign(archer, {height:8, y:606});
+    assert.equal(await firstTarget(true), archer.x);
+    assert.equal(native.fieldStrategy(view, 0), native.groupStrategy);
+    assert.equal(native.fieldStrategy(view, 1), native.strategy);
+
+    view.map.x -= 100;
+    assert.equal(native.fieldStrategy(view, 0), native.strategy);
+});

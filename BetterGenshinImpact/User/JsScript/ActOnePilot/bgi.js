@@ -4345,6 +4345,7 @@ function createActOneAdapter(sessionId,options) {
     }
     function ready() { if(actTwoShieldDeadlineReached(request,Date.now())){release();var deadlineError=new Error('Whole shield request deadline reached; all further input blocked');deadlineError.code='PAUSE_PROTECTION_EXHAUSTED';throw deadlineError;}sessionReady(); if (genshin.isGameForeground !== true) throw new Error('Game lost foreground focus'); }
     var heldSteeringReceipt=null;
+    var sprintHeld = false;
     // Keep the native Mat crops out of observations and receipts. Optional:
     // an older installation or another resolution can still use the compass.
     var compass,compassUnavailable=false,lastTurn;
@@ -4396,13 +4397,20 @@ function createActOneAdapter(sessionId,options) {
         }
     }
     function release() {
-        if(compass)compass.clear();
-        if (held) {
-            var k=held;
-            if(heldSteeringReceipt)heldSteeringReceipt.keyUpStartedAtUnixMs=Date.now();
-            keyUp(k); held=null;
-            if(heldSteeringReceipt)heldSteeringReceipt.keyUpAtUnixMs=Date.now();
-            heldSteeringReceipt=null;
+        try {
+            if(compass)compass.clear();
+            if (held) {
+                var k=held;
+                if(heldSteeringReceipt)heldSteeringReceipt.keyUpStartedAtUnixMs=Date.now();
+                keyUp(k); held=null;
+                if(heldSteeringReceipt)heldSteeringReceipt.keyUpAtUnixMs=Date.now();
+                heldSteeringReceipt=null;
+            }
+        } finally {
+            if (sprintHeld) {
+                rightButtonUp();
+                sprintHeld = false;
+            }
         }
     }
     // Both pitch adjustments take place during a walk with all movement keys up.
@@ -4983,7 +4991,7 @@ function createActOneAdapter(sessionId,options) {
             if(sample)sample.dispose();
         }
     }
-    async function boundedKey(key, ms, frameId, sourceGuard, stream) {
+    async function boundedKey(key, ms, frameId, sourceGuard, stream, sprint) {
         // A failed earlier key-up must be retried before a new key can replace
         // the held-key record, including during failure cleanup.
         checkStop(); release();
@@ -4996,6 +5004,23 @@ function createActOneAdapter(sessionId,options) {
             keyDown(key);
             var down=Date.now(), deadline=down+ms,receipt=null;
             event.downAt=down;
+            if (sprint) {
+                // Let W register before tapping sprint. Both inputs share
+                // the original deadline for this forward step.
+                await sleep(60);
+                checkStop();
+                sourceGuard();
+                var now = Date.now();
+                if (held === 'VK_W' && now + 60 < deadline && now < sprint.expires) {
+                    event.sprintStartedAt = now;
+                    event.interruptedStride = sprint;
+                    // Retry mouse-up on release if the native click fails.
+                    sprintHeld = true;
+                    rightButtonClick();
+                    sprintHeld = false;
+                    event.sprintReleasedAt = Date.now();
+                }
+            }
             if (stream) {
                 var baseline=Math.min(down+stream.nativeMs,stream.routeDeadline);
                 receipt=event.gpuSteering={requestId:request.id,frameId:frameId,keyDownAtUnixMs:down,
@@ -6890,7 +6915,20 @@ function createActOneAdapter(sessionId,options) {
                             }finally{if(region)dispose(region);else dispose(mat);}
                         },
                         turn:async function(dx,o){checkStop();ready();result.approach.push({action:'turn',dx:dx,frameId:o.frameId});moveMouseBy(dx,0);},
-                        forward:async function(o){checkStop();ready();result.approach.push({action:'forward',ms:400,frameId:o.frameId});await boundedKey('VK_W',400,o.frameId);}
+                        forward: async function(o, sprint) {
+                            function verify() {
+                                ready();
+                                var age = Date.now() - o?.hud?.captureStamp?.capturedAt;
+                                if (!actOneSameLiveCapture(o, lastObservation, request.session) ||
+                                    !native.atHillCamp(o.map) || !eligible(o) ||
+                                    !(age >= 0 && age <= 750))
+                                    throw new Error('Lost the view of the camp before dodging');
+                            }
+                            checkStop();
+                            ready();
+                            result.approach.push({action:'forward', ms:400, frameId:o.frameId});
+                            await boundedKey('VK_W', 400, o.frameId, sprint && verify, null, sprint);
+                        }
                     });
                     current=fieldBatch.current;result.chunks=fieldBatch.turns;result.nativeReturned=fieldBatch.nativeReturned;
                     result.completedRotations=fieldBatch.turns.filter(function(t){return t.nativeReturned===true;}).length;

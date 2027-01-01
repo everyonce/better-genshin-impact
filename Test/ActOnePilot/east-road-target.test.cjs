@@ -522,3 +522,47 @@ test('keep walking toward the same hilichurl as Kaeya turns', async () => {
         assert.deepEqual(await approach(9, change), [200, -175]);
     }
 });
+
+test('dodge on the next stride if the wind hurt Kaeya and stopped his approach', async () => {
+    const session = 'camp-in-the-wind';
+    function view([frameId,capturedAt,hp,x,y,cameraAngle,...bars]) {
+        return {
+            frameId, session, map:{map:'Teyvat', x, y, cameraAngle},
+            hud:{
+                world:true, health:{current:hp,max:4015},
+                captureStamp:{frameId, session, capturedAt, source:'game-capture-start'},
+                enemyBars:bars.map(([x,y,width,height,rectangularity]) => ({x,y,width,height,rectangularity}))
+            }
+        };
+    }
+    const stride = [[7,0,3829,-1491.39,2182.65,265,[806.5,461,63,4,0.97]],[8,918,3796,-1490.62,2185.78,263,[850,424,64,4,0.979]]];
+    const stuck = [[12,3571,3700,-1488.93,2185.43,223,[818,474,30,4,0.948],[1448.5,434,67,4,0.985]],[13,4420,3671,-1488.92,2185.44,222,[811.5,475,23,6,0.923],[1490,434,68,4,0.98]]];
+
+    async function steps(samples, change = () => {}) {
+        const budget = {turns:0, steps:0}, [a,b] = samples.map(view);
+        const dodges = [], end = Error('second step');
+        change(a,b,budget);
+        await assert.rejects(native.approachFieldTarget(a, {
+            eligible:()=>true, pack:true, encounterDeadline:30000, approachBudget:budget,
+            checkStop(){}, now:()=>b.hud.captureStamp.capturedAt+250, sleep:async()=>{},
+            cameraDelta:acquisition.cameraDelta, observe:async()=>b, turn:()=>assert.fail(),
+            forward(_, dodge) {
+                dodges.push(dodge?.hitFrameId ?? null);
+                if (dodges.length === 2) throw end;
+            }
+        }), e => e === end);
+        return dodges;
+    }
+
+    assert.deepEqual(await steps(stuck), [null,13]);
+    assert.deepEqual(await steps(stride), [null,null]);
+    for (const change of [
+        (a,b) => delete b.hud.health,
+        (a,b) => a.hud.health.current = String(a.hud.health.current),
+        (a,b) => b.hud.health.max++,
+        (a,b) => b.hud.health.current = a.hud.health.current,
+        (a,b) => b.hud.captureStamp.capturedAt += 2000,
+        (a,b) => b.hud.captureStamp.session = 'other',
+        (a,b,limit) => limit.dashUsed = true
+    ]) assert.deepEqual(await steps(stuck, change), [null,null]);
+});

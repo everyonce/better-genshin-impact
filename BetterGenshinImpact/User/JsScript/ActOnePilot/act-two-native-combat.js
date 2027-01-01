@@ -173,17 +173,38 @@
  function inSurveyedCamp(p) {
   return p?.map === 'Teyvat' && (inEastRoadCamp(p) || atHillCamp(p));
  }
+ // Use the start of the actual game capture to measure progress.
+ function fieldTime(o) {
+  const s = o.hud.captureStamp;
+  return s?.source === 'game-capture-start' && s.frameId === o.frameId &&
+    s.session === o.session && Number.isFinite(s.capturedAt) ? s.capturedAt : NaN;
+ }
+ function forwardProgress(before, view) {
+  const facing = before.map.cameraAngle * Math.PI / 180;
+  return -Math.cos(facing) * (view.map.x - before.map.x) -
+    Math.sin(facing) * (view.map.y - before.map.y);
+ }
+ // Sprint through the caster's wind if an ordinary step left us hurt
+ // without making headway. Keep both source frames in the combat log.
+ function interruptedStride(before, view) {
+  if (!atHillCamp(before.map) || !atHillCamp(view.map) || before.session !== view.session ||
+      before.frameId + 1 !== view.frameId ||
+      !Number.isInteger(view.hud.health?.current) || !Number.isInteger(before.hud.health?.current) ||
+      view.hud.health.max !== before.hud.health.max || view.hud.health.current >= before.hud.health.current) return null;
+
+  const elapsed = fieldTime(view) - fieldTime(before);
+  const distance = Math.hypot(view.map.x - before.map.x, view.map.y - before.map.y);
+  if (elapsed >= 400 && elapsed <= 1200 && distance <= 4 && forwardProgress(before, view) < .6)
+   return {stepFrameId: before.frameId, hitFrameId: view.frameId, expires: fieldTime(view) + 2500};
+  return null;
+ }
  // A one-pixel change can swap which of two enemies has the tallest
  // bar. After turning or moving, look for the one we were approaching.
  function approachedEnemy(last, view, bars, nearest) {
   if (!last || bars.length < 2 || !atHillCamp(view.map)) return null;
   const before = last.view;
-  const stamp = o => {
-   const s = o.hud.captureStamp;
-   return s?.source === 'game-capture-start' && s.frameId === o.frameId &&
-     s.session === o.session && Number.isFinite(s.capturedAt) ? s.capturedAt : NaN;
-  };
-  const elapsed = stamp(view) - stamp(before);
+
+  const elapsed = fieldTime(view) - fieldTime(before);
   const walked = Math.hypot(view.map.x - before.map.x, view.map.y - before.map.y);
   const turning = last.dx !== 0;
   if (view.session !== before.session || view.frameId !== before.frameId + 1 ||
@@ -192,10 +213,7 @@
   if (!turning && walked > .5) {
    // A 400 ms step here covered up to 2.2 map units. Only associate
    // targets over that distance when we actually moved forward.
-   const facing = before.map.cameraAngle * Math.PI / 180;
-   const forward = -Math.cos(facing) * (view.map.x - before.map.x) -
-     Math.sin(facing) * (view.map.y - before.map.y);
-   if (!(forward >= .94 * walked)) return null;
+   if (!(forwardProgress(before, view) >= .94 * walked)) return null;
   }
 
   // At this camera zoom, a target about 30 degrees to the side was
@@ -484,7 +502,7 @@
 
  async function approachFieldTarget(initial,api){
   let canSettle = true;
-  let lastMove = null;
+  let lastMove = null, hit = null;
   let current=initial,turns=api.approachBudget?api.approachBudget.turns:0,steps=api.approachBudget?api.approachBudget.steps:0;
   const started=api.now(),origin=api.origin||initial.map;
   const routeApproach=api.pack&&Number.isFinite(api.encounterDeadline);
@@ -504,6 +522,8 @@
    let dx = api.cameraDelta([bar]);
    if (routeApproach) {
     dx = adjustFromLastTurn(lastMove, current, bar, eastRoadMeleeTurn(current, bar, dx));
+    if (lastMove?.dx === 0 && !api.approachBudget?.dashUsed)
+     hit = interruptedStride(lastMove.view, current) || hit;
     lastMove = {view: current, bar, dx};
    }
    // In the Temple capture a centered four-pixel bar at y=498 was within Kaeya's lunge;
@@ -537,7 +557,12 @@
     if(turns>=4)throw new Error('Field combat target stayed outside the central view');
     await api.turn(dx,current);turns++;if(api.approachBudget)api.approachBudget.turns=turns;
    }else{
-    await api.forward(current);steps++;if(api.approachBudget)api.approachBudget.steps=steps;
+    const dodge = hit && api.approachBudget && !api.approachBudget.dashUsed &&
+      atHillCamp(current.map) && Math.abs(bar.x - 960) <= 180 && api.now() < hit.expires;
+    if (dodge) api.approachBudget.dashUsed = true;
+    await api.forward(current, dodge ? hit : null);
+    hit = null;
+    steps++;if(api.approachBudget)api.approachBudget.steps=steps;
    }
    await api.sleep(200);
    const next=await api.observe();

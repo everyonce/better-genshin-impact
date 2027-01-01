@@ -1,0 +1,27 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1052.1,
+    "y": 2171.9,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1069,
+      "y": 2161.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1080,
+      "y": 2149.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1092,
+      "y": 2141
+    }
+  ],
+  "provenance": "Follow the road east from the Mondstadt bridge junction. The bends were traced on BetterGI’s installed Mondstadt terrain map. Ground conditions and avoidance still need live verification."
+}

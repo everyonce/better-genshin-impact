@@ -1,0 +1,17 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1329.83,
+    "y": 2564.2,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1323.47,
+      "y": 2566.12
+    }
+  ],
+  "provenance": "Approach the Statue of the Seven along the paving. Stay on the island."
+}

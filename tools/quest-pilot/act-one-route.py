@@ -1864,14 +1864,19 @@ def field_search_reward(source, expected_uid, now_ms, state):
     return None
 
 
+def to_starfell_statue(waypoints):
+    """Identify the short recovery walk while the inventory hides Kaeya's health."""
+    return bool(waypoints and len(waypoints) == 1
+                and waypoints[0] == dict(map='Teyvat', x=-1323.47, y=2566.12))
+
+
 def starfell_healing_approach(source, waypoints):
-    """Only the short walk from the island landing to the Statue of the Seven."""
-    statue = dict(map='Teyvat', x=-1323.47, y=2566.12)
-    if not waypoints or len(waypoints) != 1 or waypoints[0] != statue:
+    """Only a field view can authorize walking from the landing to the statue."""
+    if not to_starfell_statue(waypoints):
         return False
-    health, pos = source['hud']['health'], source['map']
-    return (health['max'] == 4015 and .6 * health['max'] <= health['current'] <= health['max']
-            and pos['map'] == 'Teyvat' and path_distance(pos, STARFELL_PAVING) <= 1.5)
+    health, pos = source['hud'].get('health') or {}, source.get('map') or {}
+    return (health.get('max') == 4015 and .6 * 4015 <= health.get('current', 0) <= 4015
+            and pos.get('map') == 'Teyvat' and path_distance(pos, STARFELL_PAVING) <= 1.5)
 
 
 def route_phase(source, expected_uid, objectives, *, allow_dialogue, journal_resume, now_ms=None,
@@ -3583,7 +3588,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             start = state['nextWaypointIndex']
             suffix = points[state['nextWaypointIndex']:]
             fields = dict(objective=value, waypoints=suffix, deadlineMs=min(45000, remaining - reserve))
-            if not talk_to and value == EXPLORATION_OBJECTIVE and starfell_healing_approach(source, points):
+            if not talk_to and value == EXPLORATION_OBJECTIVE and to_starfell_statue(points):
                 fields['deadlineMs'] = min(fields['deadlineMs'], 10000)
             if direct_ground:
                 fields.update(groundHandoff=continuous_ground,expectedUid=expected_uid)

@@ -701,6 +701,25 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             self.assertEqual(self.run_controller(pilot)['status'], 'waiting')
             self.assertEqual([r['mission'] for r in pilot.calls], ['observe'])
 
+
+    def test_statue_walk_from_inventory_has_a_short_deadline(self):
+        self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE,
+                          waypoints=[dict(map='Teyvat', x=-1323.47, y=2566.12)])
+        lake = controller_scene(objective='')
+        lake['map'].update(x=-1329.83, y=2564.20)
+        lake['hud']['health'].update(current=3315, max=4015)
+        menu = controller_scene('inventory')
+        menu['hud']['health'] = None
+        pilot = ReplayPilot(self.clock, [
+            dict(mission='questStep', source=menu,
+                 result=dict(status='completed', step='worldInventory', pausedInventory=True)),
+            self.arrival(1, menu)
+        ], source=lake)
+
+        self.assertEqual(self.run_controller(pilot)['status'], 'arrived')
+        walk, = (r for r in pilot.calls if r['mission'] == 'navigation')
+        self.assertEqual(walk['deadlineMs'], 10000)
+
     def test_exploration_empty_objectives_uses_owned_inventory_entry(self):
         self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
         source = controller_scene(); source['hud']['objectives'] = []

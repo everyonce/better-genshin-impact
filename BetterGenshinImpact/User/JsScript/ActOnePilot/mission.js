@@ -77,14 +77,17 @@ var ActOneMission = (function () {
         return freshGroundScanIdentity(o,now) && healthyGroundScene(o,r,allowBars);
     }
     // Keep scene recognition independent of capture age so we can decide whether to look again.
-    function measuredGroundScene(o,r,allowBars){
+    function recognizedGroundScene(o,r,allowBars){
         var h=o&&o.hud,m=o&&o.map;
         return !!(h&&o.session===r.session&&!o.fastSample&&!o.mapPositionInherited&&
             namedDialogueAccount(o,r.expectedUid)&&m&&m.map==='Teyvat'&&Number.isFinite(m.x)&&Number.isFinite(m.y)&&
-            Number.isFinite(m.cameraAngle)&&h.world===true&&h.groundControls===true&&
+            Number.isFinite(m.cameraAngle)&&h.world===true&&
             !h.auto&&!h.climbing&&!h.swimming&&!h.bigMap&&!h.journal&&!h.choice&&!h.dialogueReady&&!h.tutorialStep&&
             !h.loading&&!h.unknownHud&&!h.aerialBossVisible&&!h.hostileDirectionArrow&&
             Array.isArray(h.enemyBars)&&(allowBars||h.enemyBars.length===0));
+    }
+    function measuredGroundScene(o,r,allowBars){
+        return !!(o&&o.hud&&o.hud.groundControls===true&&recognizedGroundScene(o,r,allowBars));
     }
 
     // Walking and interaction also require a healthy player on that spot.
@@ -1991,18 +1994,26 @@ var ActOneMission = (function () {
     }
 
     // At the end of Katheryne's farewell the fading bar once read 4015/40115.
-    // If the current HP is unchanged and only the maximum grew, take one
-    // more image at rest. Keep both original readings in the evidence.
-    async function rereadFarewellHealth(api,observe,current,entry,request,end) {
+    // In another visit her F prompt reappeared before the ground controls.
+    // Only the next fresh image can confirm that we're back on clear ground.
+    async function confirmFarewellHud(api,observe,current,entry,request,end) {
         var before=entry.hud.health,h=current.hud,p=h.health;
         function atCounter(frame) {
-            return measuredGroundScene(frame,request,false) && !frame.hud.characterAcquired &&
-                matchingGroundScanIdentity(frame,api.now()) && !measuredGroundIssue(frame.hud) &&
+            return frame && frame.hud && !frame.hud.characterAcquired &&
+                matchingGroundScanIdentity(frame,api.now()) && frame.map && frame.map.map===entry.map.map &&
                 Math.hypot(frame.map.x-entry.map.x,frame.map.y-entry.map.y)<=2;
         }
-        if(!h.lowHealth || !validHealth(p) || p.current!==before.current || p.max<=before.max ||
-            !atCounter(current) || current.frameId<=entry.frameId ||
+        if(!validHealth(p) || p.current!==before.current || !atCounter(current) || current.frameId<=entry.frameId ||
             h.captureStamp.capturedAt<=entry.hud.captureStamp.capturedAt)return null;
+
+        var checkHealth=!!(h.lowHealth && p.max>before.max && measuredGroundScene(current,request,false) &&
+            !measuredGroundIssue(h));
+        if(!checkHealth) {
+            var scan=h.enemyBarObservation;
+            if(h.groundControls!==false || !recognizedGroundScene(current,request,false) ||
+                h.lowHealth || p.max!==before.max || !namedNpcPrompt(current,request.talkTo).selected ||
+                scan.state!=='unavailable' || scan.reason!=='not_recognized_overworld_ground')return null;
+        }
 
         // Even an old frame can tell us to discard its reading. Only a fresh
         // return to clear ground with the original HP can finish the dialogue.
@@ -2016,9 +2027,11 @@ var ActOneMission = (function () {
         var now=api.now();
         if(now<end && atCounter(next) && freshGroundScanIdentity(next,now) &&
             next.frameId>current.frameId && next.hud.captureStamp.capturedAt>h.captureStamp.capturedAt &&
-            healthyGroundScene(next,request,false) && next.hud.health.current===before.current &&
+            healthyGroundScene(next,request,false) && !measuredGroundIssue(next.hud) && next.hud.health.current===before.current &&
             next.hud.health.max===before.max)return {frame:next};
-        return {failure:{status:'stopped',reason:'Could not confirm health at the NPC after saying goodbye'}};
+        return {failure:{status:'stopped',reason:checkHealth?
+            'Could not confirm health at the NPC after saying goodbye':
+            'Ground controls did not return after saying goodbye'}};
     }
 
     // A faded or garbled UID authorizes no input. Give it up to the usual
@@ -2197,8 +2210,9 @@ var ActOneMission = (function () {
         while (api.now() - began < deadlineMs && presses < maxPresses) {
             api.checkStop();
             if (options.namedRequest) {
-                if(farewell && options.entryGround && current.hud.lowHealth && current.frameId>farewell.frameId) {
-                    var checked=await rereadFarewellHealth(api,observe,current,options.entryGround,options.namedRequest,began+deadlineMs);
+                if(farewell && options.entryGround && current.frameId>farewell.frameId &&
+                    (current.hud.lowHealth || current.hud.world && current.hud.groundControls===false)) {
+                    var checked=await confirmFarewellHud(api,observe,current,options.entryGround,options.namedRequest,began+deadlineMs);
                     if(checked && checked.failure)return checked.failure;
                     if(checked)current=checked.frame;
                 }

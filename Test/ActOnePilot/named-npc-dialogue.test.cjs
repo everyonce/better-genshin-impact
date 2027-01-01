@@ -109,6 +109,10 @@ function replay(frames, name = 'Amber', budget = 6000, fields = {}) {
             frame.hud.captureStamp = {...stamp,source:'game-capture-start'};
             frame.hud.enemyBarObservation = {...stamp,version:1,kind:'normal-ground-enemy-observation-v1',
                 state:count?'threat':'clear',candidateCount:count,acceptedCount:count};
+            if (frame.hud.groundControls === false) {
+                Object.assign(frame.hud.enemyBarObservation, {state:'unavailable',
+                    reason:'not_recognized_overworld_ground',candidateCount:null,acceptedCount:null});
+            }
         }
         now += frame.processingMs || 0;
         frame.timestamp = now;
@@ -297,6 +301,47 @@ test('a repeated capture cannot confirm the player, even if its number becomes r
     assert.equal(result.status,'stopped');
     assert.match(result.reason,/fresh image/);
     assert.deepEqual(keys,[]);
+});
+
+test('wait for ground controls when Katheryne’s prompt returns first', async () => {
+    const counter = structuredClone(prompt);
+    counter.map = {map:'Teyvat', x:-914.5, y:2233.24, cameraAngle:159};
+    counter.ocr.find(r => r.text === 'Amber' && r.y >= 450 && r.y <= 620).text = 'Katheryne';
+    counter.hud.health = {current:4015, max:4015};
+    const menu = guildMenu(['Claim Daily Commission Rewards','Dispatch Character on Expedition','Goodbye.']);
+
+    // Pose and capture cost of the first world view after her farewell.
+    const fading = structuredClone(counter);
+    fading.map = {map:'Teyvat', x:-914.23, y:2233.15, cameraAngle:29.5};
+    fading.hud.groundControls = false;
+    fading.processingMs = 1801;
+    const ready = structuredClone(fading);
+    ready.hud.groundControls = true;
+    ready.hud.interact = false;
+    ready.processingMs = 230;
+    const talk = exit => replay([counter,menu,menu,guildFarewell(),...exit], 'Katheryne', 10000);
+    const normal = await talk([ready]);
+    assert.equal(normal.result.worldFrameId, 5, normal.result.reason);
+
+    const settled = await talk([fading,ready]);
+    assert.equal(settled.result.worldFrameId, 6, settled.result.reason);
+    assert.deepEqual(settled.keys, normal.keys);
+
+    for (const [label, change] of Object.entries({
+        controls: f => { f.hud.groundControls = false; },
+        stale: f => { f.processingMs = 1801; },
+        enemy: f => f.hud.enemyBars.push({x:960,y:430,width:60}),
+        drift: f => { f.map.x += 3; },
+        account: f => { f.ocr = []; },
+        damage: f => { f.hud.health.current--; },
+        tutorial: f => { f.hud.tutorialStep = 'jump'; }
+    })) {
+        const unsafe = structuredClone(ready);
+        change(unsafe);
+        const stopped = await talk([fading,unsafe,ready]);
+        assert.equal(stopped.result.status, 'stopped', label);
+        assert.deepEqual(stopped.keys, normal.keys, label);
+    }
 });
 
 test('check the health bar once more when its maximum changes during the Guild farewell',async()=>{

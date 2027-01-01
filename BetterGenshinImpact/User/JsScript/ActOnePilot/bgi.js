@@ -1564,12 +1564,49 @@ function actOneGuildAuto(rows,read) {
     }
     return rows;
 }
-function actOneNamedMenuMarker(rows,request,readCrop) {
+// The hint and the key beside the first option keep their shape even when
+// full-screen OCR skips the second line or reads the key as G. Each sample
+// marks every pixel with B, G and R above 215 in a confirmed farewell menu.
+function actOneMatchesGuildLabel(img,asset,label) {
+    if(!img||img.width!==1920||img.height!==1080)return false;
+    var sample,expected,crop,ink;
+    try {
+        var cv=OpenCvSharp.OpenCvSharp;
+        sample=file.readImageMatSync('assets/'+asset+'.png');
+        if(sample.width!==label.width||sample.height!==label.height)return false;
+        expected=sample.cvtColor(cv.ColorConversionCodes.BGR2GRAY,0);
+        crop=new cv.Mat(img.srcMat,new cv.Rect(label.x,label.y,label.width,label.height));
+        ink=crop.inRange(new cv.Scalar(216,216,216,0),new cv.Scalar(255,255,255,255));
+        return cv.Cv2.norm(ink,expected,cv.NormTypes.Inf,null)===0;
+    } catch(e) {
+        return false;
+    } finally {
+        if(ink)ink.dispose();
+        if(crop)crop.dispose();
+        if(expected)expected.dispose();
+        if(sample)sample.dispose();
+    }
+}
+// Recover the second line before trying to read an exit label joined to its icon.
+function actOneGuildHint(rows,request,img) {
+    if(request?.mission!=='dialogue'||request.talkTo!=='Katheryne'||
+       rows.some(r=>r.text.replace(/\s+/g,'')==='switchoptions'&&r.x>=750&&r.x<=1150&&r.y>=180&&r.y<=280))return rows;
+    var speaker=rows.some(r=>r.text.trim()==='Katheryne'&&r.x>=600&&r.x<=1200&&r.y>=820&&r.y<900);
+    if(!speaker||!rows.some(r=>r.text.replace(/\s+/g,'')==='UsethescrollwheelorWSkeysto'&&
+        r.x>=600&&r.x<=1050&&r.y>=120&&r.y<=240))return rows;
+    var hint={text:'switch options',x:930,y:218,width:191,height:28};
+    return actOneMatchesGuildLabel(img,'guild-switch-options',hint)?rows.concat(hint):rows;
+}
+function actOneNamedMenuMarker(rows,request,readCrop,img) {
     if(!request||request.mission!=='dialogue'||!request.talkTo||
        !rows.some(r=>r.text.trim()===request.talkTo&&r.x>=600&&r.x<=1200&&r.y>=820&&r.y<900)||
        !rows.some(r=>r.text.replace(/\s+/g,'')==='switchoptions'&&r.x>=750&&r.x<=1150&&r.y>=180&&r.y<=280)||
        !rows.some(r=>/^(Goodbye|Farewell|See you|Bye)[.!]?$/i.test(r.text.trim())&&r.x>=1260&&r.x<=1780&&r.y>=430&&r.y<820)||
        rows.some(r=>r.text.trim()==='F'&&r.x>=1150&&r.x<=1260&&r.y>=430&&r.y<820))return rows;
+    // The highlight can move down to another option. Only this position has
+    // a verified sample. Use the existing crop to locate F elsewhere.
+    var first={text:'F',x:1218,y:643,width:21,height:23};
+    if(request.talkTo==='Katheryne'&&actOneMatchesGuildLabel(img,'guild-first-option-f',first))return rows.concat(first);
     var markers=readCrop().filter(r=>r.text.trim()==='F');
     return markers.length===1?actOneMergeControlCropRows(rows,markers,1175,600):rows;
 }
@@ -11709,9 +11746,10 @@ function createActOneAdapter(sessionId,options) {
                 }
                 var o0 = Date.now(), rows = actOneCanonicalUidRows(actOneJoinStatueGuide(
                     walkingHud ? walkingHud.full.rows : readRows(img, 0, 0, 1920, 1080)));
+                rows=actOneGuildHint(rows,request,img);
                 rows=actOneGuildAuto(rows,(x,y,w,h)=>scaledRows(img,x,y,w,h));
                 rows=actOneGuildExitLabel(rows,(x,y,w,h)=>scaledRows(img,x,y,w,h));
-                rows=actOneNamedMenuMarker(rows,request,()=>scaledRows(img,1175,600,85,240));
+                rows=actOneNamedMenuMarker(rows,request,()=>scaledRows(img,1175,600,85,240),img);
                 if(request&&request.step==='actTwoCooking'){
                     rows=actOneMergeControlCropRows(rows,scaledRows(img,1310,120,490,110),1310,120);
                     rows=actOneMergeControlCropRows(rows,scaledRows(img,1330,680,220,35),1330,680);

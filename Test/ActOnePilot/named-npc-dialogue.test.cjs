@@ -571,6 +571,34 @@ test('the Guild reward label can lose a space without changing the verified fare
         assert.equal(result.reason,'named_menu_changed_before_exit');assert.deepEqual(keys,[]);
     }
 });
+test('read the hint and F on the second menu image before clicking Goodbye',async()=>{
+    const ctx=npcImageHelpers(), q={mission:'dialogue',talkTo:'Katheryne'}, image={};
+    // On the second look OCR read G and missed the last line of the guide.
+    const rows=guildKeyboard.ocr.filter(r=>r.text.replace(/\s+/g,'')!=='switchoptions')
+        .map(r=>r.text==='F'?{...r,text:'G'}:r);
+    function read(input,req=q) {
+        const hint=ctx.actOneGuildHint(input,req,image);
+        return ctx.actOneNamedMenuMarker(hint,req,()=>assert.fail('Needless OCR'),image);
+    }
+    ctx.actOneMatchesGuildLabel=()=>assert.fail('No Guild sample needed');
+    assert.equal(read(guildKeyboard.ocr),guildKeyboard.ocr);
+    assert.equal(read(rows,{mission:'navigation'}),rows);
+    const missingSpeaker=rows.filter(r=>r.text!=='Katheryne');
+    assert.equal(read(missingSpeaker),missingSpeaker);
+
+    ctx.actOneMatchesGuildLabel=()=>false;
+    assert.equal(read(rows),rows);
+
+    const checked=[];
+    ctx.actOneMatchesGuildLabel=(frame,asset)=>{assert.equal(frame,image); checked.push(asset); return true;};
+    const next={...guildKeyboard,ocr:read(rows)};
+    assert.deepEqual(checked,['guild-switch-options','guild-first-option-f']);
+    assert.equal(next.ocr.some(r=>r.text==='G'),true);
+    const {result,keys}=await replay([guildKeyboard,next,prompt],'Katheryne',8000,{resumeMenuOnly:true});
+    assert.equal(result.status,'completed');
+    assert.equal(result.farewell.frameId,2);
+    assert.deepEqual(keys,[['choice','Goodbye.']]);
+});
 test('wait out a missing F marker only while the same farewell menu remains visible',async()=>{
     const missing={...guildKeyboard,ocr:guildKeyboard.ocr.filter(r=>r.text!=='F')};
     const resume=frames=>replay(frames,'Katheryne',10000,{resumeMenuOnly:true});

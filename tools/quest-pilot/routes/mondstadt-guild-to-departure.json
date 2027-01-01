@@ -1,0 +1,21 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -913.51,
+    "y": 2232.67,
+    "radius": 6
+  },
+  "provenance": "After visiting Katheryne, walk out of town and back to the departure point.",
+  "waypoints": [
+    {"map": "Teyvat", "x": -920, "y": 2237},
+    {"map": "Teyvat", "x": -925.9, "y": 2233.1},
+    {"map": "Teyvat", "x": -937.3, "y": 2227.9},
+    {"map": "Teyvat", "x": -962.6, "y": 2216.7},
+    {"map": "Teyvat", "x": -999.8, "y": 2198.8},
+    {"map": "Teyvat", "x": -1025.9499999999998, "y": 2185.3500000000004},
+    {"map": "Teyvat", "x": -1052.1, "y": 2171.9},
+    {"map": "Teyvat", "x": -1100, "y": 2190},
+    {"map": "Teyvat", "x": -1120.64, "y": 2190.83}
+  ]
+}

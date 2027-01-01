@@ -187,6 +187,7 @@ function search({facing = 145, heading = 23, change = () => {}} = {}) {
     source.hud.captureStamp.frameId--;
     source.hud.captureStamp.capturedAt -= 200;
     const api = {
+        inEastRoadCamp: native.inEastRoadCamp,
         checkStop: () => {}, ready: () => {}, now: () => time,
         direction: o => o.hud.hostileDirectionArrow?.side,
         original: rows => rows[0].text === poses[1].account.text,
@@ -278,5 +279,40 @@ test('the live and mission copies must describe one camera capture', () => {
         assert.equal(bgi.sameLiveCapture(copy, live, req.session), true);
         change(copy);
         assert.equal(bgi.sameLiveCapture(copy, live, req.session), false);
+    }
+});
+
+test('Kaeya can fight along the verge to the torch', () => {
+    for (const [x, y] of [[-1286, 2099.6], [-1299.4, 2105.7], [-1307, 2097.3], [-1313, 2096]]) {
+        assert.ok(native.inEastRoadCamp({x, y}), `on the path at ${x}, ${y}`);
+    }
+    for (const p of [{x: -1307, y: 2103}, {x: -1319.1, y: 2096},
+        {x: -1278.9, y: 2098}, {x: NaN, y: 2098}, {x: '-1313', y: 2096}, null]) {
+        assert.equal(native.inEastRoadCamp(p), false, JSON.stringify(p));
+    }
+});
+
+// Recorded yaw and warning positions across a real -600 count pan at
+// the torch. The projected bearing of the same Hilichurl shifted by
+// almost 15 degrees as Kaeya turned the 3-D camera in place.
+test('the warning should move toward the front as Kaeya turns to face it', async () => {
+    for (const [marker, expected] of [
+        [{side: 'left', x: 481, y: 391}, 2],
+        [{side: 'left', x: 470, y: 605}, 1],
+        [{side: 'right', x: 1459, y: 446}, 1],
+    ]) {
+        const kind = 'single-hostile-direction-arrow';
+        const {source, initial, turns, run} = search({facing: 125, heading: 21,
+            change(view, pans) {
+                if (!pans.length) return;
+                view.map.cameraAngle = pans.length === 1 ? 67 : 9;
+                view.hud.hostileDirectionArrow = pans.length === 1 ? {kind, ...marker} : null;
+            }
+        });
+        for (const o of [source, initial]) {
+            o.hud.hostileDirectionArrow = {kind, side: 'left', x: 471.5, y: 610};
+        }
+        await run();
+        assert.equal(turns.length, expected, JSON.stringify(marker));
     }
 });

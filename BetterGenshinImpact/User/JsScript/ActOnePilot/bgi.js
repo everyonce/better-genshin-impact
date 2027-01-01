@@ -994,10 +994,10 @@ function actOneFieldDirectionPixels(source,initial,side){
 // Dividing by its horizontal and vertical radii gives a bearing relative to
 // the camera. At the east bend, two sightings 18 degrees apart put the
 // remaining enemy's compass bearing within one degree of each other.
-function actOneEastRoadWarning(view) {
+function actOneEastRoadWarning(view, inEastRoadCamp) {
     var p = view?.map, h = view?.hud, arrow = h?.hostileDirectionArrow;
     if (!arrow || p?.map !== 'Teyvat' || !Number.isFinite(p.cameraAngle) ||
-        !(Math.hypot(p.x + 1291, p.y - 2098) <= 12) || h.interact || h.aerialBossVisible) return null;
+        !inEastRoadCamp(p) || h.interact || h.aerialBossVisible) return null;
 
     var right = (arrow.x - 960) / 512, ahead = (540 - arrow.y) / 288;
     if (!(Math.abs(Math.hypot(right, ahead) - 1) <= .10) ||
@@ -1010,23 +1010,23 @@ function actOneEastRoadWarning(view) {
 // is behind us. Stop when the enemy enters the view, the marker stops
 // converging, or there is no time left to verify the next pan.
 async function actOneFaceEastRoadEnemy(source, initial, request, api) {
-    var first = actOneEastRoadWarning(source);
+    var first = actOneEastRoadWarning(source, api.inEastRoadCamp);
     if (!first) return null;
     var side = source.hud.hostileDirectionArrow.side;
-    var warning = actOneEastRoadWarning(initial);
+    var warning = actOneEastRoadWarning(initial, api.inEastRoadCamp);
     var diff = (a, b) => ((a - b) % 360 + 540) % 360 - 180;
 
-    function sameWarning(view, mark) {
-        return mark && Math.abs(diff(mark.heading, first.heading)) <= 10 &&
+    function sameField(view, mark) {
+        return mark &&
             source.hud.health.max === view.hud.health.max &&
             Math.hypot(view.map.x - source.map.x, view.map.y - source.map.y) <= 1.5;
     }
-    if (!sameWarning(initial, warning) ||
+    if (!sameField(initial, warning) || Math.abs(diff(warning.heading, first.heading)) > 10 ||
         Math.abs(diff(initial.map.cameraAngle, source.map.cameraAngle)) > 4) return null;
 
     var deadline = request.createdAt + Math.min(request.deadlineMs ?? 6000, 6000);
     var view = initial, result;
-    for (var n = 0; n < 3 && sameWarning(view, warning); n++) {
+    for (var n = 0; n < 3 && sameField(view, warning); n++) {
         api.checkStop();
         api.ready();
         var now = api.now();
@@ -1051,8 +1051,14 @@ async function actOneFaceEastRoadEnemy(source, initial, request, api) {
         };
         if (!changed || after.hud.enemyBars?.length) break;
 
-        var next = actOneEastRoadWarning(after);
+        var next = actOneEastRoadWarning(after, api.inEastRoadCamp);
+        // The projected marker isn't a compass. As the camera moved
+        // 18 and 58 degrees, the same enemy's marker advanced 17 and 43
+        // degrees. A marker that stands still or jumps to a different
+        // part of the screen cannot justify another pan.
         if (!next || Math.abs(next.relative) >= Math.abs(warning.relative) - 4) break;
+        var response = diff(warning.relative, next.relative) / change;
+        if (!(response >= .65 && response <= 1.35)) break;
         view = after;
         warning = next;
     }
@@ -3778,7 +3784,7 @@ function createActOneAdapter(sessionId,options) {
             // Declining this fast path is input-free. The normal protected
             // interruption can still handle a warning, changed HUD, low HP,
             // or an archer that has not exposed a health bar yet.
-            var native=eval(file.readTextSync('act-two-native-combat.js')+'\nActTwoNativeCombat;');
+            var native=getNativeCombat();
             var original=o=>actTwoOriginalAccount(o.ocr||[]);
             var apiContext={now:Date.now,session:travel.session,original:original,aimed:true};
             var atTower=tower.candidate(entry,apiContext);
@@ -5934,8 +5940,17 @@ function createActOneAdapter(sessionId,options) {
             Number.isInteger(o.frameId)&&Number.isFinite(Number(o.timestamp))&&Date.now()>=Number(o.timestamp)&&Date.now()-o.timestamp<=1000);
     }
     // Called only after saving the first-contact or combat-reward receipt.
+    // A road encounter and its camera search use the same, stateless
+    // combat module. Load it lazily once for this adapter's session.
+    var nativeCombat;
+    function getNativeCombat() {
+        if (!nativeCombat) nativeCombat = eval(file.readTextSync('act-two-native-combat.js')+'\nActTwoNativeCombat;');
+        return nativeCombat;
+    }
+
     function followEastRoadWarning(source, initial, observe, direction, event) {
         return actOneFaceEastRoadEnemy(source, initial, request, {
+            inEastRoadCamp: p => getNativeCombat().inEastRoadCamp(p),
             direction: direction, now: Date.now, checkStop: checkStop, ready: ready, observe: observe,
             isCurrent: view => actOneSameLiveCapture(view, lastObservation, request.session),
             turn: async (view, dx, startedAt) => {

@@ -67,7 +67,8 @@ test('rejoin only fragments contained by one verified warning on the ring',()=>{
 function harness(left=false,entry=false) {
     let now=10000;
     const tower=fs.readFileSync(path.join(__dirname,'../../BetterGenshinImpact/User/JsScript/ActOnePilot/gate-tower-combat.js'),'utf8');
-    const files={'gate-tower-combat.js':tower}, moves=[], captures=[];
+    const nativeCombat=fs.readFileSync(path.join(__dirname,'../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js'),'utf8');
+    const files={'gate-tower-combat.js':tower,'act-two-native-combat.js':nativeCombat}, moves=[], captures=[];
     const ctx=vm.createContext({
         Date: {now:()=>now},
         genshin:{isRemoteDesktopSession:true, windowsSessionId:7,isGameForeground:true},

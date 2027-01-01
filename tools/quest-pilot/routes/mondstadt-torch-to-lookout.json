@@ -1,0 +1,37 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1299.412109375,
+    "y": 2105.7119140625,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1302,
+      "y": 2101.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1307,
+      "y": 2097.3
+    },
+    {
+      "map": "Teyvat",
+      "x": -1311,
+      "y": 2094.9
+    },
+    {
+      "map": "Teyvat",
+      "x": -1311.6,
+      "y": 2101
+    },
+    {
+      "map": "Teyvat",
+      "x": -1309.5,
+      "y": 2110.5
+    }
+  ],
+  "provenance": "Visit the archer beside the torch on the south verge, then cross back to the road at the lookout."
+}

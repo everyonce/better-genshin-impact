@@ -87,12 +87,26 @@
  }
 
  const eastRoadContact = {x: -1291, y: 2098};
+ const eastRoadTorch = {x: -1313, y: 2096};
+
+ // Kaeya walked through the shield bearer's clearing. Six views from
+ // there also place a second enemy beside the torch. Allow the same
+ // camera correction along the grass verge between them.
+ function inEastRoadCamp(p) {
+  if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return false;
+  const x = p.x - eastRoadContact.x, y = p.y - eastRoadContact.y;
+  if (Math.hypot(x, y) <= 12) return true;
+  const dx = eastRoadTorch.x - eastRoadContact.x;
+  const dy = eastRoadTorch.y - eastRoadContact.y;
+  const t = Math.max(0, Math.min(1, (x * dx + y * dy) / (dx * dx + dy * dy)));
+  return Math.hypot(x - t * dx, y - t * dy) <= 6;
+ }
 
  // Return a single enemy with the game's target arrow above its health bar.
  // The low bend survey is the first place we've measured this camera problem.
  function eastRoadTarget(o, request, now, original, requireHigh) {
   const h = o?.hud, p = o?.map;
-  if (!p || Math.hypot(p.x - eastRoadContact.x, p.y - eastRoadContact.y) > 12 ||
+  if (!inEastRoadCamp(p) ||
       !Number.isFinite(p.cameraAngle) || o.mapPositionInherited || o.fastSample ||
       !field(o, now, request.session, original, true) ||
       h.swimming || h.interact || h.aerialBossVisible ||
@@ -352,7 +366,7 @@
  function eastRoadMeleeTurn(view, bar, dx) {
   if (dx && bar.width >= 75 && bar.width <= 100 && bar.height >= 5 && bar.height <= 8 &&
       view.hud.enemyBars.length === 1 && view.map.map === 'Teyvat' &&
-      Math.hypot(view.map.x - eastRoadContact.x, view.map.y - eastRoadContact.y) <= 12)
+      inEastRoadCamp(view.map))
    return Math.max(-200, Math.min(200, Math.round(bar.x - 960)));
   return dx;
  }
@@ -477,6 +491,6 @@
   if(p.shieldProbe===true){if(p.shieldReviewed!==true||p.nativeAvatar!=='Kaeya'||p.enemyLevel!==13)throw new Error('Reviewed Kaeya shield probe required');return {strategy:'English Whopperflower Shield Probe',seconds:2,deadlineMs:3000,sampleAfterMs:750,minimumHealth:.85};}
   return {strategy:p.nativeAvatar==='Lumina'?'English Ley Line Anemo':'English Ley Line Defense',seconds:6,deadlineMs:8000,sampleAfterMs:2500,minimumHealth:.5};
  }
- root.ActTwoNativeCombat={rewardFeedback,localLevel,leyLineProfile,strategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,approachFieldTarget,encounter,finish,chunk,assessProgress,progress,sequence};
+ root.ActTwoNativeCombat={rewardFeedback,localLevel,leyLineProfile,strategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,approachFieldTarget,encounter,finish,chunk,assessProgress,progress,sequence};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.ActTwoNativeCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

@@ -1,5 +1,5 @@
 {
-  "objective": "Walk down the field to where Kaeya first saw the palisade.",
+  "objective": "Explore for Adventure Rank",
   "startNear": {
     "map": "Teyvat",
     "x": -1306.44,
@@ -28,5 +28,5 @@
       "y": 2045.69
     }
   ],
-  "provenance": "Look for another fight in the field southeast of the roadside camp."
+  "provenance": "Walk down the field to where Kaeya first saw the palisade."
 }

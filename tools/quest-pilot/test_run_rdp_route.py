@@ -632,6 +632,17 @@ class LauncherTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'waypointsPerLeg'):
             launcher.exploration_legs(dict(objective='Talk to Kaeya', waypointsPerLeg=3))
 
+    def test_anchored_mondstadt_walks_can_leave_inventory(self):
+        controller = load(Path(__file__).with_name('act-one-route.py'), '_mondstadt_walks')
+        for path in Path(__file__).with_name('routes').glob('mondstadt-*.json'):
+            plan = json.loads(path.read_bytes())
+            if 'startNear' in plan:
+                with self.subTest(plan=path.name):
+                    # Kaeya once stopped between walks with Weapons still
+                    # open because a description had replaced this value.
+                    self.assertEqual(controller.EXPLORATION_OBJECTIVE, plan['objective'],
+                                     'Put the trail description in provenance')
+
     def test_non_exploration_route_retains_its_existing_waypoint_limit_and_original_bytes(self):
         fixture = Fixture(self.root)
         source = Path(fixture.config['routes'][0]['path'])

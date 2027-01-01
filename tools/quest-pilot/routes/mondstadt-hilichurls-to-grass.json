@@ -1,5 +1,5 @@
 {
-  "objective": "Leave the field above the palisade and return to the clearing below the east road.",
+  "objective": "Explore for Adventure Rank",
   "startNear": {
     "map": "Teyvat",
     "x": -1328.24,
@@ -28,5 +28,5 @@
       "y": 2082.75
     }
   ],
-  "provenance": "Walk back from the reported fight to the edge of the field."
+  "provenance": "Leave the field above the palisade and return to the clearing below the east road."
 }

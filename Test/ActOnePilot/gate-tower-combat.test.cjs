@@ -724,3 +724,40 @@ test('the aimed volley corrects pitch and yaw before firing, then releases aim o
   }});
  assert.equal(out.nativeReturned,true);assert.equal(shots,1);assert.ok(looks.some(([x,y])=>x>0&&y<0));assert.deepEqual(keys,['VK_R','VK_R']);
 });
+
+// Original views from the second all-foot lap, from the last defeated guard
+// through the unsuccessful switch. The archer stayed above the same post.
+const afterMeleeRows = require('./fixtures/archer-after-melee.json');
+
+const measuredHere=v=>({...ctx(v),aimed:true,original:o=>o.session==='tower-after-melee'});
+
+test('keep sight of the same elevated archer through the switch',()=>{
+  for(const image of afterMeleeRows)assert(tower.candidate(image,measuredHere(image)));
+  const unseen = afterMeleeRows.find(o=>o.frameId===424);
+  for(const change of [
+    o=>o.map.x-=8,
+    o=>o.hud.enemyBars[0].y=438,
+    o=>o.hud.enemyBars[0].rectangularity=.82,
+    o=>o.hud.enemyBars.push({...o.hud.enemyBars[0]}),
+    o=>o.hud.enemyBars[0].x-=60
+  ]){
+    const f=structuredClone(unseen);
+    change(f);
+    assert(!tower.candidate(f,measuredHere(f)));
+  }
+});
+
+test('Kaeya recenters the archer and waits for a new view before switching',async()=>{
+  let now=afterMeleeRows[0].timestamp;
+  const views=afterMeleeRows.slice(1),inputs=[];
+  const {result}=await tower.run(afterMeleeRows[0],0,{
+    ...measuredHere(afterMeleeRows[0]),now:()=>now,deadline:now+22000,
+    checkStop(){},async sleep(){},
+    async observe(){const seen=views.shift();now=seen.timestamp;return seen;},
+    async turn(angle,view){inputs.push([angle,view.frameId]);return -8*angle;},
+    async key(k){inputs.push(k);}
+  });
+  assert.deepEqual(inputs,[[14,419]]);
+  // There was no turn in this recording. Don't fire from that view.
+  assert.match(result.error,/camera turn|move toward the center/);
+});

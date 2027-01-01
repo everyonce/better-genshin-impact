@@ -123,8 +123,19 @@
    b.width>=55&&b.width<=69&&b.height<=6&&b.y>=160&&b.y<=230&&
    Math.abs(b.x-b.width/2-left)<=24;
  }
+ // At the end of Kaeya's sword combo the archer can sit farther left
+ // than the firing-lane projection predicts (seen from this spot across
+ // the nine ground images before and after the switch). Recentering here
+ // gives Amber a fresh view of him before she raises the bow.
+ function archerAfterMelee(o,b){
+  const p=o.map;
+  return !!(b&&p&&p.map==='Teyvat'&&Math.hypot(p.x+1183.67,p.y-2201.92)<=1&&
+   Math.abs(p.cameraAngle-311.5)<=2&&b.width>=62&&b.width<=68&&
+   b.height>=3&&b.height<=5&&b.rectangularity>=.94&&b.y>=217&&b.y<=248&&
+   Math.abs(b.x-b.width/2-(716-11*(p.cameraAngle-311.5)))<=29);
+ }
  function onPlatformPan(o,b){
-  if(wideSideView(o,b))return true;
+  if(wideSideView(o,b)||archerAfterMelee(o,b))return true;
   if(!firingLane(o.map,5.5)||!Number.isFinite(o.map.cameraAngle))return false;
   const yaw=(o.map.cameraAngle-292.5+540)%360-180;
   if(Math.abs(yaw)>38)return false;
@@ -517,7 +528,7 @@
     }
    }
    if(!repeated)throw Error('Tower hostile did not repeat on the independent ground scan');
-   if(wideSideView(current,bar(current))){
+   if(wideSideView(current,bar(current))||api.aimed&&archerAfterMelee(current,bar(current))){
     const before=current;
     budget(7000);
     const dx=await api.turn(14,before);

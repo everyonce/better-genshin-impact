@@ -947,3 +947,51 @@ test('grid look refuses drifting, damaged, threatened or unmeasured source pairs
     for(const patch of [{talkTo:'Bob'},{deadlineMs:5001},{objective:'Something else'},{expectedUid:''},{waypoints:[]},
         {waypoints:[temple,temple]},{waypoints:[{...temple,map:'Elsewhere'}]}])assert(check({...grid,...patch}));
 });
+
+test('lower the camera at the first tower bend only with current evidence for both stationary views',async()=>{
+    const {views}=require('./fixtures/tower-exit-sunset.json');
+    const req={...grid,lowerReturnView:true,waypoints:[{map:'Teyvat',x:-1174,y:2196.8}]};
+    function bend(n,t,view){
+        const f=gridFrame(n,t,157,view?'ambiguous':'clear');
+        Object.assign(f.map,{x:-1186.5,y:2206.9});
+        const parts=f.hud.enemyBarDiagnostic.fieldCandidates=view?structuredClone(view.parts):[];
+        if(view)parts[0].sunlitEdge={...f.hud.captureStamp,left:view.tile.x,top:view.tile.y,width:48,height:32};
+        f.hud.enemyBarObservation.candidateCount=parts.length;
+        return f;
+    }
+    const pair=()=>[bend(58,1168,views[0]),bend(59,1442,views[1]),bend(60,2060)];
+    const run=gridRun(...pair(),req);
+    assert.equal((await run.result).measuredClear,true);
+    assert.deepEqual(run.inputs,['lower']);
+
+    for(const veto of [
+        c=>delete c.sunlitEdge, c=>c.sunlitEdge.frameId--, c=>c.sunlitEdge.capturedAt--,
+        c=>c.sunlitEdge.session='older', c=>c.sunlitEdge.left++, c=>c.sunlitEdge.height++,
+        c=>c.rectangularity=.8, (_,f)=>f.map.cameraAngle=195, (_,f)=>f.hud.health.current--,
+        (_,f)=>f.hud.hostileDirectionArrow={}, (_,f)=>f.hud.enemyBars=[{x:800}],
+    ]){
+        for(const i of [0,1]){
+            const images=pair(),f=images[i];
+            veto(f.hud.enemyBarDiagnostic.fieldCandidates[0],f);
+            const rejected=gridRun(...images,req);
+            await assert.rejects(rejected.result);
+            assert.deepEqual(rejected.inputs,[]);
+        }
+    }
+    const images=pair();
+    images[0].map.y+=100;
+    const offRoad=gridRun(...images,req);
+    await assert.rejects(offRoad.result,/Not on the measured road/);
+    assert.deepEqual(offRoad.inputs,[]);
+
+    const missing=pair();
+    delete missing[0].hud.enemyBarDiagnostic.fieldCandidates[0].sunlitEdge;
+    const uncertain=gridRun(...missing,req);
+    await assert.rejects(uncertain.result,/Cannot rule out an enemy/);
+    assert.deepEqual(uncertain.inputs,[]);
+
+    const stillAmbiguous=gridRun(...pair().slice(0,2),bend(60,2060,views[1]),req);
+    const outcome=await stillAmbiguous.result.catch(()=>({}));
+    assert.notEqual(outcome.measuredClear,true);
+    assert.deepEqual(stillAmbiguous.inputs,['lower']);
+});

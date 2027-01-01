@@ -1052,3 +1052,47 @@ test('the in-flight GPU pulse releases or renews only the existing native W',asy
     }}});
   }
 });
+
+const towerSunset=require('./fixtures/tower-exit-sunset.json');
+function towerRead(view,change) {
+    const rgb=require('node:zlib').inflateSync(Buffer.from(view.tile.rgb,'base64'));
+    const options={bearing:157,map:{x:-1186.5,y:2206.9},
+        request:{mission:'questStep',step:'explorationWaypointRelook',objective:'Explore for Adventure Rank',
+            lowerReturnView:true,waypoints:[{map:'Teyvat',x:-1174,y:2196.8}]},
+        contours:view.parts.map(c=>({x:c.x-c.width/2,y:c.y-c.height/2-30,width:c.width,height:c.height,
+            area:c.rectangularity*(c.width-1)*(c.height-1)})),
+        terrainTiles:[{...view.tile,rgb}]};
+    if(change)change(options,rgb);
+    return measure(options);
+}
+
+test('at the tower bend, the sky above the rock explains a sparse vertical contour without clearing ground',async()=>{
+    for(const view of towerSunset.views) {
+        const {observation,groundScans}=await towerRead(view);
+        const {hud,session,frameId}=observation;
+        assert.equal(groundScans,1);
+        assert.equal(hud.enemyBarObservation.state,'ambiguous');
+        assert.equal(hud.enemyBarObservation.candidateCount,view.parts.length);
+        const {x,y}=view.tile;
+        assert.deepEqual(hud.enemyBarDiagnostic.fieldCandidates[0].sunlitEdge,{
+            session,frameId,capturedAt:hud.captureStamp.capturedAt,left:x,top:y,width:48,height:32});
+    }
+});
+
+test('a similar contour without the surrounding rock, or with even one warning-colored pixel, stays unexplained',async()=>{
+    for(const change of [
+        s=>s.map.x+=12,
+        s=>s.bearing=195,
+        s=>s.request.waypoints[0].y+=10,
+        s=>s.request.lowerReturnView=false,
+        s=>s.request.mission='observe',
+        (_,rgb)=>rgb.set([245,85,100],0),      // Warning
+        (_,rgb)=>rgb.set([230,102,95],0),      // Muted red in the HP range
+        (_,rgb)=>rgb.set([160,95,75],0),       // Dark outline
+        (_,rgb)=>rgb.set([255,225,120],rgb.length-3), // Sky where the rock should continue
+    ]) {
+        const {observation}=await towerRead(towerSunset.views[0],change);
+        assert.equal(observation.hud.enemyBarObservation.state,'ambiguous');
+        assert.ok(!observation.hud.enemyBarDiagnostic.fieldCandidates.some(c=>c.sunlitEdge),String(change));
+    }
+});

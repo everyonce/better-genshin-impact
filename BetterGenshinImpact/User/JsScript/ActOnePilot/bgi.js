@@ -629,6 +629,38 @@ function actOneWarningBounds(c){
         Math.abs(Math.hypot(c.x-960,c.y-540)-495)<=42;
 }
 
+// The boulder at the first bend forms a diagonal boundary against the sunset.
+// Check that the same edge continues above and below the suspected marker.
+function actOneSunlitEdge(img,part,dispose) {
+    if(!(part.x>=1450&&part.x<=1700&&part.y>=50&&part.y<=230&&
+         part.height>10&&part.height<=20&&part.width>0&&part.width<part.height&&
+         part.rectangularity>=0&&part.rectangularity<.25))return null;
+    var cv=OpenCvSharp.OpenCvSharp,left=Math.round(part.x)-24,top=Math.round(part.y)-16;
+
+    // Each mask is evaluated in OpenCV on the current image. No new capture or OCR.
+    function pixels(x,y,w,h,lo,hi) {
+        var tile,mask;
+        try {
+            tile=img.deriveCrop(left+x,top+y,w,h);
+            mask=tile.srcMat.inRange(new cv.Scalar(lo[0],lo[1],lo[2]),new cv.Scalar(hi[0],hi[1],hi[2],255));
+            return Number(cv.Cv2.countNonZero(mask));
+        } finally {
+            dispose(mask);dispose(tile);
+        }
+    }
+
+    var rockLow=[55,85,185],rockHigh=[90,145,244];
+    if(pixels(0,0,20,6,[95,190,245],[150,245,255])!==20*6||
+       pixels(12,24,36,8,rockLow,rockHigh)!==36*8||
+       pixels(36,0,12,24,rockLow,rockHigh)!==12*24)return null;
+
+    // Reject outlines, lettering, and even one bright or muted HUD-red pixel in the whole window.
+    if(pixels(0,0,48,32,[55,85,185],[150,245,255])!==48*32||
+       pixels(0,0,48,32,[0,0,245],[255,110,255])!==0||
+       pixels(0,0,48,32,[90,0,230],[255,115,255])!==0)return null;
+    return {left:left,top:top,width:48,height:32};
+}
+
 // At Katheryne's counter a wooden seam falls inside the HUD's warning ring.
 // Compare the entire 57-by-49 warning crop with the measured roof colors.
 // Even the fragmented sunlit pink arrows contain pixels bluer than green.
@@ -11984,6 +12016,22 @@ function createActOneAdapter(sessionId,options) {
                                             return Object.assign({},c,{guildRoof:Object.assign({
                                                 session:session,frameId:frame,capturedAt:t0
                                             },window)});
+                                        });
+                                    }
+                                    // A stationary return-camera request may see sunlit rock above the road.
+                                    // Keep the scan ambiguous. Only the camera step can use this evidence.
+                                    else if(request&&request.lowerReturnView===true&&request.mission==='questStep'&&
+                                        request.step==='explorationWaypointRelook'&&!hud.hostileDirectionArrow&&parts.length<=2&&
+                                        pos.map==='Teyvat'&&Math.hypot(pos.x+1187,pos.y-2207)<=2&&Math.abs(pos.cameraAngle-157)<=8&&
+                                        request.waypoints?.length===1&&request.waypoints[0].map==='Teyvat'&&
+                                        Math.hypot(request.waypoints[0].x+1174,request.waypoints[0].y-2196.8)<1){
+                                        enemyBarDiagnostic.fieldCandidates=parts.map(function(c){
+                                            if(actOneOutdoorEnemyBarCandidate(c,rows))return c;
+                                            var edge=actOneSunlitEdge(img,c,dispose);
+                                            if(!edge)return c;
+                                            return Object.assign({},c,{sunlitEdge:Object.assign({
+                                                session:session,frameId:frame,capturedAt:t0
+                                            },edge)});
                                         });
                                     }
                                 }catch(arrowError){/* An unreadable marker grants no camera action. */}

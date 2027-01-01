@@ -106,6 +106,16 @@ var ActOneMission = (function () {
             f.redPixels>0&&f.redPixels<=count&&f.unmatchedPixels===0;
     }
 
+    function sunlitEdgeVerified(frame,target,c) {
+        // An explanation from the previous view cannot authorize this camera turn.
+        var edge=c.sunlitEdge,stamp=frame.hud.captureStamp;
+        return edge&&stamp&&edge.session===frame.session&&edge.frameId===frame.frameId&&
+            edge.capturedAt===stamp.capturedAt&&edge.width===48&&edge.height===32&&
+            edge.left===Math.round(c.x)-24&&edge.top===Math.round(c.y)-16&&
+            c.height<=20&&c.width<c.height&&c.rectangularity<.25&&
+            Math.hypot(frame.map.x+1187,frame.map.y-2207)<=2&&Math.abs(frame.map.cameraAngle-157)<=8&&
+            Math.hypot(target.x+1174,target.y-2196.8)<1;
+    }
     function roofVerified(frame,target,c){
         var r=c.guildRoof,stamp=frame.hud.captureStamp;
         return r&&stamp&&r.session===frame.session&&r.frameId===frame.frameId&&r.capturedAt===stamp.capturedAt&&
@@ -577,7 +587,8 @@ var ActOneMission = (function () {
                 // Only look down in place. Keep the entire warning ring
                 // clear, in addition to the normal source-image checks.
                 var edges=image.hud.enemyBarDiagnostic?.fieldCandidates;
-                if(Array.isArray(edges)&&edges.length&&edges.every(c=>c.y<400&&c.width<=24&&c.height<=10&&
+                if(Array.isArray(edges)&&edges.length&&edges.every(c=>c.y<400&&c.width<=24&&
+                    (c.height<=10||sunlitEdgeVerified(image,target,c))&&
                     Math.abs(Math.hypot(c.x-960,c.y-540)-495)>55))return true;
             }
             // Looking back into the booth puts tiles anywhere on screen.
@@ -671,7 +682,10 @@ var ActOneMission = (function () {
                 if(!atTurnLocation(o,target)||(across?angle>12:angle<=8))
                     throw new Error(tower?'The gate or camera bearing changed':'The Guild street or camera bearing changed');
             }
-            if(lowerReturn&&!needsPaving(o))throw new Error('Not on the measured road back to the gate');
+            if(lowerReturn&&!needsPaving(o)){
+                if(!returningToGate(o.map,target))throw new Error('Not on the measured road back to the gate');
+                throw new Error('Cannot rule out an enemy above the return road');
+            }
             var departing=grid&&(atCityDeparture(o,target)||onGuildStreet(o,target)||resetGate||tower||lowerReturn)&&!groundScanStopReason(o,api.now());
             if(!(fragments||departing) || grid&&(o.hud.health.current<o.hud.health.max*.85||
                 !trackerPermitsLook(o,resetGate,resetGate)))

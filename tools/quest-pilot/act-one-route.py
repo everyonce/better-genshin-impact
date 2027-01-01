@@ -606,6 +606,11 @@ class GuardedPilot:
             if fields.get('expectedUid') != '693306810' or not field_entry_arrow(source, self.session, fields['expectedUid'], int(time.time()*1000)):
                 raise RouteError('First-contact search requires a fresh measured hostile arrow on healthy ground.')
             expected_fields['questStep'].add('expectedUid')
+        if mission == 'questStep' and fields.get('step') == 'receiveStarfellBlessing':
+            uid = fields.get('expectedUid')
+            if not isinstance(uid, str) or not re.fullmatch(r'[0-9]{9,10}', uid) or not source_account_matches(source, uid):
+                raise RouteError('The statue visit must identify the original account.')
+            expected_fields['questStep'].add('expectedUid')
         if mission == 'questStep' and fields.get('step') == 'actTwoFaceRemainingEnemy':
             if (re.fullmatch(r'mission-[0-9a-f]{32}', str(fields.get('combatRequestId'))) is None
                     or type(fields.get('rewardFrameId')) is not int
@@ -725,7 +730,7 @@ class GuardedPilot:
                     raise RouteError('The original account and the witnessed city stair climb are required.')
             elif step == 'receiveStarfellBlessing':
                 at_lake = starfell_healing_approach(source, [dict(map='Teyvat', x=-1323.47, y=2566.12)])
-                if not source_account_matches(source, fields['expectedUid']) or not (at_lake or self.inventory_ready(source)):
+                if not (at_lake or self.inventory_ready(source)):
                     raise RouteError('Reach the lake statue or park in inventory first.')
             elif step != 'worldInventory':
                 raise RouteError('Unsupported exploration inventory operation.')

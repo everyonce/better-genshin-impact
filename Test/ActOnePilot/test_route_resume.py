@@ -3166,6 +3166,24 @@ class GuardedPilotProtocolTests(unittest.TestCase):
         fringe = dict(orangeCenterPixels=225, redPixels=739, unmatchedPixels=0)
         self.check_counter_publication(True, orangePixels=2258, fringe=fringe)
 
+    def test_publish_a_blessing_for_the_verified_account(self):
+        uid = '123456789'
+        self.source['map'].update(x=-1325.43, y=2565.61)
+        self.source['hud'].update(health=dict(current=3315, max=4015))
+        self.source['ocr'][0]['text'] = 'UID: ' + uid
+        self.save_frame(self.source)
+
+        def visit(account):
+            args = dict(step='receiveStarfellBlessing', expectedUid=account)
+            return self.pilot.execute('questStep', self.source, args, self.clock.monotonic()+40, lambda _: None)
+
+        with self.assertRaisesRegex(route_tool.RouteError, 'original account'):
+            visit('987654321')
+        self.assertFalse(self.writes)
+        self.assertEqual(visit(uid)['receipt']['status'], 'completed')
+        request, = [q for filename, q in self.writes if filename == 'request.json']
+        self.assertEqual((request['step'], request['expectedUid']), ('receiveStarfellBlessing', uid))
+
     def check_counter_publication(self, seam, **material):
         """Test the frame on which the old controller never asked the game to turn."""
         uid = '1' * 9

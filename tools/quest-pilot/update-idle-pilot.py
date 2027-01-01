@@ -3,7 +3,7 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import runpy
 import subprocess
@@ -45,11 +45,18 @@ def terminal_run(directory):
     return dict(owner=launch['owner'],game=worker['game'],session=worker['session'])
 
 
+def validate_names(names):
+    """Accept scripts and templates directly under assets/, in Git's path spelling."""
+    stem=r'[A-Za-z0-9_-][A-Za-z0-9_.-]*'
+    safe=re.compile(rf'{stem}\.js|assets/{stem}\.png')
+    require(names and len({n.lower() for n in names})==len(names)
+            and all(safe.fullmatch(n) and not PureWindowsPath(n).is_reserved() for n in names),
+            'Use distinct pilot .js basenames or assets/name.png templates.')
+
+
 def committed(before, after, names):
-    """Resolve immutable local commits and read only regular top-level JavaScript blobs."""
-    require(names and len(set(n.lower() for n in names))==len(names) and
-            all(re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.js', n) and not Path(n).is_reserved() for n in names),
-            'Use distinct top-level pilot .js basenames.')
+    """Resolve immutable commits and read only the named regular script and image blobs."""
+    validate_names(names)
     env=dict(os.environ,GIT_NO_LAZY_FETCH='1',GIT_ALLOW_PROTOCOL='none',GIT_TERMINAL_PROMPT='0')
     def git(*args):
         return subprocess.check_output(['git','--no-replace-objects','--no-optional-locks','-C',str(REPO),*args],
@@ -151,6 +158,7 @@ def remove_addition(path, installed, expected):
 
 def install(pilot, output, blobs, check, no_links, replace=PROTO.replace_pending):
     """Own both public leases during the batch and restore only our proven writes on failure."""
+    validate_names(blobs)
     no_links(pilot)
     no_links(output)
     require(pilot.stat().st_dev==output.stat().st_dev, 'Evidence and installed scripts must share a volume.')
@@ -186,16 +194,16 @@ def install(pilot, output, blobs, check, no_links, replace=PROTO.replace_pending
             path=pilot/name
             disk=None
             if before is None:
-                no_links(pilot)
-                require(not os.path.lexists(path),'New script slot is already occupied: '+name)
+                no_links(path.parent)
+                require(not os.path.lexists(path),'New pilot file is already occupied: '+name)
             else:
                 no_links(path)
                 disk=path.read_bytes()
-                require(disk==before or (b'\r' not in before and disk==before.replace(b'\n',b'\r\n')),
+                require(disk==before or (name.endswith('.js') and b'\r' not in before and disk==before.replace(b'\n',b'\r\n')),
                         'Installed bytes disagree with --from-ref: '+name)
-                exclusive(output/('original-'+name),disk)
+                exclusive(output/('original-'+Path(name).name),disk)
             original[name]=disk
-            exclusive(output/('stage-'+name),after)
+            exclusive(output/('stage-'+Path(name).name),after)
             report['files'][name]=dict(operation='add' if before is None else 'replace',
                 originalSha256=None if disk is None else sha(disk),
                 fromGitSha256=None if before is None else sha(before),toGitSha256=sha(after))
@@ -203,11 +211,11 @@ def install(pilot, output, blobs, check, no_links, replace=PROTO.replace_pending
         save(output/'result.json',report)
         for name in order:
             before,after=blobs[name]
-            staged=output/('stage-'+name)
+            staged=output/('stage-'+Path(name).name)
             require(staged.read_bytes()==after,'Staged Git blob changed: '+name)
             if before is None:
                 guard()
-                no_links(pilot)
+                no_links((pilot/name).parent)
                 no_links(staged)
                 with staged.open('rb') as stream:
                     added[name]=os.fstat(stream.fileno())
@@ -235,12 +243,12 @@ def install(pilot, output, blobs, check, no_links, replace=PROTO.replace_pending
                     path=pilot/name
                     no_links(path)
                     remove_addition(path,added[name],blobs[name][1])
-                    require(not os.path.lexists(path),'New script slot changed during rollback: '+name)
+                    require(not os.path.lexists(path),'New pilot file changed during rollback: '+name)
                     report['restored'].append(name)
                     continue
-                backup=(output/('original-'+name)).read_bytes()
+                backup=(output/('original-'+Path(name).name)).read_bytes()
                 require(backup==original[name], 'Original backup changed: '+name)
-                staged=output/('restore-'+name)
+                staged=output/('restore-'+Path(name).name)
                 exclusive(staged,backup)
                 swap(name,staged,blobs[name][1])
                 require((pilot/name).read_bytes()==backup,'Rollback readback failed: '+name)

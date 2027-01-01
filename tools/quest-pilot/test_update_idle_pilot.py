@@ -28,6 +28,52 @@ class IdleUpdateTests(unittest.TestCase):
     def update(self, check=lambda:None, replace=u.PROTO.replace_pending):
         return u.install(self.pilot,self.out,self.blobs,check,lambda p:p.stat(),replace)
 
+    def test_script_rollback_keeps_template_until_last_caller_is_restored(self):
+        folder=self.pilot/'assets'
+        folder.mkdir()
+        image=b'\x89PNG\r\n\x1a\n\x00\xf0'
+        self.blobs['assets/icon.png']=(None,image)
+
+        def refuse_last_script(staged,path,**kw):
+            self.assertEqual((self.pilot/'assets/icon.png').read_bytes(),image)
+            if path.name=='b.js':raise OSError('refused')
+            u.PROTO.replace_pending(staged,path,**kw)
+
+        with self.assertRaisesRegex(OSError,'refused'):
+            self.update(replace=refuse_last_script)
+        self.assertFalse((folder/'icon.png').exists())
+        self.assertEqual((self.pilot/'a.js').read_bytes(),b'old a\r\n')
+
+    def test_replacing_template_requires_exact_preimage(self):
+        (self.pilot/'assets').mkdir()
+        dest=self.pilot/'assets/icon.png'
+        dest.write_bytes(b'\xff\r\n')
+        self.blobs={'assets/icon.png':(b'\xff\n',b'replacement')}
+        with self.assertRaisesRegex(RuntimeError,'Installed bytes disagree'):self.update()
+        self.assertEqual(dest.read_bytes(),b'\xff\r\n')
+
+    def test_recheck_templates_parent_before_publication(self):
+        folder=self.pilot/'assets'
+        folder.mkdir()
+        def check(path):
+            if path==folder and (self.out/'stage-icon.png').exists():raise OSError('folder changed')
+            path.stat()
+
+        with self.assertRaisesRegex(OSError,'folder changed'):
+            u.install(self.pilot,self.out,{'assets/icon.png':(None,b'PNG')},lambda:None,check)
+        self.assertEqual(list(folder.iterdir()),[])
+
+    def test_unsafe_template_paths_never_reach_git_or_disk(self):
+        with patch.object(u.subprocess,'check_output') as git:
+            for p in ('icon.png','assets\\a.png','/assets/a.png','assets/NUL.png','assets/a/b.png',
+                      'assets/a.js','assets/../x.png','assets//x.png','assets/y.png:alt'):
+                with self.subTest(p):
+                    with self.assertRaisesRegex(RuntimeError,'basenames'):u.committed('abcd123','abcd234',[p])
+                    self.blobs={p:(None,b'')}
+                    with self.assertRaisesRegex(RuntimeError,'basenames'):self.update()
+            git.assert_not_called()
+        self.assertEqual(list(self.out.iterdir()),[])
+
     def test_success_preserves_disk_preimage_and_uses_git_bytes(self):
         result=self.update()
         self.assertEqual(result['status'],'installed')

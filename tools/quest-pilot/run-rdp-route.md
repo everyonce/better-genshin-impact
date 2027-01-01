@@ -277,6 +277,12 @@ and the path to that installation’s `artifacts` folder. The updater records
 the resolved path in the plan. The RDP worker checks it and the loaded
 binaries again before writing. Git versions come from the invoking checkout.
 
+To install a new image template with the script that uses it, list both
+files in the same command. Give the image name relative to the pilot
+directory, for example `assets/guild-emblem.png`. The `assets` directory
+must already exist. PNG files are verified byte-for-byte. If the script
+update fails, the updater rolls back the template change too.
+
 To add a module and update its callers together, list every changed script, for example `gate-tower-combat.js bgi.js`. Each new name must be absent from the old commit and the installed pilot directory and present as a regular file in the new commit. The updater installs new modules in the order listed before replacing existing callers. List dependencies first among new modules.
 
 The next pilot launch loads the new scripts. The command prints its evidence directory under `artifacts/pilot-updates`. It stores the original bytes and SHA-256 hashes for replacements, and records the absent originals and new hashes for additions. A partial update rolls back in reverse order while the same owner is idle. The updater removes an added script only if its file identity and contents still match the installation. A `recovery_required` receipt lists any files restored before ownership or file verification failed. The remaining leases keep public routes from starting with a partial installation.

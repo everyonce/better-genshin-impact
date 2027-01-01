@@ -164,11 +164,11 @@
   return labels.filter(r=>r&&/^Lv[.,]?\s*1$/i.test(String(r.text).trim())&&
    Math.abs(r.x+r.width/2-b.x)<=100&&b.y-(r.y+r.height/2)>=6&&b.y-(r.y+r.height/2)<=50).length===1?b:null;
  }
- function scan(o,state,count){
+ function scan(o,state,count,candidates=count){
   const h=o.hud,s=h.enemyBarObservation,d=h.enemyBarDiagnostic;
   return !!(s&&d&&!d.overloaded&&s.version===1&&s.kind==='normal-ground-enemy-observation-v1'&&s.state===state&&
    s.session===o.session&&s.frameId===o.frameId&&s.capturedAt===h.captureStamp.capturedAt&&
-   s.candidateCount===count&&s.acceptedCount===count&&Array.isArray(d.fieldCandidates)&&d.fieldCandidates.length===count&&
+   s.candidateCount===candidates&&s.acceptedCount===count&&Array.isArray(d.fieldCandidates)&&d.fieldCandidates.length===candidates&&
    Array.isArray(h.enemyBars)&&h.enemyBars.length===count);
  }
  // To leave camp, Kaeya needs both the navigation check and the tower check
@@ -219,6 +219,75 @@
  }
  // The rushing guards still have five-pixel bars as they reach Kaeya. Require
  // exactly one guard on the platform and another beside the character.
+ // From this spot Kaeya can see three guards converging while the archer
+ // attacks from above. While the last guard rushes, the archer's bar sways
+ // farther to the right (ground images 404–407). Identify the platform
+ // only to separate the targets. This view never authorizes a bow shot.
+ function archerAboveFight(o,b){
+  const yaw=o.map.cameraAngle-292.5;
+  const left=b.x-b.width/2;
+  return platformGuard(o,b)||
+   Math.hypot(o.map.x+1182,o.map.y-2202.7)<=1&&yaw>=21&&yaw<=32.5&&
+   b.y>=185&&b.y<=212&&b.width>=62&&b.width<=68&&b.height>=3&&b.height<=6&&
+   Math.abs(left-(1016-8.5*yaw))<=16;
+ }
+ // The image reader sometimes trims a translucent row from a bar.
+ // Its solidCores record identifies the exact contour it came from.
+ function sameBar(a,b){
+  return a&&b&&a.x===b.x&&a.y===b.y&&a.width===b.width&&a.height===b.height&&a.rectangularity===b.rectangularity;
+ }
+ // Which guard is rushing Kaeya? Keep the possible attacker at the
+ // fence in the count and hold all inputs while his warning is visible.
+ function guardsAtFence(o,api){
+  if(!api.aimed||!o||!o.hud)return null;
+  const {enemyBars:bars,enemyBarDiagnostic:d}=o.hud;
+  const raw=d&&d.fieldCandidates;
+  if(!Array.isArray(bars)||bars.length<2||bars.length>4||
+     !Array.isArray(raw)||raw.length<bars.length||raw.length>8||
+     !scan(o,'threat',bars.length,raw.length)||!firingLane(o.map,5.5)||
+     o.hud.interact||o.hud.hostileDirectionArrow||o.hud.aerialBossVisible||
+     !base(o,api,.85,5.5)||!party(o,'Kaeya'))return null;
+
+  // Unambiguous native detections, each backed by its own contour.
+  const used=new Set(),guards=[];
+  let archer=null;
+  for(const bar of bars){
+   if(!intact(bar))return null;
+   const cut=Array.isArray(d.solidCores)&&d.solidCores.find(r=>r&&sameBar(r.core,bar));
+   const contour=raw.find(c=>sameBar(c,cut?cut.raw:bar));
+   if(!contour||used.has(contour))return null;
+   used.add(contour);
+   if(archerAboveFight(o,bar)){
+    if(archer)return null;
+    archer=bar;
+   }else if(bar.x>=350&&bar.x<=1600&&bar.y>=360&&bar.y<=600&&
+            bar.width>=62&&bar.width<=110&&bar.height>=3&&bar.height<=10){
+    guards.push(bar);
+   }else return null;
+  }
+  if(!archer)return null;
+
+  // A third guard can appear over the fence before his whole bar is on
+  // screen. Count him as a possible attacker, but let Kaeya face one of
+  // the guards he can clearly see. Stop for any other unexplained bar.
+  let attackers=guards.length,warning=false;
+  for(const b of raw){
+   if(used.has(b))continue;
+   if(!b||![b.x,b.y,b.width,b.height,b.rectangularity].every(Number.isFinite)||
+      b.x<0||b.x>1920||b.y<0||b.y>1080||b.width<=0||b.height<=0||
+      b.rectangularity<0||b.rectangularity>1.05)return null;
+   if(b.x<350&&b.y>=360&&b.y<=420&&b.width>=62&&b.width<=78&&
+      b.height>=3&&b.height<=6&&b.rectangularity>=.6){
+    if(++attackers>3)return null;
+   }else{
+    if(warning||b.width<10||b.width>22||b.height<7||b.height>18||
+       b.x>570||Math.abs(b.y-540)>230||Math.abs(Math.hypot(b.x-960,b.y-540)-495)>42)return null;
+    warning=true;
+   }
+  }
+  if(warning&&attackers===guards.length)return null;
+  return {guards,attackers,warning};
+ }
  function roadMelee(o){
   const bars=o.hud.enemyBars;
   if(bars.length<2||bars.length>4||!scan(o,'threat',bars.length)||!firingLane(o.map,5.5)||
@@ -656,6 +725,6 @@
   }
   return {current,turns,result};
  }
- root.GateTowerCombat={campPartyRows,candidate,firingLane,searchTurn,bowGround,defensiveEntry,closeTargets,needsRepeat,repeatedMelee,base,party,bar,scan,samePose,canLeave,aligned,aimMode,aimTarget,tryRelease,aimedVolley,feedback,run};
+ root.GateTowerCombat={guardsAtFence,campPartyRows,candidate,firingLane,searchTurn,bowGround,defensiveEntry,closeTargets,needsRepeat,repeatedMelee,base,party,bar,scan,samePose,canLeave,aligned,aimMode,aimTarget,tryRelease,aimedVolley,feedback,run};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.GateTowerCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

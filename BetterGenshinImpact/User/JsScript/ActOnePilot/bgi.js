@@ -3576,7 +3576,8 @@ function createActOneAdapter(sessionId,options) {
             var original=o=>actTwoOriginalAccount(o.ocr||[]);
             var apiContext={now:Date.now,session:travel.session,original:original,aimed:true};
             var atTower=tower.candidate(entry,apiContext);
-            var campEnemy=o=>atTower||tower.closeTargets(o,apiContext,'Kaeya').length>0;
+            var campEnemy=o=>atTower||tower.closeTargets(o,apiContext,'Kaeya').length>0||
+                !!tower.guardsAtFence(o,apiContext);
             if(!native.worldEntry(entry,request,Date.now(),original,campEnemy)||
                 !tower.firingLane(entry.map,9)||Math.hypot(entry.map.x-seen.map.x,entry.map.y-seen.map.y)>3||
                 entry.hud.interact&&!atTower||entry.hud.aerialBossVisible||entry.hud.swimming||
@@ -6227,7 +6228,8 @@ function createActOneAdapter(sessionId,options) {
             var shotPosition,towerContext={now:Date.now,session:request.session,original:original,aimed:true};
             function towerCandidate(o){return !!tower&&tower.candidate(o,towerContext);}
             function closeKaeyaTargets(o){return tower?tower.closeTargets(o,towerContext,'Kaeya'):[];}
-            function campEntry(o){return towerCandidate(o)||closeKaeyaTargets(o).length>0||tower&&tower.closeTargets(o,towerContext,'Amber').length>0;}
+            function guardsAtFence(o){return tower&&tower.guardsAtFence(o,towerContext);}
+            function campEntry(o){return towerCandidate(o)||closeKaeyaTargets(o).length>0||tower&&tower.closeTargets(o,towerContext,'Amber').length>0||!!guardsAtFence(o);}
             function towerBars(o){var b=tower&&tower.bar(o);return b?[b]:[];}
             async function observeTower(){towerGroundRequested=true;try{return await observe();}finally{towerGroundRequested=false;}}
             // Check the bow stance on a fresh view without saving a PNG or running OCR.
@@ -6253,7 +6255,7 @@ function createActOneAdapter(sessionId,options) {
                 if(ambushWitness)defenseParam=native.targetingParam(new AutoFightParam('English Cyrus Defense'),true);
             }
             function original(o){return actTwoOriginalAccount(o.ocr||[]);}
-            function eligible(o){if(towerCandidate(o)||closeKaeyaTargets(o).length)return true;if(o&&o.acquisition)return acquisition.eligible(o,initial,ambushWitness,Date.now());if(probing)return native.deadlineProbe(o,Date.now(),request.session,original);return finishing?native.finish(o,witness,prior,permit,request,Date.now(),original):native.encounter(o,Date.now(),request.session,original,group,pack);}
+            function eligible(o){if(towerCandidate(o)||closeKaeyaTargets(o).length||guardsAtFence(o))return true;if(o&&o.acquisition)return acquisition.eligible(o,initial,ambushWitness,Date.now());if(probing)return native.deadlineProbe(o,Date.now(),request.session,original);return finishing?native.finish(o,witness,prior,permit,request,Date.now(),original):native.encounter(o,Date.now(),request.session,original,group,pack);}
             function acquire(){
                 checkStop();ready();var capturedAt=Date.now(),img=captureGameRegion();
                 try{
@@ -6374,6 +6376,7 @@ function createActOneAdapter(sessionId,options) {
                         actionId:function(index){return request.id+':rotation:'+index;},
                         shootAfterMelee:worldEntry,
                         towerCandidate:towerCandidate,
+                        guardsAtFence:tower.firingLane(current.map,9)?guardsAtFence:undefined,
                         runTower:function(o,index,deadline,followLabel){return tower.run(o,index,{now:Date.now,session:request.session,original:original,aimed:true,
                             followLabel:followLabel,requireClearBaseline:!!walkable,
                             checkStop:function(){checkStop();ready();if(Date.now()>=deadline)throw Error('Tower encounter deadline reached');},

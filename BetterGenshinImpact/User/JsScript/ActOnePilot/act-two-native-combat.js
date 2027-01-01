@@ -83,8 +83,8 @@
  }
  // Taller rendered bars are the existing proximity cue; center breaks ties.
  // Red segment width is health, so it never decides approach priority.
- function fieldTarget(o,pack){
-  const bars=targets(o);
+ function fieldTarget(o,pack,guards){
+  const bars=guards||targets(o);
   if(pack===true)bars.sort((a,b)=>b.height-a.height||Math.abs(a.x-960)-Math.abs(b.x-960)||b.y-a.y||a.x-b.x);
   return bars[0];
  }
@@ -108,13 +108,18 @@
  }
  // The request shares two passive captures across all approach/rotation phases.
  async function reacquireFieldTarget(current,api,afterSwing=false){
-  if(api.eligible(current)||!api.pack||!api.reacquisition||!api.emptyField(current))return current;
+  if(!api.pack||!api.reacquisition)return current;
+  // At the fence a warning can appear just before the last club wielder
+  // enters the frame. Give him time to come into view with all keys up.
+  const fence=api.guardsAtFence?.(current);
+  const warning=fence?.warning;
+  if(!warning&&(api.eligible(current)||!api.emptyField(current)))return current;
   const anchor=current,failed='Stationary field reacquisition changed source, pose or deadline';
   let pending=null;
   while(api.reacquisition.remaining>0){
    api.checkStop();
    if(api.now()+150>=api.deadline){
-    if(pending)throw Error('No time to confirm the nearby melee target');
+    if(warning||pending)throw Error('No time to confirm the nearby melee target');
     return current;
    }
    const before=current,startedAt=api.now();api.reacquisition.remaining--;
@@ -124,6 +129,12 @@
    if(api.now()>=api.deadline||!current||current.session!==anchor.session||
       !Number.isInteger(current.frameId)||current.frameId<=before.frameId||
       !Number.isFinite(current.timestamp)||current.timestamp<=before.timestamp)throw Error(failed);
+   const nowAtFence=api.guardsAtFence?.(current);
+   // Don't resume until we can still account for every attacker.
+   if(warning&&(!nowAtFence||nowAtFence.attackers<fence.attackers||
+      !sameFieldPose(current,anchor)||!api.eligible(current)||
+      !(current.hud.captureStamp.capturedAt>before.hud.captureStamp.capturedAt)||
+      !(current.hud.captureStamp.capturedAt>=startedAt)))throw Error(failed);
    const melee=afterSwing&&contactAfterSwing(api,anchor,current);
    if(pending){
     if(!melee||!sameFieldPose(current,before)||Math.hypot(melee.x-pending.x,melee.y-pending.y)>38||
@@ -134,8 +145,9 @@
     pending=melee;
     continue;
    }
-   if(api.eligible(current)||!api.emptyField(current))return current;
+   if(!nowAtFence?.warning&&(api.eligible(current)||!api.emptyField(current)))return current;
   }
+  if(api.guardsAtFence?.(current)?.warning)throw Error('A guard is still out of view at the tower');
   return current;
  }
  // Retain newly visible, independently located reward text without a kill claim.
@@ -280,7 +292,7 @@
    // A club wielder can move into melee range while the camera turns toward the platform.
    if(api.closeTargets&&api.closeTargets(current).length)return current;
    if(api.towerCandidate&&api.towerCandidate(current))return current;
-   const bar=fieldTarget(current,api.pack),dx=api.cameraDelta([bar]);
+   const bar=fieldTarget(current,api.pack,api.guardsAtFence?.(current)?.guards),dx=api.cameraDelta([bar]);
    // In the Temple capture a centered four-pixel bar at y=498 was within Kaeya's lunge;
    // the four-step approach ended at y=418 in a later capture and both swings missed.
    const inReach=(api.pack&&bar.damageTrail)||bar.height>=8||bar.y>=620||

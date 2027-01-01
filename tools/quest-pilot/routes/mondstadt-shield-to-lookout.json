@@ -1,0 +1,17 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1290.904296875,
+    "y": 2097.9423828125,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1309.5,
+      "y": 2110.5
+    }
+  ],
+  "provenance": "Kaeya met a Hilichurl carrying a wooden shield at this bend. This short walk lets him resume at that encounter and continue to the lookout."
+}

@@ -5775,6 +5775,7 @@ function createActOneAdapter(sessionId,options) {
             wolfWitnessState={continued:false,acted:false,paused:false,lastInputFrame:-1,permit:null,baseline:null};
             wolfSpikeState={continued:false,selectedKaeya:false,cast:false,selectedAmber:false,moves:0,paused:false,lastInputFrame:-1,pauseFrame:null,readyAt:null,amberBaseline:null,kaeyaBaseline:null,iceVerified:false,bankVerified:false,reuseSource:null,usingExistingIce:false,jumpAttempted:false,crossingCharacter:'amber'};
             var revision = {}, names = ['main.js','engine.js','bgi.js','mission.js','combat.js','recovery.js'];
+            if(value.step==='actTwoGateJournalClose')names.push('act-two-journal-recovery.js');
             if(value.mission==='questStep'&&['handbookCatalogueScroll','handbookCatalogueSelect','handbookCatalogueTrack'].includes(value.step))names.push('handbook-catalogue.js');
             if(value.mission==='navigation'&&value.objective==='Explore for Adventure Rank')names.push('navigation-safety.js');
             if(value.mission==='questStep'&&value.step==='actTwoShieldPyro')names.push('act-two-shield-pyro.js','shield-response.js','shield-vision.js');
@@ -7724,7 +7725,7 @@ function createActOneAdapter(sessionId,options) {
         closeActTwoSouvenir: async function(o){checkStop();ready();if(request.step!=='actTwoRecover'||!this.actTwoSouvenirReady(o))throw new Error('Fresh exact Souvenir Shop required');await boundedKey('VK_ESCAPE',60,o.frameId);},
         actTwoJournalRecoveryReady: function(o){
             var guard=eval(file.readTextSync('act-two-journal-recovery.js')+'\nActTwoJournalRecovery;');
-            return guard.ready(o,Date.now(),request.session,actTwoOriginalAccount(o&&o.ocr||[]));
+            return guard.ready(o,Date.now(),request.session,actTwoOriginalAccount(o&&o.ocr||[]),request.step==='actTwoGateJournalClose');
         },
         runActTwoJournalRecovery: async function(initial,observe){
             if(request.step==='actTwoRecover'&&initial&&initial.session===request.session&&Date.now()>=initial.timestamp&&Date.now()-initial.timestamp<=1000&&actTwoOriginalAccount(initial.ocr)&&initial.hud.auto&&(initial.hud.choice||initial.hud.dialogueReady)&&!initial.hud.health&&!initial.hud.groundControls&&
@@ -7732,10 +7733,14 @@ function createActOneAdapter(sessionId,options) {
                 var recoveryMission=eval(file.readTextSync('mission.js')+'\nActOneMission;');
                 return this.finishActTwoDialogue(initial,observe,await recoveryMission.runDialogue(this,observe));
             }
-            if(request.step!=='actTwoRecover'||!this.actTwoJournalRecoveryReady(initial))throw new Error('Fresh original-account Cyrus journal required for recovery');
+            // At the gate, only this freshly observed page can be closed.
+            const requireJournal=()=>{
+                if(!['actTwoRecover','actTwoGateJournalClose'].includes(request.step)||
+                   !this.actTwoJournalRecoveryReady(initial))throw new Error('Cannot confirm the expected quest journal');
+            };
             checkStop();ready();release();
             var event={type:'actTwoJournalRecovery',frameId:initial.frameId,startedAt:Date.now()};events.push(event);
-            try{await boundedKey('VK_ESCAPE',60,initial.frameId);await sleep(650);}
+            try{await boundedKey('VK_ESCAPE',60,initial.frameId,requireJournal);await sleep(650);}
             finally{release();event.finishedAt=Date.now();}
             return finishWithLocalPause(loadLocalPause(),this,initial,observe,initial.frameId,{status:'completed',step:request.step,journalCloseAttempts:1,questComplete:false},null);
         },
@@ -9245,6 +9250,7 @@ function createActOneAdapter(sessionId,options) {
                 pauseImageUsable&&pauseImageUsable(o,Date.now())&&actOneLocalPauseInputReady(o,Date.now(),request.session));
         },
         pauseKey: async function(o,key){
+            if (!pauseProtectionActive) throw new Error('Fresh pinned observation required inside a pause transaction');
             if(['VK_B','VK_J','VK_ESCAPE'].indexOf(key)<0||pauseProtectionKeys[key])
                 throw new Error('An unused pause-only key is required');
             if(!this.pauseInputReady(o))return 'no key sent';

@@ -491,23 +491,28 @@ test('gate pause sends no key-down on a view that expired after readiness',async
   return {x:-1120.64,y:2190.83};
  };
  // Make the last readiness check before B take longer than the exposure budget.
- let insideKey=false,late=false;
+ let insideKey=false,lateFrame=null,lastField=null;
  const key=f.adapter.pauseKey,ready=f.adapter.pauseInputReady,clock=f.context.Date.now;
  f.adapter.pauseKey=function(...args){insideKey=true;try{return key.apply(this,args);}finally{insideKey=false;}};
  f.adapter.pauseInputReady=function(o){
   const ok=ready.call(this,o);
-  if(ok&&insideKey&&!late){late=true;f.context.Date.now=()=>clock()+1500;}
+  if(ok&&insideKey&&lateFrame===null){lateFrame=o.frameId;f.context.Date.now=()=>clock()+1500;}
   return ok;
  };
  const initial=await f.adapter.observe('lion-adapter-test',2);
  const result=await f.adapter.runLisaWindriseTeleport(initial,async mode=>{
   const o=await f.observe(mode);
+  if(lateFrame!==null && f.getScreen()==='field') {
+   assert.deepEqual(Array.from(f.inputs.filter(e=>e.kind==='down')),[]);
+   lastField=o.frameId;
+  }
   if(f.getScreen()==='field')o.ocr.push(rows.find(r=>r.text.includes('UID')));
   return o;
  });
- assert.ok(late);
- assert.equal(result.pauseProof.kind,'journal');
- assert.deepEqual(Array.from(f.inputs.filter(x=>x.kind==='down'),x=>x.key),['VK_J']);
+ assert.notEqual(lateFrame,null);
+ assert.ok(lastField>lateFrame);
+ assert.equal(result.pauseProof.kind,'inventory');
+ assert.deepEqual(Array.from(f.inputs.filter(x=>x.kind==='down'),x=>x.key),['VK_B']);
 });
 test('a wider map needs regional proof when the detailed gate landmarks are absent',async()=>{
  const woods=r=>r.text==='Whispering Woods';

@@ -59,6 +59,7 @@ test('offer B on a fresh image if the previous image expired before key-down', a
     let lastObservation, pauseProtectionLastInputFrame = 0;
     const pauseProtectionKeys = Object.create(null);
     const {Date,boundedKey,pauseImageUsable,events} = env;
+    const pauseProtectionActive = true;
     const adapter = {${program.slice(start,end)}};
     return {
       observe(o) { lastObservation = o; },

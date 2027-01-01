@@ -3789,6 +3789,37 @@ class RouteStartNearTests(unittest.TestCase):
         self.assertEqual([p.get('step',p['mission']) for p in pilot.calls],
             ['observe','actTwoMapClose','observe','worldInventoryClose','observe','worldInventory','observe','navigation'])
 
+
+    def test_resume_at_the_gate_after_bettergi_used_j_to_park(self):
+        inventory = controller_scene('inventory')
+        point = dict(map='Teyvat',x=-1120.63,y=2190.83)
+        self.route.update(startNear=dict(point,radius=10),waypoints=[dict(point,x=-1130)])
+        home = self.world()
+        home['map'].update(point)
+
+        source = controller_scene('modal')
+        source['hud'].update(journal=True, bigMap=False, dialogueReady=False, choice=False)
+        source['ocr'].extend(dict(text=label,x=x,y=y) for label,x,y in [
+            ('In Progress', 135, 27),
+            ('Archon Quests', 150, 117),
+            ('Unexpected Encounter', 876, 123),
+            ('Prologue: Act II', 188, 206),
+            ('Talk to Paimon', 924, 252),
+            ('Unexpected Encounter', 188, 268)])
+        closed = self.confirmed_map_close()
+        closed['result']['step'] = 'actTwoGateJournalClose'
+        pilot = ReplayPilot(self.clock,[closed,
+            dict(mission='questStep',source=home,result=dict(resumedWorld=True)),
+            dict(mission='questStep',source=inventory,result=dict(pausedInventory=True)),
+            dict(mission='navigation',source=inventory,result=dict(status='arrived',nextWaypointIndex=1))],
+            source=source)
+        result = self.run_route(pilot)
+        self.assertEqual(result['status'],'arrived')
+        self.assertEqual(result['startNearVerified']['frameId'],6)
+        self.assertEqual(result['startJournalClose']['pauseFrameId'],3)
+        self.assertEqual([p.get('step',p['mission']) for p in pilot.calls],
+            ['observe','actTwoGateJournalClose','observe','worldInventoryClose','observe','worldInventory','observe','navigation'])
+
     def test_ambiguous_foreign_and_menu_maps_cannot_send_a_close(self):
         for index, mutate in enumerate((lambda s:s['ocr'].pop(),lambda s:s['ocr'].append(dict(text='Teleport',x=1660,y=1000)),
                        lambda s:s['hud'].update(loading=True),lambda s:s['ocr'][0].update(text='UID: 123456789'),

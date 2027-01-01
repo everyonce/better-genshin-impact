@@ -679,6 +679,9 @@ class GuardedPilot:
             if step in ROUTE_TELEPORT_STEPS.values():
                 if not regional_map_ready(source):
                     raise RouteError('Native map teleport requires an open regional map.')
+            elif step == 'actTwoGateJournalClose':
+                if not gate_journal_open(source):
+                    raise RouteError('The expected Archon Quest journal must be open.')
             elif step == 'actTwoMapClose':
                 if not start_regional_map(source):
                     raise RouteError('Start-map close requires a recognized open regional map.')
@@ -983,6 +986,24 @@ def regional_map_ready(source):
     """Distinguish the regional map from an unrelated menu before dispatching native map travel."""
     hud = source['hud']
     return hud.get('bigMap') is True and hud.get('world') is False and not hud.get('journal')
+
+
+def gate_journal_open(source):
+    """Recognize the selected Archon Quest in both columns before asking BetterGI to close J."""
+    h, rows = source.get('hud') or {}, source.get('ocr')
+    if (h.get('journal') is not True or h.get('world') is not False
+            or source.get('map') is not None or not isinstance(rows, list)
+            or any(h.get(k) for k in ('auto','bigMap','choice','dialogueReady','groundControls','health','loading','unknownHud'))):
+        return False
+
+    def one(text, x, y):
+        return sum(1 for r in rows if isinstance(r, dict) and str(r.get('text', '')).strip() == text
+                   and type(r.get('x')) in (int, float) and abs(r['x']-x) <= 20
+                   and type(r.get('y')) in (int, float) and abs(r['y']-y) <= 20) == 1
+
+    return (one('In Progress', 140, 35) and one('Archon Quests', 150, 120)
+            and one('Prologue: Act II', 195, 205) and one('Unexpected Encounter', 195, 270)
+            and one('Unexpected Encounter', 880, 125) and one('Talk to Paimon', 930, 250))
 
 
 def start_regional_map(source):
@@ -3097,30 +3118,37 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 inventory_navigation = None if continuous_ground in ('world','park') and (not talk_to or guild_walk) else EXPLORATION_OBJECTIVE
                 state['continuedFromProgress'] = dict(path=str(continue_from_progress),
                     **{key: continuation[key] for key in ('requestId', 'sourceFrameId', 'pauseFrameId', 'terminalFrameId')})
-            # At entry only, let the native map-close operation restore inventory. The
-            # ordinary world observation must still locate the avatar inside startNear.
+            # At entry only, leave the map or J and independently verify the inventory.
+            # Afterward, still measure the avatar's position within startNear.
+            close_menu = None
             if (len(state['records']) == 1 and start_near and not destination
-                    and objective == EXPLORATION_OBJECTIVE and source_account_matches(source, expected_uid)
-                    and start_regional_map(source)):
+                    and objective == EXPLORATION_OBJECTIVE and source_account_matches(source, expected_uid)):
+                if start_regional_map(source):
+                    close_menu = 'actTwoMapClose'
+                elif (math.hypot(start_near['x']+1120.63, start_near['y']-2190.83) <= 1
+                      and gate_journal_open(source)):
+                    close_menu = 'actTwoGateJournalClose'
+            if close_menu:
                 if pilot.stopped() or monotonic() >= deadline:
-                    raise RouteError('Start-map close stopped before dispatch.')
-                closed = dispatch('questStep', source, dict(step='actTwoMapClose'))
+                    raise RouteError('Menu close stopped before dispatch.')
+                closed = dispatch('questStep', source, dict(step=close_menu))
                 terminal = pilot.current()
                 require_fresh_source(terminal, pilot.session, clock_ms())
                 pause_frame = closed['pauseProof'].get('pauseFrameId') if protected_inventory(closed) else None
-                if (type(pause_frame) is not int or closed.get('step') != 'actTwoMapClose'
+                if (type(pause_frame) is not int or closed.get('step') != close_menu
                         or closed.get('status') != 'completed'
                         or not source['frameId'] < pause_frame <= terminal['frameId']
                         or not source_account_matches(terminal, expected_uid) or not pilot.inventory_ready(terminal)):
-                    raise RouteError('Start-map close did not verify the expected inventory.')
-                state['startMapClose'] = dict(requestId=state['records'][-1]['request']['id'],
+                    raise RouteError('Menu close did not verify the expected inventory.')
+                name = 'startMapClose' if close_menu == 'actTwoMapClose' else 'startJournalClose'
+                state[name] = dict(requestId=state['records'][-1]['request']['id'],
                     sourceFrameId=source['frameId'], pauseFrameId=pause_frame)
                 save()
                 if pilot.stopped() or monotonic() >= deadline:
-                    raise RouteError('Start-map handoff stopped before inventory close.')
+                    raise RouteError('Menu handoff stopped before inventory close.')
                 source = travel_source()
                 if pilot.stopped() or monotonic() >= deadline or not pilot.inventory_ready(source):
-                    raise RouteError('Fresh inventory after start-map close is unavailable.')
+                    raise RouteError('Fresh inventory after menu close is unavailable.')
                 dispatch('questStep', source, dict(step='worldInventoryClose'))
                 continue
             # Native travel ends in inventory. Open it once for a fresh field measurement before

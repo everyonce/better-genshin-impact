@@ -371,3 +371,61 @@ test('Kaeya reaches the archer when his last step registers', async () => {
         await assert.rejects(finish(changed), /Lost sight of the nearby enemy/);
     }
 });
+
+test('Kaeya uses the last pan to line up his next one', async () => {
+    // Fire archer behind the palisade, before and after Kaeya turned left.
+    function archer(n, pose, bar) {
+        const view = scene(poses[2]);
+        view.frameId = view.hud.captureStamp.frameId = n;
+        view.timestamp += 476 * (n - 89);
+        view.hud.captureStamp.capturedAt += 476 * (n - 89);
+        Object.assign(view.map, pose);
+        view.hud.enemyBars = [bar];
+        return view;
+    }
+    const before = archer(89, {x: -1359.715, y: 1996.376, cameraAngle: 60.5},
+        {x: 619.5, y: 431, width: 65, height: 4, rectangularity: 0.98958});
+    const after = archer(90, {x: -1359.719, y: 1996.374, cameraAngle: 48},
+        {x: 772.5, y: 424, width: 63, height: 4, rectangularity: 0.98387});
+
+    async function turn(change, mirror = false) {
+        const left = structuredClone(before), right = structuredClone(after), pans = [];
+        if (mirror) {
+            for (const view of [left, right]) {
+                view.map.cameraAngle = 360 - view.map.cameraAngle;
+                view.hud.enemyBars[0].x = 1920 - view.hud.enemyBars[0].x;
+            }
+        }
+        if (change) change(right);
+        await assert.rejects(native.approachFieldTarget(left, {
+            eligible: () => true, pack: true, encounterDeadline: 35000,
+            cameraDelta: acquisition.cameraDelta, checkStop: () => {},
+            now: () => after.timestamp, sleep: async () => {},
+            forward: () => assert.fail('archer is still to one side'),
+            observe: async () => {
+                assert.equal(pans.length, 1, 'unexpected extra view');
+                return right;
+            },
+            turn: dx => {
+                pans.push(dx);
+                if (pans.length === 2) throw new Error('second pan');
+            }
+        }), /second pan/);
+        return pans;
+    }
+
+    assert.deepEqual(await turn(), [-153, -187]);
+    assert.deepEqual(await turn(null, true), [153, 188]);
+
+    for (const change of [
+        o => o.map.x += 1,
+        o => o.map.cameraAngle += 5,
+        o => o.hud.enemyBars[0].width += 16,
+        o => o.hud.enemyBars[0].y += 40,
+        o => o.hud.captureStamp.session = 'different',
+        o => o.hud.captureStamp.capturedAt -= 476,
+        o => o.frameId++
+    ]) {
+        assert.deepEqual(await turn(change), [-153, -84]);
+    }
+});

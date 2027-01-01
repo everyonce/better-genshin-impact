@@ -391,8 +391,45 @@
     Math.hypot(next.x - bar.x, next.y - bar.y) <= 25 && Math.abs(next.width - bar.width) <= 12;
  }
 
+ // Two close archers can need different camera turns for the same
+ // screen offset. Measure how far this enemy moved across the image
+ // in response to the previous turn. Use it only for the next pan.
+ function adjustFromLastTurn(last, view, bar, dx) {
+  if (!last || !dx) return dx;
+  const before = last.view;
+  if (before.hud?.enemyBars?.length !== 1 || view.hud?.enemyBars?.length !== 1 ||
+      before.map.map !== 'Teyvat' || view.map.map !== 'Teyvat' ||
+      view.frameId !== before.frameId + 1 || view.session !== before.session) return dx;
+
+  // Walking, a second enemy, or a change in the bar would confound
+  // the measurement even if this is still a valid combat scene.
+  const first = before.hud.captureStamp, second = view.hud.captureStamp;
+  const captured = (stamp, frame) => stamp?.session === frame.session && stamp?.frameId === frame.frameId &&
+    stamp?.source === 'game-capture-start' && Number.isFinite(stamp?.capturedAt);
+  if (!captured(first, before) || !captured(second, view)) return dx;
+  const elapsed = second.capturedAt - first.capturedAt;
+  const walked = Math.hypot(view.map.x - before.map.x, view.map.y - before.map.y);
+  if (!(elapsed > 0 && elapsed < 1000 && walked <= .35 &&
+        Math.abs(bar.y - last.bar.y) <= 20 && bar.width >= 60 &&
+        Math.abs(bar.width - last.bar.width) <= 8)) return dx;
+
+  const yaw = (view.map.cameraAngle - before.map.cameraAngle + 540) % 360 - 180;
+  const shifted = last.bar.x - bar.x;
+  const degreesPerCount = yaw / last.dx, pixelsPerDegree = shifted / yaw;
+  const error = bar.x - 960;
+  if (!(Math.abs(yaw) >= 5 && degreesPerCount >= .07 && degreesPerCount <= .13 &&
+        pixelsPerDegree >= 7 && pixelsPerDegree <= 16 &&
+        Math.abs(error) < Math.abs(last.bar.x - 960) && Math.sign(error) === Math.sign(last.dx) &&
+        Math.sign(error) === Math.sign(dx))) return dx;
+
+  const counts = Math.round(error * last.dx / shifted);
+  const pan = Math.max(-200, Math.min(200, counts));
+  return Math.abs(pan) > Math.abs(dx) ? pan : dx;
+ }
+
  async function approachFieldTarget(initial,api){
   let canSettle = true;
+  let lastTurn = null;
   let current=initial,turns=api.approachBudget?api.approachBudget.turns:0,steps=api.approachBudget?api.approachBudget.steps:0;
   const started=api.now(),origin=api.origin||initial.map;
   const routeApproach=api.pack&&Number.isFinite(api.encounterDeadline);
@@ -407,7 +444,11 @@
    if(api.closeTargets&&api.closeTargets(current).length)return current;
    if(api.towerCandidate&&api.towerCandidate(current))return current;
    const bar=fieldTarget(current,api.pack,api.guardsAtFence?.(current)?.guards),usualTurn=api.cameraDelta([bar]);
-   const dx = routeApproach ? eastRoadMeleeTurn(current, bar, usualTurn) : usualTurn;
+   let dx = usualTurn;
+   if (routeApproach) {
+    dx = adjustFromLastTurn(lastTurn, current, bar, eastRoadMeleeTurn(current, bar, usualTurn));
+    lastTurn = dx ? {view: current, bar, dx} : null;
+   }
    // In the Temple capture a centered four-pixel bar at y=498 was within Kaeya's lunge;
    // the four-step approach ended at y=418 in a later capture and both swings missed.
    const inReach=(api.pack&&bar.damageTrail)||bar.height>=8||bar.y>=620||

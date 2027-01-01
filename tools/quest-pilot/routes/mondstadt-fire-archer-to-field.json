@@ -1,0 +1,42 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1366.27,
+    "y": 1991.07,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1360.64,
+      "y": 1995.64
+    },
+    {
+      "map": "Teyvat",
+      "x": -1357.96,
+      "y": 2003.9
+    },
+    {
+      "map": "Teyvat",
+      "x": -1354.49,
+      "y": 2010.35
+    },
+    {
+      "map": "Teyvat",
+      "x": -1343.25,
+      "y": 2024.46
+    },
+    {
+      "map": "Teyvat",
+      "x": -1335.74,
+      "y": 2035.07
+    },
+    {
+      "map": "Teyvat",
+      "x": -1328.24,
+      "y": 2045.69
+    }
+  ],
+  "provenance": "Leave the fire archer's camp through the same opening Kaeya walked in, then return to the upper field."
+}

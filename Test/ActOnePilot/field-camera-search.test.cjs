@@ -319,3 +319,26 @@ test('turn left toward both warnings when one is brighter than the other', () =>
     assert.equal(result.arrow.side, 'left');
     assert.deepEqual(retries, [589]);
 });
+
+test('distinguish a sliver of the chevron from a health bar', () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+    // The frame that would have confirmed the left turn by the crates.
+    const parts = [[520.5,729.5,13,19,0.336],[530,731,12,8,0.37],[465.5,597.5,5,7,0.604],[460,579.5,14,7,0.288],[528.5,740.5,17,5,0.289],[452.5,584.5,9,3,0.031]]
+        .map(([x,y,width,height,rectangularity]) => ({x,y,width,height,rectangularity}));
+    const crops = [[589,[[11,6,33,30,337]],[[28,16,15,10,66],[12,7,26,29,164.5]]],[732,[[25,19,14,9,71],[12,11,28,26,222.5]],[[22,30,17,5,18.5],[26,19,12,8,28],[16,12,12,19,73.5]]]];
+    const read = (origin, pieces, wide) => {
+        const shapes = crops.find(([y]) => y === origin.y)[wide ? 1 : 2];
+        return ctx.actOneJoinedWarning(pieces, origin, shapes.map(
+            ([x,y,width,height,area]) => ({x,y,width,height,area})
+        ));
+    };
+
+    assert.equal(ctx.actOneWarningsAgree(parts, read)?.arrow.side, 'left');
+    assert.equal(ctx.actOneWarningsAgree(parts, () => null), null);
+
+    for (const rectangularity of [.65, .95, NaN]) {
+        parts[4].rectangularity = rectangularity;
+        assert.equal(ctx.actOneWarningsAgree(parts, read), null);
+    }
+});

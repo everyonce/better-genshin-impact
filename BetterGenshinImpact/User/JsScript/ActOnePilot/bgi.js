@@ -933,7 +933,7 @@ function actOneWarningGroups(parts) {
                     cluster.push(left.splice(i, 1)[0]);
             }
         }
-        const origin = actOneWarningCluster(cluster);
+        const origin = actOneWarningCluster(cluster, true);
         if (!origin) return [];
         groups.push({origin, parts:cluster});
     }
@@ -995,13 +995,16 @@ function actOneWarningsAgree(parts, read) {
     return {...single, readings:groups.map(({origin}, i) => ({origin, ...readings[i]}))};
 }
 
-function actOneWarningCluster(parts){
+// A thin, irregular sliver can be part of an arrow. In a group we
+// still require the full chevron and agreement with another warning.
+function actOneWarningCluster(parts, grouped){
     if(!parts.length||parts.length>6)return null;
     var x0=1920,y0=1080,x1=0,y1=0;
     for(var i=0;i<parts.length;i++){
         var p=parts[i];
         if(![p.x,p.y,p.width,p.height].every(Number.isFinite)||p.width<2||p.height<2||
-           p.width>32||p.height>34||p.width>=3*p.height)return null;
+           p.width>32||p.height>34||p.width>=3*p.height &&
+           !(grouped && Number.isFinite(p.rectangularity) && p.rectangularity >= 0 && p.rectangularity < .5))return null;
         x0=Math.min(x0,p.x-p.width/2);y0=Math.min(y0,p.y-p.height/2);
         x1=Math.max(x1,p.x+p.width/2);y1=Math.max(y1,p.y+p.height/2);
     }

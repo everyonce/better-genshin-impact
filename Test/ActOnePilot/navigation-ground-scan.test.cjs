@@ -292,9 +292,43 @@ const slope = {
     first: firstSlope, second: secondSlope
 };
 
+// Two sets of detections on the sails before Kaeya steps onto the bridge.
+const windmillTop = {
+    x: -1073.10, y: 2179.99, yaw: 161.5,
+    beforeStep: {x: -1077.23, y: 2181.43},
+    target: {map: 'Teyvat', x: -1052.1, y: 2171.9},
+    first: [
+        [1339.5, 100.5, 5, 3, 0.4375],
+        [1358.5, 98.5, 15, 3, 0.48214285714285715],
+        [1348.5, 98.5, 3, 3, 0.5]
+    ],
+    second: [
+        [1352.5, 98, 9, 4, 0.2708333333333333],
+        [1322, 155.5, 2, 3, 0],
+        [1339, 100.5, 8, 3, 0.17857142857142858],
+        [1363.5, 98.5, 11, 3, 0.3]
+    ]
+};
+
+// The red pennants above the arch as Kaeya enters Mondstadt by daylight.
+const highBanner = {
+    x: -980.498046875, y: 2206.556640625, yaw: 209.5,
+    beforeStep: {x: -984.431640625, y: 2204.541015625},
+    target: {map: 'Teyvat', x: -962.6, y: 2216.7},
+    first: [
+        [562, 52.5, 2, 13, 0.25],
+        [572, 44.5, 2, 3, 0.5]
+    ],
+    second: [
+        [558, 53, 2, 8, 0.5714285714285714],
+        [556.5, 39.5, 3, 7, 0.3333333333333333],
+        [558, 46, 2, 4, 0]
+    ]
+};
+
 // Reach the recorded pose with one step. Changing pitch puts grass behind
 // the party icons and takes the skyline out of view.
-async function walkBackAtSunset(scene, {change, outbound, clear, delay} = {}) {
+async function walkAtSunset(scene, {change, outbound, clear, delay} = {}) {
     const goal = !outbound && scene.target || {map: 'Teyvat', x: outbound ? -1162 : -1120.64, y: outbound ? 2195 : 2190.83};
     const route = {...request, groundHandoff: true, waypoints: [goal], expectedUid: '000000001'};
     const keys = [], pitches = [];
@@ -363,7 +397,7 @@ test('keep still if a red shape looks less like the distant spires', async () =>
         {height: 13}
     ]) {
         for (const reading of [1, 2]) {
-            const {keys, pitches} = await walkBackAtSunset(spires, {
+            const {keys, pitches} = await walkAtSunset(spires, {
                 change(f, i) {
                     if (i !== reading) return;
                     const larger = f.hud.enemyBarDiagnostic.fieldCandidates.find(c => c.width >= 9);
@@ -376,9 +410,9 @@ test('keep still if a red shape looks less like the distant spires', async () =>
     }
 });
 
-test('change the view in place at the return road glints', async () => {
-    for (const scene of [rim, sails, spires, slope]) {
-        const {result, keys, pitches} = await walkBackAtSunset(scene);
+test('look down in place when sunlight catches the skyline ahead', async () => {
+    for (const scene of [rim, sails, spires, slope, windmillTop, highBanner]) {
+        const {result, keys, pitches} = await walkAtSunset(scene);
         assert.equal(result.status, 'arrived', result.reason);
         const [view] = result.sideSteps;
         assert.deepEqual(view.steps, []);
@@ -390,8 +424,29 @@ test('change the view in place at the return road glints', async () => {
     }
 });
 
+test('hold still on the bridge approach if either view could show an attacker', async () => {
+    for (const reading of [1, 2]) {
+        for (const shape of [
+            {width: 21},              // Too wide for the red flecks in the sails.
+            {rectangularity: .8},     // Looks more like a health bar.
+            {x: 1455, y: 540},        // Right warning arrow.
+            {height: 8}
+        ]) {
+            const {pitches, keys} = await walkAtSunset(windmillTop, {
+                change(f, i) {
+                    if (i !== reading) return;
+                    const bars = f.hud.enemyBarDiagnostic.fieldCandidates;
+                    Object.assign(bars.find(b => b.width >= 9), shape);
+                }
+            });
+            assert.equal(pitches.length, 0);
+            assert.equal(keys.length, 1);
+        }
+    }
+});
+
 test('leave the camera up if only the first image explains the ridge', async () => {
-    const walk = await walkBackAtSunset(slope, {change(f, i) {
+    const walk = await walkAtSunset(slope, {change(f, i) {
         if (i !== 2) return;
         f.hud.enemyBarDiagnostic.fieldCandidates[0].sunlitEdge.frameId--;
     }});
@@ -400,11 +455,11 @@ test('leave the camera up if only the first image explains the ridge', async () 
 });
 
 test('keep the camera level for the archer on the way out and on a clear return', async () => {
-    const outbound = await walkBackAtSunset(rim, {outbound: true});
+    const outbound = await walkAtSunset(rim, {outbound: true});
     assert.deepEqual(outbound.pitches, []);
     assert.equal(outbound.result.status, 'stopped');
 
-    const clear = await walkBackAtSunset(rim, {clear: true});
+    const clear = await walkAtSunset(rim, {clear: true});
     assert.equal(clear.result.status, 'arrived', clear.result.reason);
     assert.deepEqual(clear.pitches, []);
     assert.equal(clear.keys[1], clear.keys[0] + 1, 'No extra image between steps');
@@ -412,7 +467,7 @@ test('keep the camera level for the archer on the way out and on a clear return'
 
 test('keep even incomplete warning shapes and wide red bars in view', async () => {
     for (const first of [[[1453, 380, 5, 3]], [[1587, 380, 70, 5]]]) {
-        const {result, keys, pitches} = await walkBackAtSunset({...rim, first});
+        const {result, keys, pitches} = await walkAtSunset({...rim, first});
         assert.equal(result.status, 'stopped');
         assert.equal(keys.length, 1);
         assert.deepEqual(pitches, []);
@@ -420,7 +475,7 @@ test('keep even incomplete warning shapes and wide red bars in view', async () =
 });
 
 test('recheck the road capture at the time of camera input', async () => {
-    await assert.rejects(walkBackAtSunset(rim, {delay: 1100}), /current ground scan/);
+    await assert.rejects(walkAtSunset(rim, {delay: 1100}), /current ground scan/);
 });
 
 // Disturb the view just before input or on either confirmation image.
@@ -435,7 +490,7 @@ for (const [name, fault] of Object.entries({
 })) {
     test(`${name} stops the walk at the sunset road camera check`, async () => {
         for (const at of [2, 3, 4]) {
-            const {result, keys, pitches} = await walkBackAtSunset(sails, {
+            const {result, keys, pitches} = await walkAtSunset(sails, {
                 change(f, look) { if (look === at) fault(f); }
             });
             assert.equal(result.status, 'stopped');

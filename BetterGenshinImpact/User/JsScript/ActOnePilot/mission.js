@@ -356,14 +356,29 @@ var ActOneMission = (function () {
         var atTower=nearPath(target,towerRoadEnd) &&
             Math.hypot(target.x-towerRoadEnd[1][0],target.y-towerRoadEnd[1][1])<1;
         var returning=!atTower&&returningToGate(image.map,target);
-        // On the road home, first try looking down if the only red shapes
-        // could be sunset scenery. Always require clear ground afterward.
-        function onlySunsetFlecks(view){
+        // On the way into Mondstadt Kaeya sees the windmill tops and
+        // gate banners above the bridge. Both can set off the red warning.
+        function onBridgeRoad(p){
+            return p.x>=-1100&&p.x<=-962&&nearPath(p,marketAndBridge);
+        }
+        var enteringCity=target.x>image.map.x&&onBridgeRoad(target)&&onBridgeRoad(image.map);
+        var lookDown=returning||enteringCity;
+        // On these roads, first try looking down if the only red shapes
+        // could be part of the skyline. Always require clear ground afterward.
+        function onlySkylineFlecks(view){
             return cityRoofLook(view,target)&&view.hud.enemyBarDiagnostic.fieldCandidates.every(c=>{
                 var radius=Math.hypot(c.x-960,c.y-540);
                 var high=c.y+c.height/2<270; // Above the warning band.
+                if(enteringCity&&!high)return false;
                 if(c.width<=6&&c.height<=10&&c.y<400)
                     return high||Math.abs(radius-495)>55;
+                if(enteringCity){
+                    // Vertical streaks on the gold trim, or thin horizontal
+                    // glints on the sails. Neither extends into the warning ring.
+                    return radius>550&&(
+                        c.width<=3&&c.height<=14 ||
+                        c.width<=15&&c.height<=4&&c.rectangularity<.5);
+                }
                 // The larger glints on the windmills were all well beyond
                 // the warning ring, high up, and irregularly shaped.
                 return high&&radius>550&&(
@@ -373,12 +388,13 @@ var ActOneMission = (function () {
         }
         // Only the exploration walk can vary its view of this road. Keep the
         // command's original expiration time if startup took a while.
-        if(returning){
+        if(lookDown){
             if(!api.lowerRoadView||request.objective!=='Explore for Adventure Rank'||
-               !Number.isFinite(request.createdAt)||!onlySunsetFlecks(image))return null;
+               !Number.isFinite(request.createdAt)||!onlySkylineFlecks(image))return null;
             deadline=Math.min(deadline,request.createdAt+request.deadlineMs);
         }
         function onRoad(p){
+            if(enteringCity)return p.x<=target.x&&onBridgeRoad(p);
             if(returning)return target.x>=p.x&&returningToGate(p,target);
             return atTower ? nearPath(p,towerRoadEnd) : onOpenMarket(p);
         }
@@ -387,7 +403,7 @@ var ActOneMission = (function () {
         var current=image, proof={waypoint:target,sourceFrameId:image.frameId,turns:0,steps:[],inputMs:0};
         function gap(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
         function expectedNpc() {
-            if(atTower||returning)return false;
+            if(atTower||lookDown)return false;
             // Facing along the street puts the red canopy above the next waypoint.
             // Looking across the street brings the same counter back into view.
             if(atCityDeparture(current,target,'guild')&&atKatheryneCounter(current))return true;
@@ -466,18 +482,18 @@ var ActOneMission = (function () {
                 throw new Error('Road input needs a current ground scan');
         }
 
-        // On the way back, lowering the camera puts grass behind the HUD
+        // Along the road, lowering the camera puts grass behind the HUD
         // and the red sails above the screen. Keep the keys up throughout.
-        if(returning){
+        if(lookDown){
             function stillNeedsPitch(){
-                return onlySunsetFlecks(image)&&onlySunsetFlecks(current)&&
+                return onlySkylineFlecks(image)&&onlySkylineFlecks(current)&&
                     freshGroundScanIdentity(image,current.hud.captureStamp.capturedAt)&&canLookFrom(current);
             }
-            if(!stillNeedsPitch())return finish('No stationary view along the return road');
+            if(!stillNeedsPitch())return finish('No stationary view along the road');
             var from=current, began=api.now();
             await api.lowerRoadView(from,()=>{
                 requireInput(false);
-                if(!stillNeedsPitch())throw new Error('Return road view changed before camera input');
+                if(!stillNeedsPitch())throw new Error('Road view changed before camera input');
             });
             proof.inputMs+=api.now()-began;
             proof.turns++;

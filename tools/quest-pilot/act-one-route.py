@@ -1337,7 +1337,7 @@ def tracker_permits_look(source, *, allow_fragment=False, allow_edge=False):
     return full_image_tracker_empty(source, allow_edge=allow_edge)
 
 
-def full_image_tracker_empty(source, *, allow_edge=False):
+def full_image_tracker_empty(source, *, allow_edge=False, allow_button=False):
     """Check the tracker against the independent full-frame OCR."""
     rows = source.get('ocr')
     if not isinstance(rows, list) or not rows:
@@ -1351,19 +1351,25 @@ def full_image_tracker_empty(source, *, allow_edge=False):
         text = row['text'].strip()
         if not text or x >= 700 or y >= 315 or y+height < 230:
             continue
-        # The waypoint glow made a square OCR box in the margin under
-        # the mini-map, centered to the left of the crop at (65, 230).
-        # A sliver touching its top edge can justify a passive recheck.
         width = row.get('width')
-        if not (allow_edge and height > 0 and re.fullmatch('[A-Z0-9]', text)
-                and type(width) in (int, float) and .75*height <= width <= 1.25*height
-                and 0 <= y < 230 and 0 <= x and x+width/2 < 65 and y+height-230 <= .1*height):
+        if not (allow_edge and height > 0 and type(width) in (int, float)
+                and .75*height <= width <= 1.25*height
+                and 0 <= y < 230 and 0 <= x and x+width/2 < 65):
+            return False
+
+        overlap = y+height-230
+        flare = overlap <= .1*height and re.fullmatch('[A-Z0-9]', text)
+        # At the gate, OCR read the quest button as ER. Its box enclosed the
+        # exclamation point (58, 199) and extended 9 of its 81 px into the crop.
+        button = (allow_button and overlap <= .125*height and re.fullmatch('[A-Z]{2}', text)
+                  and x <= 58 < x+width and y <= 199 < y+height and tracker_permits_look(source))
+        if not (flare or button):
             return False
         allow_edge = False
     return True
 
 
-def clear_reset_views(look, first, latest, session, uid, now, *, allow_edge=False):
+def clear_reset_views(look, first, latest, session, uid, now, *, allow_edge=False, allow_previous_button=False):
     """Validate a stationary pair at the same, freshly reset gate without authorizing movement."""
     if not isinstance(first, dict) or not isinstance(latest, dict):
         return False
@@ -1377,8 +1383,10 @@ def clear_reset_views(look, first, latest, session, uid, now, *, allow_edge=Fals
         p = source['map']
         yaw = p.get('cameraAngle')
         if (type(yaw) not in (int, float) or not math.isfinite(yaw)
-                or not at_gate_departure(p, look['waypoint']) or source['hud'].get('interact')
-                or not full_image_tracker_empty(source, allow_edge=allow_edge)):
+                or not at_gate_departure(p, look['waypoint']) or source['hud'].get('interact')):
+            return False
+        if not full_image_tracker_empty(source, allow_edge=allow_edge,
+                                        allow_button=allow_previous_button and source is first):
             return False
     return same_stationary_view(latest, first)
 
@@ -1400,16 +1408,18 @@ def gate_crop_needs_confirmation(look, first, latest, session, uid, now):
 
 def check_gate_tracker(look, previous, latest, session, uid, now):
     """Allow up to 1.5 seconds for the waypoint pulse to clear after a camera reset."""
+    blank = tracker_permits_look(latest) and full_image_tracker_empty(latest)
     retry = look.get('trackerReread')
     if retry:
         # A one-off ideograph needs a clean pair and must clear on the
         # very next frame. A flare can last through several observations.
         allow_flare = not retry.get('confirmBlankTracker')
         if (previous['frameId'] != retry['frameId'] or now-retry['firstCapture'] >= 1500
-                or not clear_reset_views(look, previous, latest, session, uid, now, allow_edge=allow_flare)):
+                or not clear_reset_views(look, previous, latest, session, uid, now, allow_edge=allow_flare,
+                                         allow_previous_button=blank)):
             return 'unconfirmed'
 
-    if tracker_permits_look(latest) and full_image_tracker_empty(latest):
+    if blank:
         return 'clear'
     if retry and retry.get('confirmBlankTracker'):
         return 'unconfirmed'

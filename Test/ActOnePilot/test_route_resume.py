@@ -4049,6 +4049,45 @@ class RecordedGateTests(unittest.TestCase):
         self.assertEqual(look['independentFrameId'], 697)
         self.assertEqual(command, ('navigation', None, 697))
 
+    def test_walk_after_quest_button_clears(self):
+        """Use the existing tracker recheck when a label on the icon overlaps the empty crop."""
+        button = dict(text='ER', x=26, y=158, width=71, height=81)
+
+        def with_button(*, box=None, crop=(), neighbor=False, next_row=None, next_crop=()):
+            """Substitute the icon box measured at the gate for the recording's stray ideograph."""
+            def edit(rows):
+                previous, latest = [r['observation'] for r in rows[4:6]]
+                previous['hud']['objectives'] = list(crop)
+                previous['ocr'].append(box or button)
+                if neighbor:
+                    previous['ocr'].append(button)
+                if next_row:
+                    latest['ocr'].append(next_row)
+                latest['hud']['objectives'] = list(next_crop)
+            return edit
+
+        command, look, reason = self.replay(with_button())
+        self.assertEqual(command, ('navigation', None, 697), reason)
+        self.assertEqual(look['trackerReread']['frameId'], 696)
+        self.assertEqual(look['independentFrameId'], 697)
+
+        for label, edit in {
+            'deeper overlap': with_button(box=dict(button, height=84)),
+            'centered over tracker': with_button(box=dict(button, x=35)),
+            'right of icon': with_button(box=dict(button, x=82)),
+            'below icon': with_button(box=dict(button, y=222)),
+            'left of icon': with_button(box=dict(button, x=0, y=183, width=55, height=52)),
+            'word': with_button(box=dict(button, text='ERR')),
+            'two marginal boxes': with_button(neighbor=True),
+            'text in focused crop': with_button(crop=['E']),
+            'same button label in next image': with_button(next_row=button),
+            'text in next image': with_button(next_row=dict(button, x=275, y=240)),
+            'text in next crop': with_button(next_crop=['Talk to Amber']),
+        }.items():
+            with self.subTest(label):
+                command, _, _ = self.replay(edit)
+                self.assertIsNone(command)
+
     def test_no_extra_observation_for_an_empty_tracker(self):
         command, look, _ = self.replay(lambda rows: rows[4]['observation']['hud'].update(objectives=[]))
         self.assertNotIn('trackerReread', look)

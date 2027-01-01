@@ -147,10 +147,10 @@ var ActOneMission = (function () {
             r.y>=220&&r.y<=560&&r.height>=15&&r.height<=40);
         if(names.length!==1)return false;
 
-        // Three captures on the guild walk each had a fleck at the left
+        // Captures on the guild walk each had a fleck at the left
         // rim of her button. This only requests a stationary recheck.
         var nameCenter=names[0].y+names[0].height/2;
-        return fragments.every(c=>c.width<=4&&c.height<=4&&
+        return fragments.every(c=>c.width<=4&&c.height<=5&&
             Math.abs(c.x-1593)<=4&&Math.abs(c.y-nameCenter)<=25);
     }
     // Use the walking bearing only on the streets and bridge where the minimap cone
@@ -525,6 +525,10 @@ var ActOneMission = (function () {
                 }
                 var angle=difference(current.map.cameraAngle,yaw);
                 if(Math.abs(angle)>=Math.abs(err))return 'Road turn was not visible';
+                // Already at the market waypoint. Keep the two clear views
+                // before handing back to navigation, but don't turn again
+                // to line up a sidestep we won't take.
+                if(!midStride&&!atTower&&!request.talkTo&&gap(current.map,target)<=1.7&&clear())break;
                 err=angle;
             }
         }

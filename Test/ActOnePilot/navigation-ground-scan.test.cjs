@@ -624,6 +624,37 @@ test('leave the counter when turning sideways brings Katheryne back into view',a
     assert.deepEqual(other.steps,[]);
 });
 
+test('at the flower bed, one turn and two clear views are enough',async()=>{
+    const goal={map:'Teyvat',x:-920,y:2237};
+    const plan={...request,waypoints:[goal],expectedUid:'123456789',groundHandoff:'world'};
+    async function visit(secondView){
+        // The first camera turn cleared the sunset glints with Kaeya
+        // already 1.48 units from the waypoint. Turning again hid the road.
+        let id=1,turns=0,views=0;
+        function read(now){
+            const state=id===1?'clear':!turns?'ambiguous':views++===0?'clear':secondView;
+            id++;
+            const o=frame(id,now,id===2?2235.62:2236,state);
+            Object.assign(o.map,{x:id===2?-918.36:-918.91,cameraAngle:turns?21:321});
+            o.ocr.push({text:plan.expectedUid,x:1710,y:1050});
+            if(state==='ambiguous'){
+                o.hud.enemyBarObservation.reason='unanchored_bar_shaped_components';
+                o.hud.enemyBarDiagnostic={fieldCandidates:[{x:414.5,y:139.5,width:3,height:3,rectangularity:.375}]};
+            }
+            return o;
+        }
+        const {result}=await run(read(8000),read,{
+            rotate:(_dx,guard)=>{guard();assert.equal(++turns,1,'extra turn at the waypoint')},
+            stepSideways:()=>assert.fail('already at the waypoint')
+        },plan);
+        assert.equal(turns,1);
+        assert.ok(views>=2);
+        return result.status;
+    }
+    assert.equal(await visit('clear'),'arrived');
+    assert.equal(await visit('threat'),'stopped');
+});
+
 test('look up once if the canopy is at the bottom of the sideways view',async()=>{
     const pass=await byTent('canopy','right');
     assert.equal(pass.result.status,'arrived');assert(pass.sideKeys.length>0);
@@ -1576,7 +1607,8 @@ test('unmeasured, stale, or mismatched ground stops before a movement', async ()
 for(const burst of [null,
     {x:1591.5,y:347.5,width:3,height:3,rectangularity:0},
     {x:1594,y:375,width:2,height:4,rectangularity:.83},
-    {x:1593,y:368.5,width:2,height:3,rectangularity:1}
+    {x:1593,y:368.5,width:2,height:3,rectangularity:1},
+    {x:1596.5,y:355.5,width:3,height:5,rectangularity:.5625}
 ])test((burst?'Pyro button at y='+burst.y:'fountain flicker')+' still requires a fresh clear scan after a stationary recheck',async()=>{
     const goal={map:'Teyvat',x:-882.15,y:2262.4},req={...request,expectedUid:'123456789',waypoints:[goal]};
     if(burst)Object.assign(goal,{x:-853.3,y:2199.1});

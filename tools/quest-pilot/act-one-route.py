@@ -605,6 +605,8 @@ class GuardedPilot:
         if mission == 'questStep' and fields.get('step') == 'actTwoFaceFieldEnemy':
             if 'lookAt' in fields:
                 expected_fields['questStep'].add('lookAt')
+            if 'approachShooter' in fields:
+                expected_fields['questStep'].add('approachShooter')
             expected_fields['questStep'].add('expectedUid')
         if mission == 'questStep' and fields.get('step') == 'receiveStarfellBlessing':
             uid = fields.get('expectedUid')
@@ -713,6 +715,9 @@ class GuardedPilot:
                 uid, now = fields.get('expectedUid'), int(time.time() * 1000)
                 if uid != '693306810':
                     raise RouteError('Unexpected account for an enemy search.')
+                if 'approachShooter' in fields:
+                    if fields['approachShooter'] is not True or 'lookAt' in fields or not at_hill_camp(source):
+                        raise RouteError('Kaeya can only follow a shot at the hill camp.')
                 if 'lookAt' in fields:
                     # Revalidate the destination and current view just before publishing.
                     if not look_toward_hut(source, self.session, uid, now, [fields['lookAt']]):
@@ -3523,8 +3528,13 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 search = dict(sourceFrameId=source['frameId'], turnSent=None, **look)
                 state['fieldEntryCamera'] = search
                 save()
-                turn = dispatch('questStep', source, dict(step='actTwoFaceFieldEnemy', expectedUid=expected_uid,
-                    **(dict(lookAt=look['lookAt']) if 'lookAt' in look else {})))
+                search_step = dict(step='actTwoFaceFieldEnemy', expectedUid=expected_uid)
+                if 'lookAt' in look:
+                    search_step.update(lookAt=look['lookAt'])
+                elif ENCOUNTERS.hill_camp_destination(points) and at_hill_camp(source):
+                    # Walk toward the shooter if this look reveals his level.
+                    search_step.update(approachShooter=True)
+                turn = dispatch('questStep', source, search_step)
                 post = pilot.current()
                 require_fresh_source(post, pilot.session, clock_ms())
                 if isinstance(turn, dict):

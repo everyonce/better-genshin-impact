@@ -76,6 +76,12 @@ var ActOnePilot = (function () {
         if(r.mission==='questStep'&&r.step==='actTwoFaceFieldEnemy'){
             if(r.expectedUid!=='693306810')return 'Invalid first-contact field account';
             allowed.push('expectedUid');
+            // Only an incoming attack can justify following the shooter.
+            if (r.approachShooter !== undefined) {
+                if (r.lookAt !== undefined || r.approachShooter !== true)
+                    return 'Expected a search for the shooter';
+                allowed.push('approachShooter');
+            }
             if (r.lookAt !== undefined) {
                 if (!hillCampDestination(r.lookAt)) return 'Expected the surveyed hill waypoint';
                 allowed.push('lookAt');

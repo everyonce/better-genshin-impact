@@ -3217,6 +3217,8 @@ class GuardedPilotProtocolTests(unittest.TestCase):
                 turn(**invalid)
         self.assertFalse(self.writes)
 
+        with self.assertRaisesRegex(route_tool.RouteError, 'only follow a shot'):
+            turn(lookAt=hut, approachShooter=True)
         self.assertEqual(turn(lookAt=hut)['receipt']['status'], 'completed')
         request, = [q for name, q in self.writes if name == 'request.json']
         self.assertEqual(request['lookAt'], hut)

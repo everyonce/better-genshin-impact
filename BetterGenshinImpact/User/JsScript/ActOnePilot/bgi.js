@@ -62,6 +62,80 @@ function fullScreenTrackerEmpty(screen,onOverlap){
 
 // Confirm the printed exclamation mark at the journal's fixed HUD position.
 // The optional red badge is outside this template.
+// The archer we saw shooting Kaeya had no health bar until we
+// approached. Look for "Lv." above him in the direction of the shot.
+function actOneReadEnemyLevel(img, dispose) {
+    var letters, crop, template, matches;
+    try {
+        letters = file.readImageMatSync('assets/enemy-level.png');
+        crop = img.deriveCrop(832, 288, 256, 256);
+        template = RecognitionObject.TemplateMatch(letters, 0, 0, 256, 256);
+        template.threshold = .78;
+        template.use3Channels = false;
+        matches = crop.findMulti(template);
+        if (Number(matches.count) === 1) {
+            const hit = matches[0];
+            return {x: Number(hit.x) + 832, y: Number(hit.y) + 288, score: Number(hit.matchScore)};
+        }
+    } catch {
+        // With no match the pilot can still use bars for field combat.
+    } finally {
+        [matches, template, crop, letters].forEach(dispose);
+    }
+    return null;
+}
+
+// A measured pan put an enemy level in front of us. Close the gap
+// until we can hand off to ordinary field combat.
+async function actOneApproachShooter(origin, request, deadline, api) {
+    const distance = (a, b) => Math.hypot(b.map.x - a.map.x, b.map.y - a.map.y);
+    function centered(view) {
+        const h = view.hud, level = h.shooterLevel;
+        return level && [level.x, level.y, level.score].every(Number.isFinite) &&
+            Math.abs(level.x - 960) <= 112 && level.y >= 288 && level.y <= 525 &&
+            level.score >= .78 && level.score <= 1 &&
+            !h.enemyBars?.length && ['clear', 'ambiguous'].includes(h.enemyBarObservation?.state) &&
+            !h.interact && !h.aerialBossVisible && h.health.current === origin.hud.health.current &&
+            api.atHillCamp(view.map) && distance(origin, view) <= 15;
+    }
+    if (!centered(origin)) return 0;
+
+    function sameTarget(a, b) {
+        const p = a.hud.shooterLevel, q = b.hud.shooterLevel;
+        return Math.abs(p.x - q.x) <= 32 && Math.abs(p.y - q.y) <= 48;
+    }
+
+    let steps = 0, before = origin;
+    while (api.now() + 400 < deadline) {
+        api.checkStop();
+        const started = api.now();
+        const view = await api.observe({shooterLevel: true});
+
+        function mayWalk() {
+            const now = api.now();
+            return now + 850 < deadline && view?.frameId === before.frameId + 1 &&
+                actOneFieldCameraPair(before, view, request, started, now, 0, 4, 6, api.original) &&
+                centered(view) && sameTarget(before, view) && api.isCurrent(view);
+        }
+
+        api.checkStop();
+        api.ready();
+        if (steps === 4 || !mayWalk()) break;
+
+        // Confirm the first pair while standing still. After that,
+        // each stride has to bring us measurably closer.
+        const moved = distance(before, view);
+        if (!steps) {
+            if (moved > .5) break;
+        } else if (moved < .5 || api.forwardProgress(before, view) < moved * .9) break;
+
+        await api.advance(view, mayWalk);
+        before = view;
+        steps++;
+    }
+    return steps;
+}
+
 function journalIconScore(img,dispose){
     var page,search,template,matches;
     try{
@@ -1218,6 +1292,7 @@ async function actOneFaceCampEnemy(source, initial, request, api) {
         Math.abs(diff(initial.map.cameraAngle, source.map.cameraAngle)) > (hut ? 12 : 4)) return null;
 
     var deadline = request.createdAt + Math.min(request.deadlineMs ?? 6000, 6000);
+    const approach = !hut && request.approachShooter === true && api.atHillCamp(initial.map);
     var view = initial, result;
     for (var n = 0; n < 3 && sameField(view, warning); n++) {
         api.checkStop();
@@ -1232,7 +1307,7 @@ async function actOneFaceCampEnemy(source, initial, request, api) {
         if (Math.abs(dx) < 50) break;
         await api.turn(view, dx, now);
         api.checkStop();
-        var after = await api.observe();
+        var after = await api.observe(approach ? {shooterLevel: true} : undefined);
         var change = diff(after?.map?.cameraAngle, view.map.cameraAngle);
         var changed = actOneFieldPanObserved(view, after, request, now, api.now(), api.original) &&
             after.frameId === view.frameId + 1 && dx * change > 0 && Math.abs(change - dx / 10) <= 12;
@@ -1243,6 +1318,11 @@ async function actOneFaceCampEnemy(source, initial, request, api) {
             side: side, dx: result?.dx ?? dx, turns: n + 1
         };
         if (!changed || after.hud.enemyBars?.length) break;
+
+        if (approach && after.hud.shooterLevel) {
+            result.steps = await actOneApproachShooter(after, request, deadline, api);
+            break;
+        }
 
         var next = locate(after);
         // The projected marker isn't a compass. As the camera moved
@@ -1259,16 +1339,21 @@ async function actOneFaceCampEnemy(source, initial, request, api) {
 }
 
 // Verify the effect of a single pan before planning from its new image.
-function actOneFieldPanObserved(initial,o,request,started,now,original = actTwoOriginalAccount){
+function actOneFieldCameraPair(initial,o,request,started,now,minChange,maxChange,maxTravel,original = actTwoOriginalAccount){
     var h=o&&o.hud,p=o&&o.map,stamp=h&&h.captureStamp;
     var angle=p&&Math.abs((p.cameraAngle-initial.map.cameraAngle+540)%360-180);
     return !!(o&&o.session===request.session&&o.frameId>initial.frameId&&!o.fastSample&&!o.mapPositionInherited&&
         original(o.ocr)&&h&&h.world===true&&h.groundControls===true&&!h.climbing&&!h.swimming&&!h.loading&&
         !h.unknownHud&&!h.lowHealth&&!h.bigMap&&!h.journal&&!h.choice&&!h.dialogueReady&&!h.tutorialStep&&!h.auto&&
         h.health&&h.health.max===initial.hud.health.max&&h.health.current>=h.health.max*.85&&h.health.current<=h.health.max&&
-        p&&p.map==='Teyvat'&&Number.isFinite(angle)&&angle>=4&&angle<=90&&Math.hypot(p.x-initial.map.x,p.y-initial.map.y)<=3&&
+        p&&p.map==='Teyvat'&&Number.isFinite(angle)&&angle>=minChange&&angle<=maxChange&&Math.hypot(p.x-initial.map.x,p.y-initial.map.y)<=maxTravel&&
         stamp&&stamp.session===request.session&&stamp.frameId===o.frameId&&stamp.source==='game-capture-start'&&
         started<stamp.capturedAt&&stamp.capturedAt<=o.timestamp&&o.timestamp<=now&&now-stamp.capturedAt<=1000);
+}
+
+// A pan has to move the camera measurably in the game.
+function actOneFieldPanObserved(initial, after, request, started, now, original) {
+    return actOneFieldCameraPair(initial, after, request, started, now, 4, 90, 3, original);
 }
 // A post-defeat turn separately requires a recent, measured XP result.
 function actOneCombatSearchSide(o,request,receipt,before,reward,now){
@@ -6249,6 +6334,15 @@ function createActOneAdapter(sessionId,options) {
             inSurveyedCamp: p => getNativeCombat().inSurveyedCamp(p),
             direction: direction, now: Date.now, checkStop: checkStop, ready: ready, observe: observe,
             isCurrent: view => actOneSameLiveCapture(view, lastObservation, request.session),
+            atHillCamp: p => getNativeCombat().atHillCamp(p),
+            forwardProgress: (a, b) => getNativeCombat().forwardProgress(a, b),
+            advance: async (view, mayWalk) => {
+                events.push({type:'approachShooter', frameId:view.frameId, ms:400});
+                await boundedKey('VK_W', 400, view.frameId, () => {
+                    if (!mayWalk()) throw new Error('Lost sight of the shooter before taking a step');
+                });
+                await sleep(120);
+            },
             turn: async (view, dx, startedAt) => {
                 events.push({...event, frameId: view.frameId, dx: dx, startedAt: startedAt});
                 moveMouseBy(dx, 0);
@@ -13117,6 +13211,10 @@ function createActOneAdapter(sessionId,options) {
                                 groundEnemy.candidateCount?'ambiguous':'clear';
                             groundEnemy.reason=enemyBarDiagnostic.overloaded?'detector_overloaded':hud.enemyBars.length?
                                 'outdoor_bar_candidates':groundEnemy.candidateCount?'unanchored_bar_shaped_components':'no_bar_shaped_components';
+                            if (hints?.shooterLevel === true &&
+                                (groundEnemy.state === 'ambiguous' || groundEnemy.state === 'clear')) {
+                                hud.shooterLevel = actOneReadEnemyLevel(img, dispose);
+                            }
                             if(groundEnemy.state==='ambiguous'&&enemyBarDiagnostic.fieldCandidates){
                                 try{
                                     var parts=enemyBarDiagnostic.fieldCandidates;

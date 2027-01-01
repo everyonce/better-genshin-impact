@@ -475,3 +475,78 @@ test('see the single warning against the tree on the approach to the fire', () =
     assert.equal(look(), null);
     assert.deepEqual(masks, []);
 });
+
+test('follow a shot at the hut when the archer has no health bar', async () => {
+    const engine = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/engine.js');
+    const combat = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
+    const {ctx, fresh} = harness(true, true);
+    const request = {
+        mission:'questStep', step:'actTwoFaceFieldEnemy', id:'follow-shot',
+        session, expectedFrameId:6, createdAt:1000, expectedUid:'693306810', approachShooter:true
+    };
+    const validate = r => engine.validate(r, session, 6, {}, 1000);
+    assert.ok(!validate(request), validate(request));
+    assert.ok(validate({...request, approachShooter:1}));
+    assert.ok(validate({...request, lookAt:{map:'Teyvat', x:-1478.27, y:2195.04}}));
+
+    // He came into view after a right turn from the top of the fence.
+    const mark = {"kind":"single-hostile-direction-arrow","side":"right","x":1459,"y":557};
+    function frame(n, now, walked = 0) {
+        const o = JSON.parse(JSON.stringify(fresh));
+        o.frameId = n;
+        o.timestamp = now;
+        o.map = {
+            x:-1490 - walked * .59, y:2170 + walked * .81,
+            map:'Teyvat', cameraAngle:n < 8 ? 248.5 : 305.5
+        };
+        Object.assign(o.hud, {
+            health:{current:3963, max:4015},
+            hostileDirectionArrow:mark, shooterLevel:n >= 8 ? {x:1032,y:432,score:.85} : null
+        });
+        Object.assign(o.hud.captureStamp, {frameId:n, capturedAt:now - 80});
+        return o;
+    }
+
+    async function face({stride = 2, searchOnly = false, change = () => {}} = {}) {
+        let n = 7, now = 1100, steps = 0;
+        await ctx.actOneFaceCampEnemy(frame(6, 1000), frame(7, now), {
+            ...request, approachShooter:!searchOnly
+        }, {
+            ...combat,
+            checkStop(){}, ready(){},
+            direction:() => 'right', isCurrent:() => true, now:() => now,
+            turn(_, dx) {
+                assert.equal(dx, 600);
+                now += 250;
+            },
+            observe(hints) {
+                now += 240;
+                const view = frame(++n, now, stride * steps);
+                assert.equal(Boolean(hints?.shooterLevel), !searchOnly);
+                change(view);
+                return view;
+            },
+            advance(_, allowed) {
+                assert.ok(allowed());
+                steps++;
+                now += 520;
+            }
+        });
+        return steps;
+    }
+
+    assert.equal(await face(), 4);
+    assert.equal(await face({searchOnly:true}), 0);
+    assert.equal(await face({stride:0}), 1);
+    assert.equal(await face({stride:-2}), 1);
+    for (const loseTarget of [
+        o => o.hud.shooterLevel.score = .76,
+        o => o.hud.shooterLevel.x -= 72,
+        o => o.hud.health.current -= 51,
+        o => o.hud.enemyBars = [{}],
+        o => o.hud.climbing = true,
+        o => o.hud.captureStamp.source = 'desktop'
+    ]) {
+        assert.equal(await face({change:o => o.frameId === 9 && loseTarget(o)}), 0);
+    }
+});

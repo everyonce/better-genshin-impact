@@ -218,14 +218,19 @@
                 if (releasedThisCycle) return verified;
               } else if (ready && !expired() && usable(o, api.now())) {
                 await assertBudget();
-                var key = KEYS[inputIndex++]; // Count before awaiting: a throwing key-down still consumes the key.
-                // Proof/readiness callbacks can advance time after observation.
-                lastInputAt = api.now();
-                sourceFrame = o.frameId;
-                try { await api.pauseKey(o, key, 60); }
+                var key = KEYS[inputIndex], attemptedAt = api.now(), response = null;
+                try { response = await api.pauseKey(o, key, 60); }
                 catch (error) { note('pauseKey', error); }
+
+                // If key-down might have happened, never try this key again.
+                // Only an explicit refusal leaves it available on a new image.
+                if (response !== 'no key sent') {
+                  inputIndex++;
+                  lastInputAt = attemptedAt;
+                  sourceFrame = o.frameId;
+                }
                 await assertBudget();
-                if (reused) {
+                if (reused && response !== 'no key sent') {
                   await boundedSleep(650);
                   settledThisCycle = true;
                 }

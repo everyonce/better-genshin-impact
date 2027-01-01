@@ -9245,16 +9245,32 @@ function createActOneAdapter(sessionId,options) {
                 pauseImageUsable&&pauseImageUsable(o,Date.now())&&actOneLocalPauseInputReady(o,Date.now(),request.session));
         },
         pauseKey: async function(o,key){
-            if(['VK_B','VK_J','VK_ESCAPE'].indexOf(key)<0||pauseProtectionKeys[key]||!this.pauseInputReady(o))
-                throw new Error('Fresh pinned active-game HUD and unused pause-only key required');
-            pauseProtectionKeys[key]=true;pauseProtectionLastInputFrame=o.frameId;
-            var event={type:'pauseProtectionKey',key:key,durationMs:60,frameId:o.frameId,startedAt:Date.now()};events.push(event);
-            // Stop and key-up can block. Recheck the exposure at the actual key-down.
+            if(['VK_B','VK_J','VK_ESCAPE'].indexOf(key)<0||pauseProtectionKeys[key])
+                throw new Error('An unused pause-only key is required');
+            if(!this.pauseInputReady(o))return 'no key sent';
+
+            // Count the attempt only when we have passed the last check
+            // before key-down. A throwing key-down still consumes this key.
+            var event,expired;
             function guard(){
-                if(!lastObservation||lastObservation.frameId!==o.frameId||!pauseImageUsable(o,Date.now()))
-                    throw new Error('Pause key requires a current game image');
+                var now=Date.now();
+                if(!lastObservation||lastObservation.frameId!==o.frameId||!pauseImageUsable(o,now)){
+                    expired=new Error('Pause key requires a current game image');
+                    throw expired;
+                }
+                pauseProtectionKeys[key]=true;
+                pauseProtectionLastInputFrame=o.frameId;
+                event={type:'pauseProtectionKey',key:key,durationMs:60,frameId:o.frameId,startedAt:now};
+                events.push(event);
             }
-            try{await boundedKey(key,60,o.frameId,guard);}finally{event.finishedAt=Date.now();}
+            try{
+                await boundedKey(key,60,o.frameId,guard);
+            }catch(e){
+                if(expired&&e===expired)return 'no key sent';
+                throw e;
+            }finally{
+                if(event)event.finishedAt=Date.now();
+            }
         },
         pauseRecoverFocus: async function(){
             if(!pauseProtectionActive)throw new Error('Local pause protection is not armed');

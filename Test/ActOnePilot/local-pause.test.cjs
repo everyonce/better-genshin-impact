@@ -47,6 +47,71 @@ function nativeFrame(id, capturedAt, timestamp, kind = null) {
   }};
 }
 
+test('offer B on a fresh image if the previous image expired before key-down', async () => {
+  const {readFileSync} = require('node:fs');
+  const file = require.resolve('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js');
+  const program = readFileSync(file, 'utf8');
+  const start = program.indexOf('        pauseKey: async function(');
+  const end = program.indexOf('        pauseRecoverFocus:', start);
+
+  // Isolate the native adapter's last checks after the host round trips.
+  const createPauseKey = Function('env', `
+    let lastObservation, pauseProtectionLastInputFrame = 0;
+    const pauseProtectionKeys = Object.create(null);
+    const {Date,boundedKey,pauseImageUsable,events} = env;
+    const adapter = {${program.slice(start,end)}};
+    return {
+      observe(o) { lastObservation = o; },
+      send: adapter.pauseKey.bind(env)
+    };
+  `);
+
+  for (const delay of ['foreground check', 'release check', 'key-down exception']) {
+    const h = harness();
+    const maybeSent = delay === 'key-down exception';
+    const menu = maybeSent ? 'journal' : 'inventory';
+    const keys = [],events = [],ms = () => h.api.now();
+    // Subtract the original capture time at the gate. Return frame 350
+    // after 988 ms and spend 8 ms performing the first readiness check.
+    const views = [
+      [nativeFrame(350,10000,10226),10988],
+      [nativeFrame(351,11276,11507),11509],
+      [nativeFrame(352,11777,12141,maybeSent ? null : menu),12145],
+      [nativeFrame(354,12500,12700,menu),12702]
+    ];
+    const usable = (o,time) => pause.usableImage(o,time,'s',true);
+    const adapter = createPauseKey({
+      Date:{now:ms},events,pauseImageUsable:usable,
+      pauseInputReady(o){
+        if(delay === 'foreground check') h.setNow(ms()+6);
+        return usable(o,ms());
+      },
+      boundedKey(key,duration,frame,guard){
+        if(delay === 'release check') h.setNow(ms()+6);
+        guard();
+        keys.push([frame,key]);
+        if(maybeSent && key === 'VK_B') throw Error('Key-down interrupted');
+      }
+    });
+
+    h.api.pauseObserve = () => {
+      const [view,when] = views.shift();
+      h.setNow(when);
+      adapter.observe(view);
+      return view;
+    };
+    h.api.pauseInputReady = o => { h.setNow(ms()+8);return usable(o,ms()); };
+    h.api.pauseKey = adapter.send;
+
+    const proof = await pause.ensure({session:'s',afterFrameId:349,requireCaptureStamp:true},h.api);
+    const expected = maybeSent ? [[350,'VK_B'],[352,'VK_J']] : [[351,'VK_B']];
+    assert.deepEqual(keys,expected,delay);
+    assert.deepEqual(events.map(e => [e.frameId,e.key]),expected);
+    assert.equal(proof.sourceFrameId,expected.at(-1)[0]);
+    assert.equal(proof.kind,menu);
+  }
+});
+
 test('leaves the journal open when the preceding world view arrives 2.5 seconds late', async () => {
   const recording = [
     nativeFrame(11, 10742, 10950), nativeFrame(12, 11301, 11501), nativeFrame(13, 11789, 11974),

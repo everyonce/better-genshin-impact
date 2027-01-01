@@ -133,6 +133,23 @@ var ActOneMission = (function () {
             return !warning||!!(frame&&target&&roofVerified(frame,target,c));
         });
     }
+    function isolatedGroundFragments(h) {
+        var scan=h.enemyBarObservation;
+        return scan.state==='ambiguous'&&scan.reason==='unanchored_bar_shaped_components'&&
+            scan.acceptedCount===0&&scan.candidateCount>=1&&scan.candidateCount<=3&&gridRelookFragments(h);
+    }
+    function besideAmberBurst(current,fragments) {
+        if(!Array.isArray(current.ocr))return false;
+        var names=current.ocr.filter(r=>r&&r.text==='Amber'&&r.x>=1665&&r.x<=1710&&
+            r.y>=220&&r.y<=560&&r.height>=15&&r.height<=40);
+        if(names.length!==1)return false;
+
+        // Three captures on the guild walk each had a fleck at the left
+        // rim of her button. This only requests a stationary recheck.
+        var nameCenter=names[0].y+names[0].height/2;
+        return fragments.every(c=>c.width<=4&&c.height<=4&&
+            Math.abs(c.x-1593)<=4&&Math.abs(c.y-nameCenter)<=25);
+    }
     // Use the walking bearing only on the streets and bridge where the minimap cone
     // is unreliable. Clip to the measured centerline outside the open guild street.
     var marketAndBridge=[
@@ -468,7 +485,19 @@ var ActOneMission = (function () {
         // The first step tests the actual walking direction. Measure each subsequent
         // step too, and return control to ordinary navigation for the arrival check.
         while(true){
-            if(!clear()||!pathToGoal(current.map))return finish('Lost clear path after turning');
+            if (!clear()) {
+                // A four-pixel speck on Amber's icon disappeared 174 ms after the
+                // second step at the tower. The key is up. Verify a stationary view once.
+                var h = current.hud, yaw = current.map.cameraAngle;
+                if (!atTower || !proof.steps.length || proof.burstClearedAt || api.now()+7000>=deadline ||
+                    !freshGroundScanIdentity(current,api.now()) || h.interact || h.health.current/h.health.max<.85 ||
+                    !isolatedGroundFragments(h) || !besideAmberBurst(current,h.enemyBarDiagnostic.fieldCandidates))
+                    return finish('Lost clear path after turning');
+                if (!await read(1) || Math.abs(difference(yaw,current.map.cameraAngle))>5 || !clear())
+                    return finish('Could not confirm clear ground after side step');
+                proof.burstClearedAt = current.frameId;
+            }
+            if (!pathToGoal(current.map)) return finish('Lost clear path after turning');
             var start=current, distance=gap(start.map,target);
             if(distance<=1.7)return finish();
             // Kaeya covered six of the eight remaining metres in four steps.
@@ -1178,27 +1207,15 @@ var ActOneMission = (function () {
                 h.world===true && h.groundControls===true && !h.climbing && !h.auto && !h.loading && !h.unknownHud &&
                 !h.swimming && !h.tutorialStep && !frame.mapPositionInherited && plausibleMap(frame,target);
         }
-        function besideAmberBurst(fragments) {
-            var names=current.ocr.filter(r=>r&&r.text==='Amber'&&r.x>=1665&&r.x<=1710&&
-                r.y>=220&&r.y<=560&&r.height>=15&&r.height<=40);
-            if(names.length!==1)return false;
-
-            // Three captures on the guild walk each had a fleck at the left
-            // rim of her button. This only requests a stationary recheck.
-            var nameCenter=names[0].y+names[0].height/2;
-            return fragments.every(c=>c.width<=4&&c.height<=4&&
-                Math.abs(c.x-1593)<=4&&Math.abs(c.y-nameCenter)<=25);
-        }
         // The oven flickers between the waypoint and the fountain. A short stationary
         // recheck avoids closing and reopening inventory. It never changes the scan result.
         async function refreshFlickeringScene(reason,target) {
-            var h=current.hud, scan=h.enemyBarObservation;
+            var h=current.hud;
             if(!exploring||!lastMeasured||fountainFrames.length+burstFrames.length>=3||
                 !relookField(current,request,api.now(),false)||h.interact||!refreshableField(current,target)||
                 current.frameId<=lastMeasured.frameId||h.captureStamp.capturedAt<=lastMeasured.hud.captureStamp.capturedAt||
                 h.health.max!==lastMeasured.hud.health.max||h.health.current!==lastMeasured.hud.health.current||
-                scan.state!=='ambiguous'||scan.reason!=='unanchored_bar_shaped_components'||scan.acceptedCount!==0||
-                !gridRelookFragments(h)||scan.candidateCount<1||scan.candidateCount>3||
+                !isolatedGroundFragments(h)||
                 api.now()+1200>=began+request.deadlineMs)return reason;
 
             var fragments=h.enemyBarDiagnostic.fieldCandidates;
@@ -1206,7 +1223,7 @@ var ActOneMission = (function () {
                 Math.hypot(current.map.x+879,current.map.y-2268)<=7&&
                 fragments.every(c=>c.width<=14&&c.height<=10&&c.rectangularity<=.35&&
                     Math.abs(Math.hypot(c.x-960,c.y-540)-495)>55);
-            if(!atFountain&&!besideAmberBurst(fragments))return reason;
+            if(!atFountain&&!besideAmberBurst(current,fragments))return reason;
 
             var previous=current;
             api.checkStop();await api.sleep(100);api.checkStop();

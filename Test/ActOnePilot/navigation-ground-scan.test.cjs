@@ -313,7 +313,7 @@ async function byTent(scene, tent='right', road='tent', afterStep){
             if(scene!=='guard overhead')f.ocr.push({text:'F',x:1096,y:522,height:35});
             if(scene==='guard fight')f.hud.enemyBars=[{x:800}];
         }
-        if(source&&afterStep&&readings<2)afterStep(f,source,++readings);
+        if(source&&afterStep&&readings<2)afterStep(f,source,++readings,sideKeys.length);
         return f;
     }
     function walk(angle,units){
@@ -356,7 +356,7 @@ async function byTent(scene, tent='right', road='tent', afterStep){
             if(scene.startsWith('drift')) yaw+=side==='left'?-11:11;
         }
     },plan);
-    return {result,sideKeys,turns,raises};
+    return {result,sideKeys,turns,raises,reads:id-1};
 }
 
 // Pose and fragment measured at the foot of Katheryne's counter. Looking at
@@ -467,6 +467,62 @@ test('stay on the road while Genshin swings the camera behind the character',asy
             assert.equal(stopped.result.status,'stopped');
             assert.equal(stopped.sideKeys.length,1);
         }
+    }
+});
+
+test('resume a tower side step when the fleck beside Amber disappears', async () => {
+    function showFleck(f) {
+        // Fragment and name measured on frame 56 of the interrupted tower visit.
+        f.ocr.push({ text: 'Amber', x: 1690, y: 347, height: 23 });
+        f.hud.enemyBarDiagnostic = { fieldCandidates: [
+            { x: 1593, y: 351, width: 4, height: 4, rectangularity: 1 / 18 }
+        ] };
+        Object.assign(f.hud.enemyBarObservation, { state: 'ambiguous', candidateCount: 1,
+            reason: 'unanchored_bar_shaped_components' });
+    }
+    async function afterSecondStep({ alter = () => {}, onRecheck = () => {}, repeat = false } = {}) {
+        let rechecks = 0;
+        const walk = await byTent('sunset', 'left', 'tower', (f, _source, reading, steps) => {
+            if (steps !== 2 && !(repeat && steps === 3)) return;
+            if (reading === 1) {
+                showFleck(f);
+                alter(f);
+            } else {
+                rechecks++;
+                onRecheck(f);
+            }
+        });
+        return { ...walk, rechecks };
+    }
+
+    const baseline = await byTent('sunset', 'left', 'tower');
+    const walk = await afterSecondStep();
+    assert.equal(walk.result.status, 'arrived', walk.result.reason);
+    assert.deepEqual(walk.sideKeys, baseline.sideKeys);
+    const detour = walk.result.sideSteps[0];
+    assert.equal(detour.burstClearedAt, detour.steps[1].to + 1);
+    assert.ok(detour.steps[2].from >= detour.burstClearedAt);
+    assert.equal(walk.reads, baseline.reads + 1);
+
+    const movedFleck = f => { f.hud.enemyBarDiagnostic.fieldCandidates[0].x -= 10; };
+    const enemy = f => { f.hud.enemyBars.push({ x: 950, y: 383, width: 66, height: 4 }); };
+    for (const [label, options] of [
+        ['outside Amber icon', { alter: movedFleck }],
+        ['missing name', { alter: f => f.ocr.pop() }],
+        ['enemy present', { alter: enemy }],
+        ['still ambiguous', { onRecheck: showFleck }],
+        ['enemy appeared', { onRecheck: enemy }],
+        ['reused frame', { onRecheck: f => f.frameId-- }],
+        ['lost UID', { onRecheck: f => { f.ocr = []; } }],
+        ['lost health', { onRecheck: f => f.hud.health.current-- }],
+        ['drifted', { onRecheck: f => { f.map.x += 1.1; } }],
+        ['turned', { onRecheck: f => { f.map.cameraAngle += 8; } }],
+        ['second flicker', { repeat: true }]
+    ]) {
+        const stopped = await afterSecondStep(options);
+        assert.equal(stopped.result.status, 'stopped', label);
+        assert.equal(stopped.sideKeys.length, options.repeat ? 3 : 2, label);
+        assert.equal(stopped.rechecks, options.alter ? 0 : 1, label);
     }
 });
 

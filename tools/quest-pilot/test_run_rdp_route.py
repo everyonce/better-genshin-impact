@@ -124,11 +124,11 @@ class LauncherTests(unittest.TestCase):
         self.temporary.cleanup()
 
     @contextlib.contextmanager
-    def gpu_fixture(self, fixture, *, accepted=3, model='open-p2p-150M', native_ready=True):
+    def gpu_fixture(self, fixture, *, accepted=3, model='open-p2p-150M', native_ready=True, runtime=None):
         """Exercise real publication, readiness and retirement with a pinned inert Windows process."""
         fixture.config['gpuAdviser'] = True
         repo = self.root / 'synthetic GPU install'
-        python = repo / 'artifacts/agent/envs/gamescaling/Scripts/python.exe'
+        python = (runtime or repo / 'artifacts/agent') / 'envs/gamescaling/Scripts/python.exe'
         script = repo / 'tools/quest-pilot/gpu_adviser.py'
         for path in (python,script):
             path.parent.mkdir(parents=True,exist_ok=True)
@@ -652,9 +652,23 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(len(routes),20)
         launcher.verify_split_routes(dict(routes=routes, splitRoutes=originals))
 
-    def test_cli_goal_embedding_crosses_broker_and_uses_the_exact_selected_bytes(self):
+    def check_launched_goal(self, *, runtime=None, explicit_goal=True):
+        """Keep the source instruction and weights pinned across the broker and adviser launch."""
         f=Fixture(self.root)
         source=self.root/'my walking goal.json'
+        paths = []
+        if runtime is not None:
+            python = runtime/'envs/gamescaling/Scripts/python.exe'
+            for path in (python, runtime/'models/open-p2p-150M/150M/checkpoint-step=00500000.ckpt',
+                         runtime/'sources/open-p2p/LICENSE', runtime/'sources/open-p2p/elefant/data/video_proto_dataset.py'):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            paths += ['--gpu-runtime', str(runtime)]
+        if explicit_goal:
+            paths += ['--gpu-goal-embedding', str(source)]
+        else:
+            source = runtime/'goals/ground-street-walk.json'
+            source.parent.mkdir(parents=True)
         content=json.dumps(dict(version=1,encoder='google/embeddinggemma-300m',
             pooling='attention-mask-mean-of-last-hidden-state; no-projection; no-normalization',maxLength=128,
             instruction='Keep walking along the street',embedding=[[.25]+[0.0]*767])).encode()
@@ -666,22 +680,57 @@ class LauncherTests(unittest.TestCase):
             f.config=launcher.read(manifest)
             f.output=Path(f.config['output'])
             source.write_bytes(b'changed after launch')
-            with self.gpu_fixture(f) as (spawn,_,_):
+            with self.gpu_fixture(f, runtime=runtime) as (spawn,_,_):
                 result=f.worker()
                 gpu_argv=spawn.call_args.args[0]
+            if runtime is not None:
+                self.assertEqual(gpu_argv[0], str(python))
+                self.assertEqual(gpu_argv[gpu_argv.index('--gpu-runtime')+1], str(runtime))
+                self.assertEqual(result['gpuAdviser']['gpuRuntime'], str(runtime))
+            else:
+                self.assertNotIn('--gpu-runtime', gpu_argv)
+                self.assertNotIn('gpuRuntime', f.config)
             frozen=Path(gpu_argv[gpu_argv.index('--goal-embedding')+1])
             self.assertEqual(frozen.parent,f.output);self.assertEqual(frozen.read_bytes(),content)
             self.assertNotIn('--goal-embedding',f.calls[0])
             return dict(returnCode=result['exitCode'],timedOut=False)
         args,deps=self.console(f,broker)
         parsed=launcher.parse_args(['--route',str(args.route[0]),'--progress',str(args.progress),'--node',str(args.node),
-            '--expected-uid',args.expected_uid,'--gpu-adviser','--gpu-goal-embedding',str(source)])
+            '--expected-uid',args.expected_uid, '--gpu-adviser', *paths])
         result=launcher.run(parsed,expected_owner=f.owner,dependencies=deps)
         self.assertEqual(result['status'],'arrived',result)
         selected=result['gpuAdviser']['goalEmbedding']
         self.assertEqual(selected,dict(source=str(source.resolve()),sha256=hashlib.sha256(content).hexdigest(),
                                        instruction='Keep walking along the street'))
         self.assertEqual(selected,f.config['gpuGoalEmbedding'])
+
+    def test_cli_goal_embedding_crosses_broker_and_uses_the_exact_selected_bytes(self):
+        self.check_launched_goal()
+
+    def test_reuse_another_installation_and_its_walking_goal(self):
+        self.check_launched_goal(runtime=self.root/'GPU files', explicit_goal=False)
+
+    def test_the_explicit_goal_overrides_the_selected_installations_default(self):
+        self.check_launched_goal(runtime=self.root/'GPU files')
+
+    def test_a_missing_runtime_or_disabled_adviser_prevents_launch(self):
+        f = Fixture(self.root)
+        broker = mock.Mock(side_effect=AssertionError("Unexpected RDP launch"))
+        args, deps = self.console(f, broker)
+        args.gpu_runtime = self.root/'missing'
+        args.gpu_adviser = False
+        with self.assertRaisesRegex(RuntimeError, '--gpu-adviser'):
+            launcher.run(args, expected_owner=f.owner, dependencies=deps)
+        args.gpu_adviser = True
+        for missing in ('envs/gamescaling/Scripts/python.exe', 'models/open-p2p-150M/150M/checkpoint-step=00500000.ckpt',
+                        'sources/open-p2p/LICENSE', 'sources/open-p2p/elefant/data/video_proto_dataset.py'):
+            path = args.gpu_runtime/missing
+            with self.assertRaisesRegex(RuntimeError, 'installation is missing') as error:
+                launcher.run(args, expected_owner=f.owner, dependencies=deps)
+            self.assertIn(str(path), str(error.exception))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        broker.assert_not_called()
 
     def test_goal_requires_opt_in_and_bounded_local_bytes_before_starting_the_broker(self):
         f=Fixture(self.root)

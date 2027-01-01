@@ -52,6 +52,22 @@ class FragmentPipe:
 
 
 class AdviserTests(unittest.TestCase):
+    def test_standalone_goal_defaults_to_the_selected_runtime(self):
+        """Resolve the model and its instruction before starting the resident process."""
+        args = ['gpu_adviser.py', '--pilot-dir', '.', '--session', 'fixture', '--process-id', '1',
+                '--windows-session-id', '2', '--game-process-id', '3', '--output', '.']
+        shared = Path('GPU files')
+        explicit = Path('another goal.json').resolve()
+        for flags, expected, goal in (
+                ([], adviser.DEFAULT_RUNTIME, adviser.DEFAULT_RUNTIME/adviser.WALKING_GOAL),
+                (['--gpu-runtime', str(shared)], shared.resolve(), shared.resolve()/adviser.WALKING_GOAL),
+                (['--gpu-runtime', str(shared), '--goal-embedding', str(explicit)], shared.resolve(), explicit)):
+            with self.subTest(flags=flags), mock.patch.object(sys, 'argv', args+flags), \
+                    mock.patch.object(adviser, 'supervise') as start:
+                adviser.main()
+                parsed, = start.call_args.args
+                self.assertEqual((parsed.gpu_runtime, parsed.goal_embedding), (expected, goal))
+
     def setUp(self):
         self.identity = dict(session='real-quest',processId=101,windowsSessionId=7,gameProcessId=202)
         self.header = dict(self.identity,protocolVersion=1,type='frame',frameId=12,capturedAtUnixMs=5000,
@@ -181,7 +197,7 @@ class AdviserTests(unittest.TestCase):
             output.mkdir()
             adviser.publish(root/'quest-adviser-context.json',self.context)
             args=SimpleNamespace(record_frames=record,output=output,pilot_dir=root,session='real-quest',process_id=101,windows_session_id=7,
-                                 game_process_id=202,goal_embedding=Path('test-goal'),first_frame_timeout=10,max_age_ms=250)
+                                 game_process_id=202,goal_embedding=Path('test-goal'),gpu_runtime=root/'shared',first_frame_timeout=10,max_age_ms=250)
             args.disconnect_timeout=10
             stop=mock.Mock()
             stop.is_set.return_value=False
@@ -205,7 +221,7 @@ class AdviserTests(unittest.TestCase):
                     mock.patch.object(adviser,'unix_ms',return_value=5040), mock.patch.object(adviser,'get_frame',read), \
                     mock.patch.object(adviser,'load_policy',return_value=model) as load:
                 adviser.worker(args,stop)
-            load.assert_called_once()
+            load.assert_called_once_with(args.goal_embedding, base=root/'shared')
             self.assertEqual(model.predict.call_count,2)
             model.reset.assert_called_once()
             latest=json.loads((root/'quest-adviser-latest.json').read_bytes())

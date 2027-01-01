@@ -104,6 +104,16 @@ class PatrolTests(unittest.TestCase):
         self.assertEqual(status['verifiedLaps'],len(admitted))
         return admitted
 
+    def test_patrol_passes_the_same_gpu_runtime_to_each_batch(self):
+        runtime = Path('another checkout/artifacts/agent')
+        args = patrol.parse_args(self.flags+['--gpu-runtime', str(runtime)])
+        for again in (False, True):
+            folder = args.output/str(again)
+            folder.mkdir(parents=True)
+            batch = patrol.batch_args(args, folder, folder/'progress.json', None, 1, after_return=again)
+            self.assertEqual(batch.gpu_runtime, runtime.resolve())
+        self.assertIsNone(patrol.parse_args(self.flags).gpu_runtime)
+
     def test_record_adviser_frames_requires_a_finite_single_lap(self):
         with self.assertRaises(SystemExit), patch('sys.stderr'):
             patrol.parse_args(self.flags+['--laps', '0', '--record-adviser-frames'])

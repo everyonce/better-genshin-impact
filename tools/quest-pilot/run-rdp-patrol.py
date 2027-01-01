@@ -46,6 +46,8 @@ def parse_args(argv=None):
                         help='Keep the GPU model and pilot across laps in each RDP job. '
                              'Reload sooner when another lap would exceed the one-hour limit.')
     parser.add_argument('--laps', type=int, default=0, help='How many laps to play. Zero continues until stopped.')
+    parser.add_argument('--gpu-runtime', type=Path, metavar='DIR',
+                        help="Reuse the environment and models in another checkout's artifacts/agent directory.")
     parser.add_argument('--node', type=Path)
     parser.add_argument('--process-id', type=int)
     parser.add_argument('--walk-from-gate', action='store_true', help='Require a measured start at the gate.')
@@ -84,6 +86,8 @@ def parse_args(argv=None):
         parser.error('--record-adviser-frames requires --laps 1')
     if args.laps < 0:
         parser.error('--laps cannot be negative')
+    if args.gpu_runtime is not None:
+        args.gpu_runtime = args.gpu_runtime.resolve()
     return args
 
 
@@ -135,6 +139,7 @@ def batch_args(args, output, progress, game, laps, *, after_return=False, return
         batch.route += walking_lap
     batch.watchtower_roundtrip = False
     batch.patrol_laps, batch.patrol_game = laps, game
+    batch.gpu_runtime = getattr(args, 'gpu_runtime', None)
     batch.process_id, batch.node = args.process_id, args.node
     return batch
 

@@ -12,6 +12,16 @@ python -B tools/quest-pilot/run-rdp-route.py `
 
 Add `--gpu-adviser` to run the locally installed Open P2P 150M model on the RDP GPU. The launcher warms the model once and keeps it resident across all legs. BetterGI supplies current 192×192 RGB game frames over a read-only pipe. A fresh forward suggestion can adjust the duration of a walk after BetterGI has verified the current game, ground and waypoint. BetterGI handles turns, obstacles, combat and dialogue. The local runtime uses `artifacts/agent/envs/gamescaling/Scripts/python.exe`, the cached checkpoint and the precomputed navigation instruction. To compare instructions, add `--gpu-goal-embedding FILE`. The default remains `ground-street-walk.json`. A custom run snapshots the local embedding and records its source path, SHA-256 and instruction in the GPU result.
 
+To run a new checkout with an existing GPU installation, pass
+`--gpu-runtime D:\work\genshin-auto\artifacts\agent` to either the route or
+patrol launcher. The new checkout supplies the controller and model adapter.
+The selected directory supplies Python, weights, model source and cache.
+The launcher checks for the Python executable, checkpoint and model source
+before dispatching a route to RDP. If one is missing it names the file.
+Its saved walking instruction is copied and verified with the launch.
+The route launcher’s `--gpu-goal-embedding` takes precedence if supplied.
+Without `--gpu-runtime`, the usual local paths are unchanged.
+
 Use `--continuous` for consecutive ground-exploration legs. BetterGI verifies the end of an intermediate leg in the game world, then measures the scene again before starting the next leg. The final leg parks normally. Teleports, conversations and encounters use their own transitions.
 
 Each GPU run writes inference and capture-to-publication timings to `gpu-adviser/terminal.json` in the run’s `.rdp` directory. Its accepted-frame count measures images processed. To see which predictions affected gameplay, open the navigation receipt in the leg’s `progress.json` and find a `key` event with `key: "VK_W"` and a `gpuSteering` record.

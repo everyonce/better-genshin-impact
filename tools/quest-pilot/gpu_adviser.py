@@ -16,6 +16,10 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_RUNTIME = ROOT / 'artifacts/agent'
+CHECKPOINT = Path('models/open-p2p-150M/150M/checkpoint-step=00500000.ckpt')
+MODEL_SOURCE = Path('sources/open-p2p')
+WALKING_GOAL = Path('goals/ground-street-walk.json')
 PROFILE = 'p2p-native-hamming-192-v1'
 SOURCE_KINDS = {'wgc-source', 'desktopdc-host', 'capture-request'}
 FRAME_BYTES = 192 * 192 * 3
@@ -193,14 +197,13 @@ def suggestion(header, predicted, first_context, current_context, published, max
                 context=first_context if first_context==current_context else None,steering=action)
 
 
-def load_policy(goal, *, base=ROOT/'artifacts/agent'):
+def load_policy(goal, *, base=DEFAULT_RUNTIME):
     """Create one real CUDA policy; warm its graph and reset synthetic history before exposing readiness."""
     if str(ROOT/'tools/bettergi-agent') not in sys.path:
         sys.path.insert(0,str(ROOT/'tools/bettergi-agent'))
     from model_adapters import make_adapter
     from PIL import Image
-    policy = make_adapter('open-p2p',checkpoint=base/'models/open-p2p-150M/150M/checkpoint-step=00500000.ckpt',
-                          source=base/'sources/open-p2p',cache_root=base/'compatibility',history=41,dtype='float16',
+    policy = make_adapter('open-p2p',checkpoint=base/CHECKPOINT,source=base/MODEL_SOURCE,cache_root=base/'compatibility',history=41,dtype='float16',
                           cuda_graph=True,fast_start=True,goal_embedding=str(goal),observation_profile=PROFILE)
     policy.predict(Image.new('RGB',(192,192)),(1920,1080),observation_profile=PROFILE)
     policy.reset()
@@ -240,7 +243,7 @@ def worker(args, stop):
     try:
         if stop.is_set():
             return
-        model = load_policy(args.goal_embedding)
+        model = load_policy(args.goal_embedding, base=getattr(args, 'gpu_runtime', DEFAULT_RUNTIME))
         model_loaded = True
         if stop.is_set():
             return
@@ -473,10 +476,15 @@ def main():
     parser.add_argument('--disconnect-timeout',type=float,default=30)
     parser.add_argument('--max-runtime-seconds',type=float,default=1800)
     parser.add_argument('--launcher-pid',type=int)
-    parser.add_argument('--goal-embedding',type=Path,default=ROOT/'artifacts/agent/goals/ground-street-walk.json')
+    parser.add_argument('--gpu-runtime', type=Path, metavar='DIR', default=DEFAULT_RUNTIME,
+                        help='Directory containing the installed models, Open P2P source and cache.')
+    parser.add_argument('--goal-embedding', type=Path)
     parser.add_argument('--record-frames', action='store_true',
                         help='Record the exact stream for local policy evaluation, up to 1 GiB.')
     args=parser.parse_args()
+    args.gpu_runtime = args.gpu_runtime.resolve()
+    if args.goal_embedding is None:
+        args.goal_embedding = args.gpu_runtime / WALKING_GOAL
     if (not re.fullmatch(r'[A-Za-z0-9_-]{1,96}',args.session)
             or min(args.process_id,args.game_process_id,args.windows_session_id)<1
             or not 0<args.startup_timeout<=600 or not 0<args.first_frame_timeout<=600

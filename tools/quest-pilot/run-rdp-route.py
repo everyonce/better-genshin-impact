@@ -228,7 +228,7 @@ def foreground_game(app, windows_session_id):
 class GpuRouteAdviser:
     """Own one optional image-only adviser and its exact session-scoped native config."""
 
-    def __init__(self, output, pilot, identity, goal_embedding=None, *, minimum_tap_ms=0, record_frames=False):
+    def __init__(self, output, pilot, identity, goal_embedding=None, *, minimum_tap_ms=0, record_frames=False, gpu_runtime=None):
         self.goal_embedding = goal_embedding
         self.output = output / 'gpu-adviser'
         self.pilot = pilot
@@ -239,6 +239,9 @@ class GpuRouteAdviser:
         self.job = None
         self.created_output = False
         self.summary = dict(status='starting', output=str(self.output))
+        self.runtime_dir = Path(gpu_runtime) if gpu_runtime is not None else None
+        if gpu_runtime is not None:
+            self.summary['gpuRuntime'] = str(self.runtime_dir)
         self.minimum_tap_ms = minimum_tap_ms
         self.record_frames = record_frames
         if minimum_tap_ms:
@@ -249,7 +252,8 @@ class GpuRouteAdviser:
     def start(self, runtime):
         """Publish a complete config without replacing another launch, then resume this exact process in a job."""
         from child_runner import CommandJob
-        python = REPO / 'artifacts/agent/envs/gamescaling/Scripts/python.exe'
+        runtime_dir = self.runtime_dir or REPO / 'artifacts/agent'
+        python = runtime_dir / 'envs/gamescaling/Scripts/python.exe'
         script = Path(__file__).with_name('gpu_adviser.py')
         require(python.is_file() and script.is_file(), 'Installed GPU environment or adviser script is unavailable.')
         self.output.mkdir()
@@ -273,6 +277,8 @@ class GpuRouteAdviser:
                 '--launcher-pid', str(os.getpid()), '--max-runtime-seconds', str(runtime)]
         if self.minimum_tap_ms:
             argv.extend(['--minimum-tap-ms', str(self.minimum_tap_ms)])
+        if self.runtime_dir is not None:
+            argv.extend(['--gpu-runtime', str(self.runtime_dir)])
         if self.record_frames:
             argv.append('--record-frames')
         if self.goal_embedding is not None:
@@ -629,6 +635,8 @@ def run_worker(config, *, control, rdp, execute=execute_route, game_probe=foregr
             calibration = dict(minimum_tap_ms=200) if config.get('patrolLaps') else {}
             if config.get('recordAdviserFrames') is True:
                 calibration['record_frames'] = True
+            if 'gpuRuntime' in config:
+                calibration['gpu_runtime'] = config['gpuRuntime']
             goal_args = () if goal is None else (goal,)
             adviser = adviser_factory(output, pilot, identity, *goal_args, **calibration)
             state['gpuAdviser'] = adviser.summary
@@ -847,6 +855,8 @@ def parse_args(argv=None):
     timing.add_argument('--compare-step-timing', action='store_true',
                         help='Randomly use early or regular observations on eligible road steps for benchmarking.')
     parser.add_argument('--gpu-adviser', action='store_true', help='Run one local Open P2P GPU adviser during the owned route.')
+    parser.add_argument('--gpu-runtime', type=Path, metavar='DIR',
+                        help="Reuse the environment and models in another checkout's artifacts/agent directory.")
     parser.add_argument('--gpu-goal-embedding', type=Path, metavar='FILE',
                         help='Use this local precomputed Open P2P goal with --gpu-adviser.')
     parser.add_argument('--continuous', action='store_true', help='Allow verified world handoffs between ordinary ground exploration legs.')
@@ -1310,7 +1320,18 @@ def run(args, *, expected_owner=None, dependencies=None):
     require(not image_trial or use_gpu, '--compare-image-writes requires --gpu-adviser.')
     require(not compare or use_gpu, '--compare-step-timing requires --gpu-adviser.')
     require(sum((moving_samples, release_samples, early_read, compare)) <= 1, 'Choose one frame timing experiment per run.')
+    runtime = getattr(args, 'gpu_runtime', None)
     goal_file = getattr(args, 'gpu_goal_embedding', None)
+    if runtime is not None:
+        require(use_gpu, '--gpu-runtime requires --gpu-adviser.')
+        runtime = runtime.resolve()
+        # Check the same model paths the adviser uses before asking the RDP child to start a route.
+        adviser = load('_rdp_gpu_adviser', Path(__file__).with_name('gpu_adviser.py'))
+        for relative in ('envs/gamescaling/Scripts/python.exe', adviser.CHECKPOINT,
+                         adviser.MODEL_SOURCE/'LICENSE', adviser.MODEL_SOURCE/'elefant/data/video_proto_dataset.py'):
+            require((runtime/relative).is_file(), f'The --gpu-runtime installation is missing {runtime/relative}.')
+        if goal_file is None:
+            goal_file = runtime/adviser.WALKING_GOAL
     goal = None
     if goal_file is not None:
         require(use_gpu, '--gpu-goal-embedding requires --gpu-adviser.')
@@ -1357,6 +1378,8 @@ def run(args, *, expected_owner=None, dependencies=None):
                       patrolPath=getattr(args, 'patrol_path', 'waypoints'))
     if recovered is not None:
         config['resumedDefeat'] = recovered
+    if runtime is not None:
+        config['gpuRuntime'] = str(runtime)
     if goal is not None:
         # Capture the selected bytes once so moving or editing the original cannot change this run.
         (output/'gpu-goal-embedding.json').write_bytes(goal_bytes)

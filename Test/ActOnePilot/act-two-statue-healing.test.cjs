@@ -128,3 +128,29 @@ test('Starfell low health cannot bypass the original inventory wrapper refusal',
  await assert.rejects(runStarfellOpener(starfellOpenerField(2211),{refuseWrapper:true}),
   /Fresh original-account inventory required/);
 });
+
+test('injured Kaeya can walk from the island landing to the lake statue', () => {
+    const walk = {
+        objective: 'Explore for Adventure Rank', deadlineMs: 10000,
+        waypoints: [{map: 'Teyvat', x: -1323.47, y: 2566.12}]
+    };
+    const landing = {
+        map: {map: 'Teyvat', x: -1329.834, y: 2564.199},
+        hud: {world: true, groundControls: true, enemyBars: [], health: {current: 3315, max: 4015}}
+    };
+    assert.ok(m.statueHealingApproach(walk, landing));
+
+    for (const change of [
+        (o, r) => o.map.y -= 3,
+        (o, r) => o.hud.health.current = 2400,
+        (o, r) => o.hud.enemyBars = [{}],
+        (o, r) => o.hud.bigMap = true,
+        (o, r) => o.hud.groundControls = false,
+        (o, r) => r.deadlineMs++,
+        (o, r) => r.waypoints[0].x += 5
+    ]) {
+        const [o, r] = structuredClone([landing, walk]);
+        change(o, r);
+        assert.equal(m.statueHealingApproach(r, o), false);
+    }
+});

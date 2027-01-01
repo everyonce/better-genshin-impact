@@ -2751,6 +2751,30 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             self.assertEqual(phase(sample, True), 'wait')
 
 
+
+    def test_injured_kaeya_can_get_to_the_lake_statue(self):
+        now = self.clock.milliseconds()
+        scene = controller_scene(objective='')
+        scene['timestamp'] = now
+        scene['map'].update(x=-1329.83, y=2564.20)
+        scene['hud']['health'].update(current=3315, max=4015)
+        statue = dict(map='Teyvat', x=-1323.47, y=2566.12)
+
+        def phase(*waypoints):
+            record_ground_scan(scene)
+            return route_tool.route_phase(scene, '693306810', [route_tool.EXPLORATION_OBJECTIVE],
+                allow_dialogue=False, journal_resume=False, now_ms=now, waypoints=waypoints)[0]
+
+        self.assertEqual(phase(statue), 'navigation')
+        self.assertEqual(phase(), 'wait')
+        self.assertEqual(phase(statue, dict(statue, x=-1310)), 'wait')
+
+        scene['map']['y'] -= 3
+        self.assertEqual(phase(statue), 'wait')
+        scene['map']['y'] += 3
+        scene['hud']['enemyBars'] = [dict(x=950, y=420, width=68, height=6, rectangularity=1)]
+        self.assertEqual(phase(statue), 'wait')
+
     def test_kaeya_can_engage_the_cooking_group_with_the_hut_guards(self):
         now = self.clock.milliseconds()
         scene = controller_scene(objective='', enemies=True)

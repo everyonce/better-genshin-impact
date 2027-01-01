@@ -1239,8 +1239,29 @@ var ActOneMission = (function () {
             miliastraTitle.length===1&&miliastraFirst.length===1&&miliastraSecond.length===1;
     }
     function statueHealingApproach(request,o) {
-        var p=request&&request.waypoints,m=o&&o.map,h=o&&o.hud;
-        return !!(request&&request.objective==='Explore for Adventure Rank'&&request.deadlineMs<=10000&&Array.isArray(p)&&p.length===1&&p[0].map==='Teyvat'&&p[0].x===-1265.917&&p[0].y===1928.381&&m&&m.map==='Teyvat'&&Math.hypot(m.x+1265.917,m.y-1928.381)<=8&&h&&h.world&&h.groundControls&&!h.climbing&&Array.isArray(h.enemyBars)&&h.enemyBars.length===0&&h.health&&[2635,4015].includes(h.health.max)&&h.health.current>0&&h.health.current<=h.health.max);
+        const points = request?.waypoints, m = o?.map;
+        if (request?.objective !== 'Explore for Adventure Rank' || !(request.deadlineMs > 0 && request.deadlineMs <= 10000) ||
+            !Array.isArray(points) || points.length !== 1 || points[0]?.map !== 'Teyvat' || m?.map !== 'Teyvat') return false;
+
+        const {x, y} = points[0];
+        const windrise = x === -1265.917 && y === 1928.381;
+        const starfell = x === -1323.47 && y === 2566.12;
+        if (!windrise && !starfell || !Number.isFinite(m.x) || !Number.isFinite(m.y)) return false;
+
+        const h = o.hud;
+        if (!h?.world || !h.groundControls || h.climbing || !Array.isArray(h.enemyBars) || h.enemyBars.length ||
+            !(h.health?.current > 0 && h.health.current <= h.health.max)) return false;
+
+        if (windrise) return [2635, 4015].includes(h.health.max) && Math.hypot(m.x - x, m.y - y) <= 8;
+        if (h.health.max !== 4015 || h.health.current < 0.6 * h.health.max || !safeTransientFrame(o)) return false;
+
+        // Starfell's statue stands on an island. Stay on the short path
+        // between the verified teleport landing and the statue.
+        const alongX = x + 1329.83, alongY = y - 2564.20;
+        const dx = m.x + 1329.83, dy = m.y - 2564.20;
+        const projection = (alongX * dx + alongY * dy) / (alongX * alongX + alongY * alongY);
+        const t = Math.max(0, Math.min(1, projection));
+        return Math.hypot(dx - alongX * t, dy - alongY * t) <= 1.5;
     }
     // Route launchers can use this same predicate to prepare the native quest's starting screen.
     function guildNavigationFromInventory(request) {
@@ -1727,6 +1748,9 @@ var ActOneMission = (function () {
                 if (investigating && current.hud.interact) return stop('Interaction available');
                 var arrivalRadius=(statueHealingApproach(request,current)||request.objective==='Offer the Anemoculus to the Statue'||request.objective==='Talk to the informant'||request.objective==='Speak to Lynn'||request.objective==='Give the Chicken-Mushroom Skewer to Lynn')?0.5:guildObjective?2:request.objective==='Clear out the nearby hilichurl camp'?3:
                     ['Go to the Knights of Favonius Headquarters','Enter the Knights of Favonius Headquarters','Talk to Amber','Talk to Kaeya','Talk to Lisa','Enter the temple'].indexOf(request.objective)>=0?2:5;
+                // Leave room for the base of the lake statue.
+                if (arrivalRadius === .5 && target.x === -1323.47 && target.y === 2566.12 &&
+                    statueHealingApproach(request, current)) arrivalRadius = 2.5;
                 // Leave 0.25 map units for localization jitter during the independent arrival checks.
                 if (request.groundHandoff && w === request.waypoints.length - 1)
                     arrivalRadius = Math.min(arrivalRadius, 1.75);

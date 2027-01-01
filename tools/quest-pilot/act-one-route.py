@@ -17,6 +17,7 @@ MAX_CONTROLLER_DEADLINE_MS = 300_000
 MAX_SEGMENTS = 3
 EXPLORATION_OBJECTIVE = 'Explore for Adventure Rank'
 CAMP_LANE = [(-1181.3418, 2194.7031), (-1186.1875, 2206.2676)]
+STARFELL_PAVING = [(-1329.83, 2564.20), (-1323.47, 2566.12)]
 # Each name resolves to an existing native teleport that verifies its own destination.
 ROUTE_TELEPORT_STEPS = {'temple-of-the-lion': 'actTwoLionTeleport',
                         'mondstadt-gate': 'actTwoGateTeleport', 'mondstadt-city': 'actTwoCityTeleport',
@@ -1863,8 +1864,18 @@ def field_search_reward(source, expected_uid, now_ms, state):
     return None
 
 
+def starfell_healing_approach(source, waypoints):
+    """Only the short walk from the island landing to the Statue of the Seven."""
+    statue = dict(map='Teyvat', x=-1323.47, y=2566.12)
+    if not waypoints or len(waypoints) != 1 or waypoints[0] != statue:
+        return False
+    health, pos = source['hud']['health'], source['map']
+    return (health['max'] == 4015 and .6 * health['max'] <= health['current'] <= health['max']
+            and pos['map'] == 'Teyvat' and path_distance(pos, STARFELL_PAVING) <= 1.5)
+
+
 def route_phase(source, expected_uid, objectives, *, allow_dialogue, journal_resume, now_ms=None,
-                allow_field_combat=False):
+                allow_field_combat=False, waypoints=None):
     """Select a named existing operation; raw input proposals and unknown objectives are never accepted."""
     hud, rows = source['hud'], source['ocr']
     if any(not isinstance(row, dict) or not isinstance(row.get('text'), str) for row in rows):
@@ -1907,7 +1918,7 @@ def route_phase(source, expected_uid, objectives, *, allow_dialogue, journal_res
             return 'fieldCombat', None
         if bars or any(re.fullmatch(r'Defeatallopponents[0-9]+/[0-9]+', re.sub(r'\s', '', x)) for x in visible_objectives):
             return 'wait', 'Exploration requires zero visible threat'
-        if hp['current'] < hp['max'] * .85:
+        if hp['current'] < hp['max'] * .85 and not starfell_healing_approach(source, waypoints):
             return 'wait', 'Existing generic exploration requires at least 85% health'
         if not ground_scan_is_clear(source, now_ms):
             return 'wait', 'Exploration requires a fresh enemy scan showing clear ground'
@@ -3235,7 +3246,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 raise RouteError('Encounter handoff did not settle in the expected inventory.')
             phase, value = route_phase(source, expected_uid, authorized_objectives,
                 allow_dialogue=allow_dialogue, journal_resume=journal_resume, now_ms=now_ms,
-                allow_field_combat=allow_field_combat)
+                allow_field_combat=allow_field_combat, waypoints=None if talk_to else points)
             check = state.get('towerRecheck')
             if check and not check['confirmed']:
                 start_frame = pilot.archived_frame(check['before'])
@@ -3572,6 +3583,8 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             start = state['nextWaypointIndex']
             suffix = points[state['nextWaypointIndex']:]
             fields = dict(objective=value, waypoints=suffix, deadlineMs=min(45000, remaining - reserve))
+            if not talk_to and value == EXPLORATION_OBJECTIVE and starfell_healing_approach(source, points):
+                fields['deadlineMs'] = min(fields['deadlineMs'], 10000)
             if direct_ground:
                 fields.update(groundHandoff=continuous_ground,expectedUid=expected_uid)
                 if (allow_field_combat and not talk_to

@@ -1,0 +1,42 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1197.5,
+    "y": 2067.5,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1220.5,
+      "y": 2065.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1238,
+      "y": 2067.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1255.5,
+      "y": 2075.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1276.5,
+      "y": 2088.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1294.5,
+      "y": 2100.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1309.5,
+      "y": 2110.5
+    }
+  ],
+  "provenance": "Follow the ridge road to a lookout near the end of this community route. https://github.com/babalae/bettergi-scripts-list/blob/bac2bc5246b04c9c4a24b88dc62520e5f2b77c87/repo/pathing/%E6%95%8C%E4%BA%BA%E4%B8%8E%E9%AD%94%E7%89%A9/%E4%B8%98%E4%B8%98%E4%BA%BA%E5%B0%84%E6%89%8B/%E4%B8%98%E4%B8%98%E4%BA%BA%E5%B0%84%E6%89%8B%40Annijang/A05-%E4%B8%98%E4%B8%98%E4%BA%BA%E5%B0%84%E6%89%8B-%E8%92%99%E5%BE%B7-%E9%A3%8E%E8%B5%B7%E5%9C%B0-9%E5%8F%AA.json"
+}

@@ -1,0 +1,42 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1309.5,
+    "y": 2110.5,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1294.5,
+      "y": 2100.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1276.5,
+      "y": 2088.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1255.5,
+      "y": 2075.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1238,
+      "y": 2067.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1220.5,
+      "y": 2065.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1197.5,
+      "y": 2067.5
+    }
+  ],
+  "provenance": "Retrace the ridge road from the lookout to the low bend."
+}

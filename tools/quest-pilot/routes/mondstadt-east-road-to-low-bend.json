@@ -1,0 +1,47 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1092,
+    "y": 2141,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1112.5,
+      "y": 2140.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1131,
+      "y": 2137
+    },
+    {
+      "map": "Teyvat",
+      "x": -1144.5,
+      "y": 2123.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1155,
+      "y": 2105.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1165,
+      "y": 2087.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1178.5,
+      "y": 2073.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1197.5,
+      "y": 2067.5
+    }
+  ],
+  "provenance": "Follow the road downhill to the low bend. Waypoints follow the road on BetterGI’s Mondstadt terrain map."
+}

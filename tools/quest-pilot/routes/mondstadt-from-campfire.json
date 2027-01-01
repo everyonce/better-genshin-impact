@@ -1,0 +1,17 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1483,
+    "y": 2189,
+    "radius": 6
+  },
+  "provenance": "Resume from the open ground between the cooking fire and the hut steps. Measured at (-1484.9, 2187.7) with Kaeya facing the caster.",
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1478.27,
+      "y": 2195.04
+    }
+  ]
+}

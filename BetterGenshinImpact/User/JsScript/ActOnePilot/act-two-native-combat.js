@@ -547,11 +547,13 @@
    if(api.closeTargets&&api.closeTargets(current).length)return current;
    if(api.towerCandidate&&api.towerCandidate(current))return current;
    const bars = api.guardsAtFence?.(current)?.guards || targets(current);
-   const pathTarget = firstApproach && !lastMove && routeApproach && api.pack && enemyOnPath(current, bars);
-   const nearest = pathTarget || fieldTarget(current, api.pack, bars);
+   const nearest = fieldTarget(current, api.pack, bars);
    const previous = lastMove;
    const tracked = routeApproach && approachedEnemy(previous, current, bars, nearest);
-   const bar = tracked || nearest;
+   // If a long stride broke tracking, choose again from the current view.
+   const bar = tracked ||
+    (firstApproach && routeApproach && api.pack && enemyOnPath(current, bars)) ||
+    nearest;
    let dx = api.cameraDelta([bar]);
    if (routeApproach) {
     dx = adjustFromLastTurn(lastMove, current, bar, eastRoadMeleeTurn(current, bar, dx));

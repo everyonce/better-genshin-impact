@@ -628,3 +628,34 @@ test('fight the caster in the clearing before going up the steps', async () => {
     view.map.x -= 100;
     assert.equal(native.fieldStrategy(view, 0), native.strategy);
 });
+
+test('take the next step toward the caster after losing track over a long stride', async () => {
+    function view(frameId, elapsed, map, enemyBars) {
+        const session = 'campfire', capturedAt = 10000 + elapsed;
+        return {session, frameId, map, hud:{
+            health:{current:4015, max:4015}, enemyBars,
+            captureStamp:{session, frameId, capturedAt, source:'game-capture-start'}
+        }};
+    }
+    // He just walked 3.1 map units straight uphill.
+    const before = view(383, 0, {x: -1486.794921875, y: 2185.224609375, map: 'Teyvat', cameraAngle: 231}, [
+        {x: 842.5, y: 506, width: 61, height: 4, rectangularity: 0.9888888888888889}
+    ]);
+    const after = view(384, 867, {x: -1484.876953125, y: 2187.689453125, map: 'Teyvat', cameraAngle: 230}, [
+        {x: 1253.5, y: 378.5, width: 65, height: 5, rectangularity: 0.982421875},
+        {x: 826.5, y: 514, width: 67, height: 4, rectangularity: 0.9848484848484849}
+    ]);
+
+    const stop = new Error('second step');
+    const actions = [], budget = {turns:4, steps:3};
+    await assert.rejects(native.approachFieldTarget(before, {
+        eligible:() => true, pack:true, approachBudget:budget, encounterDeadline:30000,
+        now:() => 11000, checkStop(){}, sleep:async()=>{}, cameraDelta:acquisition.cameraDelta,
+        observe:async() => after, turn:() => assert.fail('Already used all four turns'),
+        forward(view) {
+            actions.push(view.frameId);
+            if (actions.length === 2) throw stop;
+        }
+    }, true), e => e === stop);
+    assert.deepEqual(actions, [383,384]);
+});

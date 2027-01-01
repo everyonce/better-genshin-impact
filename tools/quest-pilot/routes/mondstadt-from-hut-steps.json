@@ -1,0 +1,17 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1479,
+    "y": 2201,
+    "radius": 4
+  },
+  "provenance": "Kaeya is standing on the hut steps after defeating the archer here. Face the warnings, finish the fight and come down into the clearing.",
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1478.27,
+      "y": 2195.04
+    }
+  ]
+}

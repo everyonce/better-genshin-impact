@@ -385,3 +385,42 @@ test('look back toward the hut after a hit turns Kaeya away', async () => {
     assert.deepEqual(turns, [-600]);
     assert.equal(result.viewChanged, false);
 });
+
+test('look downhill after defeating the archer on the steps', () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+
+    // Two arrows and a fleck beside the torch, frame 436.
+    const parts = [
+        [471.5, 621.5, 7, 7, 0.1111111111111111],
+        [473, 630, 10, 6, 0.2111111111111111],
+        [387, 452.5, 6, 5, 0.125],
+        [611.5, 817.5, 11, 9, 0.1],
+        [616.5, 814, 3, 4, 0.4166666666666667],
+        [598.5, 829.5, 5, 3, 0.25]
+    ].map(([x,y,width,height,rectangularity]) => ({x,y,width,height,rectangularity}));
+    const contours = [
+        [822, [27, 14, 12, 10, 71], [16, 10, 29, 24, 189.5, [[19, 10], [20, 18], [16, 33], [32, 29], [44, 29], [40, 23], [39, 25], [24, 27], [25, 12]]]],
+        [626, [22, 15, 16, 11, 82.5], [7, 6, 27, 29, 197.5]]
+    ];
+
+    function look(parts, vertices = p => p) {
+        return ctx.actOneWarningsAgree(parts, (origin, fragments, wide) => {
+            const chip = wide && contours.find(([y]) => y === origin.y);
+            if (!chip) return null;
+            const shapes = chip.slice(1).map(([x,y,width,height,area,polygon]) =>
+                ({x,y,width,height,area,polygon}));
+            return ctx.actOneJoinedWarning(fragments, origin, shapes) ||
+                ctx.actOneDiagonalWarning(origin, shapes, s => vertices(s.polygon));
+        });
+    }
+
+    // Keep the upper warning as the reference for the turn.
+    assert.equal(look(parts).arrow.y, 622.5);
+    assert.equal(look(parts).arrow.side, 'left');
+
+    assert.equal(look(parts.filter(p => p.y > 700)), null);
+    assert.equal(look(parts, p => p.map(([x,y]) => [56-x,48-y])), null);
+    assert.equal(look([...parts, {...parts[0], x:1500, width:54, rectangularity:.95}]), null);
+    assert.equal(look(parts.map(p => p.y > 700 ? p : {...p, rectangularity:.9})), null);
+});

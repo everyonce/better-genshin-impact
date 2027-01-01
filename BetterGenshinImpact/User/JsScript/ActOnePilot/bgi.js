@@ -920,9 +920,54 @@ function actOneWarningArrow(candidate,shapes){
 // Probe only a compact cluster on the ring. Keep the wide health rails and other markers separate.
 // Warnings from different enemies can appear in separate parts of the
 // screen. Find which fragments touch before examining each silhouette.
+function actOneInDiagonalWarningBand(dx, dy) {
+    return Math.abs(dy) > 230 && Math.abs(dy) < Math.abs(dx) &&
+        Math.abs(Math.hypot(dx, dy) - 495) <= 50;
+}
+
+// Corroborate a warning on the side of the screen with a chevron
+// on a diagonal. This reading alone never permits a turn.
+function actOneDiagonalWarning(origin, shapes, polygon) {
+    const dx = origin.x - 960, dy = origin.y - 540;
+    const radius = Math.hypot(dx, dy);
+    if (!actOneInDiagonalWarningBand(dx, dy)) return null;
+
+    const pieces = shapes.filter(p => p.area > 12);
+    if (pieces.length !== 2) return null;
+    const [diamond, rim] = pieces.sort((a, b) => a.area - b.area);
+    if (rim.area < 115 || rim.area > 225 || diamond.area < 42 || diamond.area > 97 ||
+        diamond.width < 10 || diamond.width > 19 || diamond.height < 7 || diamond.height > 18)
+        return null;
+
+    const x = diamond.x + diamond.width / 2, y = diamond.y + diamond.height / 2;
+    if (Math.abs(x - 28) > 8 || Math.abs(y - 24) > 8) return null;
+
+    // In coordinates centered on the diamond, with the first axis
+    // pointing along the arrow, check for a tip, notch and both wings.
+    const outline = polygon(rim).map(([u, v]) => [
+        ((u - x) * dx + (v - y) * dy) / radius,
+        ((v - y) * dx - (u - x) * dy) / radius
+    ]);
+    const near = (r, t, tolerance) => outline.some(([a,b]) => Math.hypot(a-r, b-t) <= tolerance);
+    if (!near(22, 0, 3) || !near(12, 0, 3) || !near(1, 15, 6) || !near(1, -15, 6))
+        return null;
+    return {side:dx < 0 ? 'left' : 'right'};
+}
+
 function actOneWarningGroups(parts) {
     if (!Array.isArray(parts) || parts.length < 2 || parts.length > 18 ||
         parts.some(p => !p || !Number.isFinite(p.x) || !Number.isFinite(p.y))) return [];
+
+    // The torch can leave tiny flecks beyond the warning ring.
+    // Leave them in the enemy scan. They only drop out of this vote
+    // about where two or more verified warnings are pointing.
+    parts = parts.filter(p => !(
+        Number.isInteger(p.width) && p.width >= 1 && p.width <= 6 &&
+        Number.isInteger(p.height) && p.height >= 1 && p.height <= 6 &&
+        Number.isFinite(p.rectangularity) && p.rectangularity >= 0 && p.rectangularity < .15 &&
+        Math.hypot(p.x - 960, p.y - 540) > 560
+    ));
+
     const groups = [], left = parts.slice();
     while (left.length) {
         if (groups.length === 3) return [];
@@ -1015,6 +1060,7 @@ function actOneWarningCluster(parts, grouped){
     }
     if(x1-x0>36||y1-y0>35)return null;
     var x=Math.round((x0+x1)/2),y=Math.round((y0+y1)/2);
+    if (grouped && actOneInDiagonalWarningBand(x - 960, y - 540)) return {x, y};
     return Math.abs(x-960)>=390&&Math.abs(y-540)<=230&&Math.abs(Math.hypot(x-960,y-540)-495)<=42?{x:x,y:y}:null;
 }
 // Recenter the measured chevron and diamond for the same shape checks as a single marker.
@@ -5139,8 +5185,13 @@ function createActOneAdapter(sessionId,options) {
     }
     // Restrict the warning-color measurement to one compact group of ambiguous components.
     function readHostileDirection(img,c,parts,several){
-        if(!c||!Number.isFinite(c.x)||!Number.isFinite(c.y)||Math.abs(c.x-960)<390||
-           Math.abs(Math.hypot(c.x-960,c.y-540)-495)>42||!parts&&(c.width<10||c.width>20||c.height<7||c.height>18))return null;
+        if (!c || !Number.isFinite(c.x) || !Number.isFinite(c.y)) return null;
+        const dx = c.x - 960, dy = c.y - 540;
+        const diagonal = several && actOneInDiagonalWarningBand(dx, dy);
+        if (!diagonal && (Math.abs(dx) < 390 || Math.abs(Math.hypot(dx, dy) - 495) > 42))
+            return null;
+        if (!parts && (c.width < 10 || c.width > 20 || c.height < 7 || c.height > 18))
+            return null;
         var crop=null,mask=null,C=OpenCvSharp.OpenCvSharp;
         try{
             crop=img.deriveCrop(Math.round(c.x)-28,Math.round(c.y)-24,57,49);
@@ -5156,11 +5207,14 @@ function createActOneAdapter(sessionId,options) {
             if (!parts) return actOneWarningArrow(c, shapes);
             const arrow = actOneJoinedWarning(parts, c, shapes);
             if (arrow || !several) return arrow;
-            return actOneOverlappingWarning(parts, c, shapes, shape => {
+            const vertices = shape => {
                 const polygon = C.Cv2.approxPolyDP(contours[shapes.indexOf(shape)], 1.5, true);
                 return Array.from({length:Number(polygon.length ?? polygon.Length)}, (_, i) =>
                     [Number(polygon[i].x ?? polygon[i].X), Number(polygon[i].y ?? polygon[i].Y)]);
-            });
+            };
+            if (diagonal)
+                return actOneDiagonalWarning(c, shapes, vertices);
+            return actOneOverlappingWarning(parts, c, shapes, vertices);
         }finally{dispose(mask);dispose(crop);}
     }
     function readRows(img, x, y, w, h) {

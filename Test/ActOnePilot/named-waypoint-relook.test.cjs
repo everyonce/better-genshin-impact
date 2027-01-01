@@ -198,6 +198,42 @@ test('verify the tent fringe in both views of Katheryne',()=>verifyGuildWindow({
     orangePixels:2258,fringe:{orangeCenterPixels:225,redPixels:739,unmatchedPixels:0}
 }));
 
+test('center the camera on arrival when Katheryne is under the canopy',async()=>{
+    const target={x:-913.51,y:2232.67,map:'Teyvat'};
+    const request={...grid,talkTo:'Katheryne',waypoints:[target]};
+    function arrive(id,now){
+        const v=guildRoof(id,now,160.5);
+        // The roof seam in frame 595 at Katheryne's counter.
+        v.hud.enemyBarDiagnostic.fieldCandidates[0]={
+            x:474,y:660.5,width:16,height:11,rectangularity:.3,
+            guildRoof:{session:v.session,frameId:id,capturedAt:v.hud.captureStamp.capturedAt,
+                left:446,top:637,width:57,height:49,orangePixels:2704,
+                fringe:{orangeCenterPixels:221,redPixels:1512,unmatchedPixels:0}}
+        };
+        return v;
+    }
+    const clear=guildRoof(60,1650,160.5,'clear');
+    const pass=gridRun(arrive(58,1000),arrive(59,1180),clear,request);
+    const result=await pass.result;
+    assert.equal(result.measuredClear,true,result.reason);
+    assert.equal(result.centeredGuildCamera,true);
+    assert.deepEqual(pass.inputs,['center']); // No walking or F press.
+
+    for(const change of [
+        v=>{v.ocr.find(r=>r.text==='Katheryne').text='Margaret';},
+        v=>{v.hud.interact=false;},
+        v=>{v.map.y+=3;},
+        v=>{v.hud.hostileDirectionArrow=true;},
+        v=>{v.hud.enemyBarDiagnostic.fieldCandidates[0].guildRoof.capturedAt--;}
+    ]) for(const index of [0,1]) {
+        const pair=[arrive(58,1000),arrive(59,1180)];
+        change(pair[index]);
+        const no=gridRun(...pair,clear,request);
+        await assert.rejects(no.result);
+        assert.deepEqual(no.inputs,[]);
+    }
+});
+
 async function verifyGuildWindow(material){
     const across={...grid,waypoints:guildExit.waypoints,lookAcrossGuildStreet:true};
     function frame(id,t,yaw=326){

@@ -124,7 +124,7 @@ var ActOneMission = (function () {
         return r&&stamp&&r.session===frame.session&&r.frameId===frame.frameId&&r.capturedAt===stamp.capturedAt&&
             r.left===Math.round(c.x)-28&&r.top===Math.round(c.y)-24&&r.width===57&&r.height===49&&
             roofOrFringe(r,c)&&!frame.hud.hostileDirectionArrow&&
-            atCityDeparture(frame,target,'guild')&&atKatheryneCounter(frame);
+            (atCityDeparture(frame,target,'guild')||atGuildDestination(frame,target))&&atKatheryneCounter(frame);
     }
     function gridRelookFragments(h,frame,target){
         var items=h.enemyBarDiagnostic&&h.enemyBarDiagnostic.fieldCandidates;
@@ -312,6 +312,13 @@ var ActOneMission = (function () {
     }
 
     // Both city look paths require the selected name as well as a position at the desk.
+    // We're already at the final waypoint, with Katheryne selected.
+    function atGuildDestination(image,target){
+        return image?.map?.map==='Teyvat'&&target.map==='Teyvat'&&
+            Math.hypot(target.x-guildCounter[0],target.y-guildCounter[1])<1&&
+            Math.hypot(target.x-image.map.x,target.y-image.map.y)<=2&&atKatheryneCounter(image);
+    }
+
     function atKatheryneCounter(o) {
         return Math.hypot(o.map.x-guildCounter[0],o.map.y-guildCounter[1])<=2 &&
             namedNpcPrompt(o,'Katheryne').selected;
@@ -696,6 +703,11 @@ var ActOneMission = (function () {
             var error=waypointHeadingError(map,target);
             return across?signedHeading(error+90):error;
         }
+        // A camera reset also helps when we have just arrived at the booth
+        // and its canopy is all we can see. Keep street turns separate.
+        function canResetAtGuild(image){
+            return onGuildStreet(image,target)||r.talkTo==='Katheryne'&&atGuildDestination(image,target);
+        }
         function needsPaving(image){
             if(lowerReturn){
                 if(!returningToGate(image.map,target))return false;
@@ -711,7 +723,7 @@ var ActOneMission = (function () {
             // Looking back into the booth puts tiles anywhere on screen.
             // checkSource still requires every fragment to pass the
             // enemy arrow and bar checks before any camera input.
-            if(grid&&onGuildStreet(image,target))return true;
+            if(grid&&canResetAtGuild(image))return true;
 
             return cityRoofLook(image,target);
         }
@@ -807,7 +819,7 @@ var ActOneMission = (function () {
                 if(!returningToGate(o.map,target))throw new Error('Not on the measured road back to the gate');
                 throw new Error('Cannot rule out an enemy above the return road');
             }
-            var departing=grid&&(atCityDeparture(o,target)||onGuildStreet(o,target)||resetGate||tower||lowerReturn)&&!groundScanStopReason(o,api.now());
+            var departing=grid&&(atCityDeparture(o,target)||canResetAtGuild(o)||resetGate||tower||lowerReturn)&&!groundScanStopReason(o,api.now());
             if(!(fragments||departing) || grid&&(o.hud.health.current<o.hud.health.max*.85||
                 !trackerPermitsLook(o,resetGate,resetGate)))
                 throw new Error('Waypoint relook requires an unanchored zero-accepted scan or a clear street');
@@ -928,7 +940,8 @@ var ActOneMission = (function () {
         }
         lastError=lookError(o.map);
         var adjustPitch=grid&&!headingTurn&&needsPaving(start)&&needsPaving(o);
-        var centerGuild=adjustPitch&&onGuildStreet(start,target)&&onGuildStreet(o,target);
+        var centerGuild=adjustPitch&&canResetAtGuild(start)&&canResetAtGuild(o)&&
+            (onGuildStreet(o,target)||!cityRoofLook(o,target));
         if(Math.abs(lastError)<=8&&!adjustPitch&&!resetGate)return {status:'completed',step:r.step,talkTo:r.talkTo,waypoint:target,turnSent:false,
             measuredClear:false,reason:'Camera already faces the waypoint',frameId:o.frameId};
         if(!adjustPitch&&!headingTurn&&(o.hud.interact||grid&&start.hud.interact))
@@ -990,7 +1003,7 @@ var ActOneMission = (function () {
                 }
             }
         }
-        if(centerGuild)stationary=stationary&&onGuildStreet(after,target)&&trackerPermitsLook(after,false);
+        if(centerGuild)stationary=stationary&&canResetAtGuild(after)&&trackerPermitsLook(after,false);
         else if(adjustPitch)stationary=stationary&&Math.abs((after.map.cameraAngle-o.map.cameraAngle+540)%360-180)<=4&&
             (Math.hypot(o.map.x-target.x,o.map.y-target.y)<=2||
                 Math.abs(waypointHeadingError(after.map,target))<=Math.max(8,Math.abs(lastError)+4));

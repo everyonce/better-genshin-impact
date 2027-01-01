@@ -2457,6 +2457,31 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                                  ['navigation', 'dialogue'])
                 self.assertEqual(sum(c['mission'] == 'dialogue' for c in pilot.calls), 1)
 
+    def test_offer_a_view_reset_when_arriving_under_the_guild_canopy(self):
+        """On SIREN the prompt appeared before the final waypoint completed."""
+        target = dict(map='Teyvat', x=-913.51, y=2232.67)
+        self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE, talkTo='Katheryne', waypoints=[target])
+        source = controller_scene(objective='')
+        source['map'].update(x=-914.05, y=2233.4, cameraAngle=160.5)
+        source['ocr'].extend([dict(text='F', x=1094, y=518), dict(text='Katheryne', x=1210, y=519)])
+        source['hud']['interact'] = True
+
+        def under_canopy(frame):
+            scan = frame['hud']['enemyBarObservation']
+            scan.update(state='ambiguous', reason='unanchored_bar_shaped_components', candidateCount=1)
+            frame['hud']['enemyBarDiagnostic'] = dict(fieldCandidates=[
+                dict(x=474, y=660.5, width=16, height=11, rectangularity=.3, guildRoof=dict(
+                    session=frame['session'], frameId=frame['frameId'], capturedAt=scan['capturedAt'],
+                    left=446, top=637, width=57, height=49, orangePixels=2704,
+                    fringe=dict(orangeCenterPixels=221, redPixels=1512, unmatchedPixels=0)))
+            ])
+
+        # Until the native side checks the NPC, the route can't advance or speak.
+        pilot = ReplayPilot(self.clock, [dict(mission='questStep', pending=True)], source=source)
+        self.replay_guild(pilot, on_observe=under_canopy)
+        look, = [q for q in pilot.calls if q['mission'] != 'observe']
+        self.assertEqual((look['step'], look['talkTo']), ('explorationWaypointRelook', 'Katheryne'))
+
     def test_unpublished_greeting_can_take_one_fresh_look_at_the_counter(self):
         self.points[-1].update(x=-913.51, y=2232.67)
         self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE, talkTo='Katheryne')

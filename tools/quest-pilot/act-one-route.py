@@ -1630,6 +1630,11 @@ def clear_route_departure(source, session, uid, target, now, *, interrupted_retu
     return (fountain and abs((yaw-bearing+180)%360-180) <= 8)
 
 
+def can_reset_at_guild(scene, target):
+    """Also reset upon arrival. The camera mission checks Katheryne's prompt in both views."""
+    return on_guild_street(scene['map'], target) or at_guild_counter(scene, target)
+
+
 def grid_relook_ready(source, session, expected_uid, target, now_ms):
     """An ordinary travel look needs the actual next bearing and no credible marker among the raw fragments."""
     if clear_route_departure(source, session, expected_uid, target, now_ms):
@@ -1643,7 +1648,7 @@ def grid_relook_ready(source, session, expected_uid, target, now_ms):
         return False
     # Recover the camera's pitch first. If the roof remains, look toward
     # the exit or across the street, depending on the measured yaw.
-    return on_guild_street(source['map'], target) or needs_waypoint_view(source, target, city_look=True)
+    return can_reset_at_guild(source, target) or needs_waypoint_view(source, target, city_look=True)
 
 
 def gate_needs_second_look(turn, source, post, session, uid, target):
@@ -1703,7 +1708,8 @@ def guild_roof_verified(frame, target, component):
     # before the camera turns. Neither step can mark the ground as clear.
     return (all(type(r.get(k)) is int and r[k] == v for k, v in expected.items())
             and is_orange_fabric(r, component)
-            and not frame['hud'].get('hostileDirectionArrow') and city_departure(frame['map'], target) == 'guild')
+            and not frame['hud'].get('hostileDirectionArrow')
+            and (city_departure(frame['map'], target) == 'guild' or at_guild_counter(frame, target)))
 
 
 def travel_fragments(hud, *, frame=None, target=None):
@@ -2479,7 +2485,8 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 look['interruptedWalk'] = interrupted_navigation
             heading_view = next((view for view in HEADING_LOOKS if view in options), None)
             save()
-            if guild_walk and state['nextWaypointIndex'] == len(points):
+            # The canopy can hide the street a step before we finish the walk.
+            if guild_walk and index == len(points)-1 and at_guild_counter(source, target):
                 fields['talkTo'] = talk_to
             started = clock_ms()
             turn = dispatch('questStep', source, fields)
@@ -2491,8 +2498,8 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             pitched = turn.get('loweredCityView') is True and not heading_view
             centered = turn.get('centeredGuildCamera') is True
             if centered and (heading_view or turn.get('turnSent') is not True
-                             or not on_guild_street(source['map'], target)
-                             or not on_guild_street(post['map'], target) or pitched):
+                             or not can_reset_at_guild(source, target)
+                             or not can_reset_at_guild(post, target) or pitched):
                 state.update(status='waiting', reason='Camera reset did not confirm a view on the Guild street')
                 return False
             settled_pending = ((pitched or centered or verified_turn)

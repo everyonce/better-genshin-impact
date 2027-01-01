@@ -1,0 +1,167 @@
+{
+  "scene": "The selected Hilichurl raises a wooden shield. Its alert icon touches its health bar on the second and third frames.",
+  "req": {
+    "session": "east-road",
+    "expectedUid": "700000003",
+    "createdAt": 10000,
+    "deadlineMs": 35000,
+    "expectedFrameId": 211,
+    "step": "actTwoFieldCombat",
+    "entryScene": "world"
+  },
+  "poses": [
+    {
+      "frameId": 211,
+      "capturedAt": 9467,
+      "timestamp": 9674,
+      "map": {
+        "map": "Teyvat",
+        "x": -1290.904296875,
+        "y": 2097.9423828125,
+        "cameraAngle": 324.5
+      },
+      "raw": [
+        {
+          "x": 1198.5,
+          "y": 148,
+          "width": 11,
+          "height": 12,
+          "rectangularity": 0.6909090909090909
+        },
+        {
+          "x": 1279,
+          "y": 91.5,
+          "width": 88,
+          "height": 5,
+          "rectangularity": 0.9870689655172413
+        }
+      ],
+      "selected": {
+        "bar": {
+          "x": 1279,
+          "y": 91.5,
+          "width": 88,
+          "height": 5,
+          "rectangularity": 0.9870689655172413
+        },
+        "arrow": {
+          "x": 1278.5,
+          "y": 59.5,
+          "width": 23,
+          "height": 17
+        }
+      },
+      "health": {
+        "current": 4015,
+        "max": 4015
+      },
+      "account": {
+        "text": "UID: 700000003",
+        "x": 1732,
+        "y": 1050
+      }
+    },
+    {
+      "frameId": 212,
+      "capturedAt": 10122,
+      "timestamp": 10286,
+      "map": {
+        "map": "Teyvat",
+        "x": -1290.904296875,
+        "y": 2097.9423828125,
+        "cameraAngle": 324.5
+      },
+      "raw": [
+        {
+          "x": 1232.5,
+          "y": 142,
+          "width": 95,
+          "height": 24,
+          "rectangularity": 0.29740980573543013
+        },
+        {
+          "x": 1199.5,
+          "y": 148.5,
+          "width": 11,
+          "height": 11,
+          "rectangularity": 0.585
+        }
+      ],
+      "selected": {
+        "bar": {
+          "x": 1235.5,
+          "y": 134.5,
+          "width": 89,
+          "height": 7,
+          "rectangularity": 0.9763257575757576
+        },
+        "arrow": {
+          "x": 1235.5,
+          "y": 102,
+          "width": 25,
+          "height": 18
+        }
+      },
+      "health": {
+        "current": 4015,
+        "max": 4015
+      },
+      "account": {
+        "text": "UID: 700000003",
+        "x": 1730,
+        "y": 1048
+      }
+    },
+    {
+      "frameId": 213,
+      "capturedAt": 10307,
+      "timestamp": 10510,
+      "map": {
+        "map": "Teyvat",
+        "x": -1290.904296875,
+        "y": 2097.9423828125,
+        "cameraAngle": 324.5
+      },
+      "raw": [
+        {
+          "x": 1202.5,
+          "y": 144,
+          "width": 25,
+          "height": 20,
+          "rectangularity": 0.2565789473684211
+        },
+        {
+          "x": 1208.5,
+          "y": 153.5,
+          "width": 89,
+          "height": 17,
+          "rectangularity": 0.3838778409090909
+        }
+      ],
+      "selected": {
+        "bar": {
+          "x": 1208.5,
+          "y": 159,
+          "width": 89,
+          "height": 6,
+          "rectangularity": 0.9806818181818182
+        },
+        "arrow": {
+          "x": 1208,
+          "y": 124.5,
+          "width": 26,
+          "height": 15
+        }
+      },
+      "health": {
+        "current": 4015,
+        "max": 4015
+      },
+      "account": {
+        "text": "UID: 700000003",
+        "x": 1732,
+        "y": 1050
+      }
+    }
+  ]
+}

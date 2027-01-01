@@ -71,6 +71,10 @@
    o.frameId>first.frameId&&o.frameId<=first.frameId+4&&o.hud.captureStamp.capturedAt>first.hud.captureStamp.capturedAt&&
    towerCandidate&&towerCandidate(o)&&first.map&&o.map&&Math.hypot(first.map.x-o.map.x,first.map.y-o.map.y)<=1.25;
   if(!exact&&!reacquired||!(encounter(o,now,request.session,original,false,true)||towerCandidate&&towerCandidate(o)))return false;
+  return verifiedWorldEnemyScan(o,request,now);
+ }
+
+ function verifiedWorldEnemyScan(o,request,now){
   const h=o.hud,stamp=h.captureStamp,scan=h.enemyBarObservation,d=h.enemyBarDiagnostic||{},bars=h.enemyBars;
   const candidates=d.fieldCandidates===undefined?bars:d.fieldCandidates;
   if(h.loading||h.unknownHud||h.lowHealth||d.overloaded||!Array.isArray(candidates)||candidates.length<bars.length||candidates.length>64||
@@ -80,6 +84,69 @@
      scan.frameId!==o.frameId||scan.capturedAt!==stamp.capturedAt||scan.candidateCount!==candidates.length||scan.acceptedCount!==bars.length)return false;
   const ids=(o.ocr||[]).filter(r=>r.x>1600&&r.y>1020).map(r=>String(r.text||'').match(/[0-9]{9,10}/)).filter(Boolean);
   return ids.length===1&&ids[0][0]===request.expectedUid;
+ }
+
+ const eastRoadContact = {x: -1291, y: 2098};
+
+ // Return a single enemy with the game's target arrow above its health bar.
+ // The low bend survey is the first place we've measured this camera problem.
+ function eastRoadTarget(o, request, now, original, requireHigh) {
+  const h = o?.hud, p = o?.map;
+  if (!p || Math.hypot(p.x - eastRoadContact.x, p.y - eastRoadContact.y) > 12 ||
+      !Number.isFinite(p.cameraAngle) || o.mapPositionInherited || o.fastSample ||
+      !field(o, now, request.session, original, true) ||
+      h.swimming || h.interact || h.aerialBossVisible ||
+      !Array.isArray(h.objectives) || !h.objectives.every(t => typeof t === 'string' && !t.trim()) ||
+      !Array.isArray(h.enemyBars) || h.enemyBars.length !== 1 || !verifiedWorldEnemyScan(o, request, now)) return null;
+
+  const bar = h.enemyBars[0];
+  if (!(bar.x >= 350 && bar.x <= 1600 && bar.y >= 58 && bar.y <= 850 &&
+        bar.width >= 75 && bar.width <= 100 && bar.height >= 3 && bar.height <= 8 &&
+        bar.rectangularity >= .9 && bar.rectangularity <= 1.05)) return null;
+  if (!requireHigh) return fieldPack(o) ? bar : null;
+
+  const selected = h.enemyBarDiagnostic?.selectedTarget, mark = selected?.bar, arrow = selected?.arrow;
+  if (!mark || !arrow || bar.y >= 200 ||
+      !['x', 'y', 'width', 'height', 'rectangularity'].every(k => mark[k] === bar[k])) return null;
+
+  const gap = bar.y - bar.height / 2 - arrow.y;
+  return arrow.width >= 22 && arrow.width <= 28 && arrow.height >= 14 && arrow.height <= 20 &&
+    Math.abs(arrow.x - bar.x) <= 3.5 && gap >= 24 && gap <= 35 ? bar : null;
+ }
+
+ // A shield can block an attack while its health bar stays motionless. Until
+ // the view is centered, don't infer that the player is in striking range.
+ // Raising the camera is the only input permitted by this check.
+ async function centerEastRoadTarget(first, request, api) {
+  const end = request.createdAt + request.deadlineMs;
+  if (request.step !== 'actTwoFieldCombat' || request.entryScene !== 'world' ||
+      !Number.isInteger(request.expectedFrameId) || first?.frameId !== request.expectedFrameId + 1 ||
+      !(api.now() + 2500 < end) || !eastRoadTarget(first, request, api.now(), api.original, true)) return null;
+
+  const matches = (previous, view) => {
+   const before = previous.hud.enemyBars[0], after = view.hud.enemyBars[0];
+   return view.frameId === previous.frameId + 1 &&
+     view.hud.captureStamp.capturedAt > previous.hud.captureStamp.capturedAt &&
+     view.hud.health.max === previous.hud.health.max && view.hud.health.current === previous.hud.health.current &&
+     Math.hypot(view.map.x - first.map.x, view.map.y - first.map.y) <= 1 &&
+     Math.abs((view.map.cameraAngle - first.map.cameraAngle + 540) % 360 - 180) <= 4 &&
+     Math.abs(after.width - before.width) <= 4 && Math.abs(after.x - before.x) <= 120;
+  };
+
+  api.checkStop();
+  const before = await api.observe();
+  if (!eastRoadTarget(before, request, api.now(), api.original, true) || !matches(first, before) ||
+      Math.abs(before.hud.enemyBars[0].y - first.hud.enemyBars[0].y) > 100 || api.now() + 2000 >= end)
+   throw Error('The enemy or the player moved while lining up the view');
+
+  api.checkStop();
+  await api.raiseCamera(before);
+  api.checkStop();
+  const after = await api.observe();
+  if (!eastRoadTarget(after, request, api.now(), api.original, false) || !matches(before, after) ||
+      after.hud.enemyBars[0].y < before.hud.enemyBars[0].y + 30 || api.now() + 1000 >= end)
+   throw Error('Could not confirm the enemy after raising the camera');
+  return after;
  }
  // Taller rendered bars are the existing proximity cue; center breaks ties.
  // Red segment width is health, so it never decides approach priority.
@@ -397,6 +464,6 @@
   if(p.shieldProbe===true){if(p.shieldReviewed!==true||p.nativeAvatar!=='Kaeya'||p.enemyLevel!==13)throw new Error('Reviewed Kaeya shield probe required');return {strategy:'English Whopperflower Shield Probe',seconds:2,deadlineMs:3000,sampleAfterMs:750,minimumHealth:.85};}
   return {strategy:p.nativeAvatar==='Lumina'?'English Ley Line Anemo':'English Ley Line Defense',seconds:6,deadlineMs:8000,sampleAfterMs:2500,minimumHealth:.5};
  }
- root.ActTwoNativeCombat={rewardFeedback,localLevel,leyLineProfile,strategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,approachFieldTarget,encounter,finish,chunk,assessProgress,progress,sequence};
+ root.ActTwoNativeCombat={rewardFeedback,localLevel,leyLineProfile,strategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,approachFieldTarget,encounter,finish,chunk,assessProgress,progress,sequence};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.ActTwoNativeCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

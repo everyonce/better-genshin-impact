@@ -1080,6 +1080,87 @@ function actOneOutdoorEnemyBarCandidate(bar,rows) {
             Math.abs(x-bar.x)<=150&&bar.y-y>=8&&bar.y-y<=50;
     });
 }
+
+// The white arrow over the selected enemy tapers to a centered point. Read
+// just the space above the bar so level text, or an icon elsewhere in the HUD,
+// cannot stand in for that arrow.
+function actOneReadTargetArrow(img, bar, cv, dispose) {
+    var x = Math.round(bar.x) - 30, y = bar.y - bar.height / 2 - 58;
+    if (!Number.isInteger(y) || x < 0 || y < 0 || x + 60 > 1920 || y + 54 > 1080) return null;
+    var roi, mask;
+    function coverage(left, top, width, height) {
+        var view = mask.subMat(new cv.Rect(left, top, width, height));
+        try {
+            return cv.Cv2.countNonZero(view) / (width * height);
+        } finally {
+            dispose(view);
+        }
+    }
+    try {
+        roi = img.deriveCrop(x, y, 60, 54);
+        mask = roi.srcMat.inRange(new cv.Scalar(170, 170, 170), new cv.Scalar(255, 255, 255));
+        var shapes = mask.findContoursAsArray(cv.RetrievalModes.External, cv.ContourApproximationModes.ApproxSimple);
+        var count = shapes && (shapes.length ?? shapes.Length);
+        if (!Number.isInteger(count) || count > 32) return null;
+        var arrow = null;
+        for (var i = 0; i < count; ++i) {
+            var bounds = cv.Cv2.boundingRect(shapes[i]);
+            var l = Number(bounds.x), t = Number(bounds.y), w = Number(bounds.width), h = Number(bounds.height);
+            if (![l, t, w, h].every(Number.isInteger) || Math.abs(l + w / 2 - 30) > 3 ||
+                w < 22 || w > 28 || h < 14 || h > 20 || t < 16 || t > 24) continue;
+
+            var third = Math.floor(h / 3), wing = Math.floor(w / 3), tip = t + h - third;
+            var middle = coverage(l, t + third, w, h - 2 * third);
+            if (!(middle >= .40 && middle <= .65 && coverage(l, t, w, third) >= .78 &&
+                coverage(l, tip, wing, third) <= .12 && coverage(l + w - wing, tip, wing, third) <= .12 &&
+                coverage(l + wing, tip, w - 2 * wing, third) >= .32)) continue;
+
+            if (arrow) return null;
+            arrow = {x: x + l + w / 2, y: y + t + h / 2, width: w, height: h};
+        }
+        return arrow;
+    } finally {
+        dispose(mask);
+        dispose(roi);
+    }
+}
+
+// A horizontal opening retains long, unbroken runs of the existing red mask.
+// An alert icon can touch a bar from either side, so don't assume which of
+// the raw contour's outer edges belong to the bar.
+function actOneSeparateMarkedBar(img, mask, raw, left, top, cv, dispose) {
+    var x = raw.x - raw.width / 2, y = raw.y - raw.height / 2;
+    if (![x, y, raw.width, raw.height].every(Number.isInteger) ||
+        x < Math.max(350, left) || x + raw.width > 1600 || y < Math.max(58, top) || y + raw.height > 850 ||
+        raw.width < 65 || raw.width > 120 || raw.height <= 12 || raw.height > 32 ||
+        !(raw.rectangularity > 0 && raw.rectangularity < .8)) return null;
+
+    var region, kernel, opened;
+    try {
+        region = mask.subMat(new cv.Rect(x - left, y - top, raw.width, raw.height));
+        kernel = cv.Cv2.getStructuringElement(cv.MorphShapes.Rect, new cv.Size(45, 1));
+        // With a black border, padding can't extend a run past either end.
+        opened = region.morphologyEx(cv.MorphTypes.Open, kernel, new cv.Point(-1, -1),
+            1, cv.BorderTypes.Isolated, new cv.Scalar(0));
+        var shapes = opened.findContoursAsArray(cv.RetrievalModes.External, cv.ContourApproximationModes.ApproxSimple);
+        if (!shapes || (shapes.length ?? shapes.Length) !== 1) return null;
+
+        var b = cv.Cv2.boundingRect(shapes[0]);
+        var l = Number(b.x), t = Number(b.y), w = Number(b.width), h = Number(b.height);
+        if (![l, t, w, h].every(Number.isInteger) || l < 0 || t < 0 || l + w > raw.width || t + h > raw.height ||
+            w < Math.ceil(.9 * raw.width) || h < 3 || h > 8) return null;
+        var rectangularity = Number(cv.Cv2.contourArea(shapes[0], false)) / ((w - 1) * (h - 1));
+        if (!(rectangularity >= .9 && rectangularity <= 1.05)) return null;
+
+        var core = {x: x + l + w / 2, y: y + t + h / 2, width: w, height: h, rectangularity: rectangularity};
+        var arrow = actOneReadTargetArrow(img, core, cv, dispose);
+        return arrow ? {raw: raw, core: core, targetArrow: arrow} : null;
+    } finally {
+        dispose(opened);
+        dispose(kernel);
+        dispose(region);
+    }
+}
 function actOneLisaObjective(text) {
     // Full-frame OCR sometimes adds accents to the exact English objective.
     // Preserve the letters before ignoring punctuation and spacing.
@@ -5524,9 +5605,21 @@ function createActOneAdapter(sessionId,options) {
             if(level==='any'&&(groundObservation===true||request&&request.mission==='questStep'&&request.step==='actTwoFieldCombat')) {
                 if(!enemyBarDiagnostic.rawCandidates)enemyBarDiagnostic.rawCandidates=candidates.slice(0,64);
                 enemyBarDiagnostic.solidCores=[];
-                var coreReads=0;
+                var coreReads=0, markedReads=0;
                 for(var k=0;k<candidates.length&&coreReads<8;k++) {
                     var raw=candidates[k];
+                    // Only an ambiguous, broad shape can have an alert icon
+                    // attached. The same-image target arrow corroborates the
+                    // bar. Keep both the raw and separated contours for replay.
+                    if(markedReads<2&&raw.height>12&&raw.height<=32&&raw.width>=65&&raw.width<=120&&raw.rectangularity<.8){
+                        markedReads++;
+                        var marked=actOneSeparateMarkedBar(img,mask,raw,left,top,OpenCvSharp.OpenCvSharp,dispose);
+                        if(marked){
+                            (enemyBarDiagnostic.markedBars??=[]).push(marked);
+                            candidates[k]=marked.core;
+                        }
+                        continue;
+                    }
                     if(raw.width<30||raw.height<3||raw.height>12||raw.width/raw.height<6||!Number.isFinite(raw.rectangularity)||raw.rectangularity>=.8)continue;
                     coreReads++;
                     var measured=solidCore(raw);
@@ -5599,6 +5692,16 @@ function createActOneAdapter(sessionId,options) {
                         }
                     }
                 }
+                // The selected enemy can appear above the usual melee view
+                // when walking downhill. Measure its arrow only for that case.
+                if (outdoor.length === 1 && outdoor[0].y < 200 &&
+                    (groundObservation === true || request?.step === 'actTwoFieldCombat')) {
+                    var bar = outdoor[0];
+                    var arrow = enemyBarDiagnostic.markedBars?.find(m => m.core === bar)?.targetArrow ??
+                        actOneReadTargetArrow(img, bar, OpenCvSharp.OpenCvSharp, dispose);
+                    if (arrow) enemyBarDiagnostic.selectedTarget = {bar: bar, arrow: arrow};
+                }
+
                 return outdoor;
             }
             // Full-frame OCR is cheap. If it misses the small green enemy label,
@@ -6340,6 +6443,26 @@ function createActOneAdapter(sessionId,options) {
                         defensiveEntry=tower.defensiveEntry(acceptedFrame,initial,request,towerContext);
                     }
                     var admitted=defensiveEntry||native.worldEntry(initial,request,Date.now(),original,campEntry);
+                    if (!admitted && pack) {
+                        var centered = await native.centerEastRoadTarget(initial, request, {
+                            original: original, now: Date.now, checkStop: checkStop, observe: observeTower,
+                            raiseCamera: async function(view) {
+                                checkStop();
+                                ready();
+                                var at = Date.now();
+                                if (lastObservation !== view || at < view.timestamp || at - view.timestamp > 1000 ||
+                                    at - view.hud.captureStamp.capturedAt > 2000 || at + 2000 >= request.createdAt + request.deadlineMs)
+                                    throw Error('The combat view changed before raising the camera');
+                                events.push({type: 'raiseViewToEnemy', frameId: view.frameId, startedAt: at, dy: -240});
+                                moveMouseBy(0, -240);
+                                await sleep(220);
+                            }
+                        });
+                        if (centered) {
+                            current = centered;
+                            admitted = true;
+                        }
+                    }
                     if(!admitted&&tower&&initial.frameId===request.expectedFrameId+1&&tower.base(initial,towerContext,.6,9)){
                         // The level-one archer's red rail can disappear while its projectile hits Kaeya.
                         // Stay at the accepted location and require a new positive scan before any input.
@@ -12625,3 +12748,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports.windSealAmberGroun
 
 if(typeof module!=='undefined'&&module.exports)module.exports.groundObjectiveRows=actTwoGroundObjectiveRows;
 if(typeof module!=='undefined'&&module.exports)module.exports.campLevelLabel=actTwoCampLevelLabel;
+if(typeof module!=='undefined'&&module.exports){
+    module.exports.readTargetArrow=actOneReadTargetArrow;
+    module.exports.separateMarkedBar=actOneSeparateMarkedBar;
+}

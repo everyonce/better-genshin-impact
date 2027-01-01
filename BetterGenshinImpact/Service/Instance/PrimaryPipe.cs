@@ -12,7 +12,7 @@ namespace BetterGenshinImpact.Service.Instance;
 internal static class PrimaryPipe
 {
     /// <summary>Open an identified connection. Its owner is responsible for disposing the returned stream.</summary>
-    internal static async Task<(NamedPipeClientStream Client, string Directory)> ConnectAsync(
+    internal static async Task<(NamedPipeClientStream Client, string Directory, InstanceEndpoint Primary)> ConnectAsync(
         string name, CancellationToken ct, InstanceContext? worker = null)
     {
         var stream = new NamedPipeClientStream(".", name, PipeDirection.InOut,
@@ -41,7 +41,15 @@ internal static class PrimaryPipe
                 if (!server.InSession(session))
                     throw new IOException("The primary's session ended.");
 
-                return (stream, directory);
+                // Use the handle that passed the peer checks. The root may have started long before this connection.
+                var primary = new InstanceEndpoint
+                {
+                    InstanceType = BetterGiInstanceType.Primary,
+                    ProcessId = pid,
+                    WindowsSessionId = session,
+                    StartedAt = server.Created
+                };
+                return (stream, directory, primary);
             }
             catch (Win32Exception exception) when (server.Wait())
             {

@@ -85,7 +85,7 @@ public sealed class InstanceBootstrap : IDisposable
                 // A newer worker must find its account before ConfigService
                 // is constructed. Never accept a profile path from arguments.
                 using var timeout = new CancellationTokenSource(RestartTimeout);
-                var (primary, directory) = PrimaryPipe.ConnectAsync(pipeName, timeout.Token, Current.Context).GetAwaiter().GetResult();
+                var (primary, directory, _) = PrimaryPipe.ConnectAsync(pipeName, timeout.Token, Current.Context).GetAwaiter().GetResult();
                 primary.Dispose();
                 Global.UsePrimaryProfile(directory);
             }
@@ -213,7 +213,7 @@ public sealed class InstanceBootstrap : IDisposable
             try
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                var (stream, _) = await PrimaryPipe.ConnectAsync(pipeName, timeout.Token).ConfigureAwait(false);
+                var (stream, _, _) = await PrimaryPipe.ConnectAsync(pipeName, timeout.Token).ConfigureAwait(false);
                 await using var client = stream;
                 await InstanceIpcProtocol.WriteJsonAsync(client, request, timeout.Token).ConfigureAwait(false);
                 if (await InstanceIpcProtocol.ReadFrameAsync(client, timeout.Token).ConfigureAwait(false) is { } frame

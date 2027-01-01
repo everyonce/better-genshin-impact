@@ -32,8 +32,9 @@ public sealed class InstanceContext
         RootPipeName = rootPipeName;
         RootSessionId = rootSessionId;
         ProcessId = Environment.ProcessId;
-        WindowsSessionId = Process.GetCurrentProcess().SessionId;
-        StartedAt = DateTimeOffset.UtcNow;
+        using var process = Process.GetCurrentProcess();
+        WindowsSessionId = process.SessionId;
+        StartedAt = process.StartTime.ToUniversalTime();
     }
 
     public BetterGiInstanceType InstanceType { get; }
@@ -53,6 +54,7 @@ public sealed class InstanceContext
 
     public int WindowsSessionId { get; }
 
+    /// <summary>Windows creation time of this process, retained across worker reconnections.</summary>
     public DateTimeOffset StartedAt { get; }
 
     public bool IsRoot => InstanceType == BetterGiInstanceType.Primary;
@@ -83,6 +85,7 @@ public sealed class InstanceEndpoint
 
     public int WindowsSessionId { get; init; }
 
+    /// <summary>Paired with the process ID so a later process cannot reuse this endpoint.</summary>
     public DateTimeOffset StartedAt { get; init; }
 
     /// <summary>

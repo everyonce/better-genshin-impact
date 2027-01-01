@@ -31,11 +31,6 @@ public sealed class RootProcessClient : IHostedService, IAsyncDisposable, IInsta
     private static readonly TimeSpan ReconnectDelay = TimeSpan.FromSeconds(1);
 
     /// <summary>
-    /// 当前进程的角色和管道名。
-    /// </summary>
-    private readonly InstanceBootstrap _bootstrap;
-
-    /// <summary>
     /// 收到请求时才取得处理者，避免与它互相依赖。
     /// </summary>
     private readonly IServiceProvider _serviceProvider;
@@ -69,9 +64,15 @@ public sealed class RootProcessClient : IHostedService, IAsyncDisposable, IInsta
     /// 创建后台进程端通信。
     /// </summary>
     public RootProcessClient(InstanceBootstrap bootstrap, IServiceProvider serviceProvider, RawInputMonitor rawInputMonitor,
+        ILogger<RootProcessClient> logger) : this(bootstrap.Context, serviceProvider, rawInputMonitor, logger)
+    {
+    }
+
+    /// <summary>Use the supplied instance without taking ownership of its bootstrap or pipe listener.</summary>
+    internal RootProcessClient(InstanceContext context, IServiceProvider serviceProvider, RawInputMonitor rawInputMonitor,
         ILogger<RootProcessClient> logger)
     {
-        _bootstrap = bootstrap;
+        Context = context;
         _serviceProvider = serviceProvider;
         _logger = logger;
         _relativeMouse = new RelativeMouseMessageHandler(Context, serviceProvider, rawInputMonitor,
@@ -89,9 +90,9 @@ public sealed class RootProcessClient : IHostedService, IAsyncDisposable, IInsta
     public bool IsConnected => _connection is not null;
 
     /// <summary>
-    /// 当前进程的角色。
+    /// 当前进程的角色和管道名。
     /// </summary>
-    private InstanceContext Context => _bootstrap.Context;
+    private InstanceContext Context { get; }
 
     /// <inheritdoc />
     bool IInstanceConnectionOwner.IsGameMouseModeEnabled => false;
@@ -195,7 +196,7 @@ public sealed class RootProcessClient : IHostedService, IAsyncDisposable, IInsta
             InstanceConnection? connection = null;
             try
             {
-                var (client, directory) = await PrimaryPipe.ConnectAsync(Context.RootPipeName, ct, Context).ConfigureAwait(false);
+                var (client, directory, primary) = await PrimaryPipe.ConnectAsync(Context.RootPipeName, ct, Context).ConfigureAwait(false);
                 try
                 {
                     var profile = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Global.ProfileDirectory));
@@ -210,7 +211,7 @@ public sealed class RootProcessClient : IHostedService, IAsyncDisposable, IInsta
 
                 connection = new InstanceConnection(client, this, _logger);
                 connection.Start(ct);
-                await SayHelloAsync(connection, ct).ConfigureAwait(false);
+                await SayHelloAsync(connection, primary, ct).ConfigureAwait(false);
                 await connection.Completion.ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or TimeoutException
@@ -251,25 +252,23 @@ public sealed class RootProcessClient : IHostedService, IAsyncDisposable, IInsta
     /// <summary>
     /// 说明身份，主程序接受后开始使用这条连接。
     /// </summary>
-    private async Task SayHelloAsync(InstanceConnection connection, CancellationToken ct)
+    private async Task SayHelloAsync(InstanceConnection connection, InstanceEndpoint primary, CancellationToken ct)
     {
         var response = await connection.SendRequestAsync(InstanceOperations.Hello,
             new HelloRequest { InstanceType = Context.InstanceType, AccountId = Context.AccountId }, RequestTimeout, ct).ConfigureAwait(false);
         InstanceRequestException.ThrowIfFailed(response);
         var hello = response.Read<HelloResponse>();
-        if (!connection.HasServerIdentity(hello.RootProcessId, hello.RootSessionId))
+        if (!hello.IsAccepted)
+            throw new IOException("The primary did not accept this worker.");
+
+        if (hello.RootProcessId != primary.ProcessId || hello.RootSessionId != primary.WindowsSessionId ||
+            !connection.HasServerIdentity(primary.ProcessId, primary.WindowsSessionId))
         {
             throw new InvalidDataException("The BetterGI connection does not belong to the expected Windows process.");
         }
 
         Context.SetRootSessionId(hello.RootSessionId);
-        connection.RemoteEndpoint = new InstanceEndpoint
-        {
-            InstanceType = BetterGiInstanceType.Primary,
-            ProcessId = hello.RootProcessId,
-            WindowsSessionId = hello.RootSessionId,
-            StartedAt = DateTimeOffset.UtcNow
-        };
+        connection.RemoteEndpoint = primary;
         _connection = connection;
         _logger.LogInformation("已连接 BetterGI 主程序：进程 {ProcessId}", hello.RootProcessId);
         Connected?.Invoke();

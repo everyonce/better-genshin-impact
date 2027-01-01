@@ -3801,6 +3801,18 @@ function createActOneAdapter(sessionId,options) {
             heldSteeringReceipt=null;
         }
     }
+    // Both pitch adjustments take place during a walk with all movement keys up.
+    function pitchOnRoad(o, sourceGuard, type, dy) {
+        checkStop();ready();
+        if(held!==null||!request||request.mission!=='navigation'||!request.groundHandoff||
+           typeof sourceGuard!=='function'||!lastObservation||!o||request.session!==o.session||
+           lastObservation.session!==o.session||lastObservation.timestamp!==o.timestamp||
+           lastObservation.frameId!==o.frameId)throw new Error('Current road capture required');
+        sourceGuard();
+        events.push({type:type,dy:dy,frameId:o.frameId,startedAt:Date.now()});
+        moveMouseBy(0,dy);
+    }
+
     // Check the latest observation immediately before a camera-only input.
     function requireWaypointView(o,sourceGuard) {
         checkStop();
@@ -11249,15 +11261,12 @@ function createActOneAdapter(sessionId,options) {
             moveMouseBy(0,dy);
         },
         raiseMarketView: function(o,sourceGuard) {
-            checkStop();ready();
-            if(!request||request.mission!=='navigation'||!request.groundHandoff||
-               typeof sourceGuard!=='function'||!lastObservation||request.session!==o.session||
-               lastObservation.frameId!==o.frameId)throw new Error('Current market capture required');
-            sourceGuard();
             // Reverse the measured downward look (about 317 pixels of vertical travel).
-            var dy=-1100;
-            events.push({type:'raiseMarketView',dy:dy,frameId:o.frameId,startedAt:Date.now()});
-            moveMouseBy(0,dy);
+            pitchOnRoad(o,sourceGuard,'raiseMarketView',-1100);
+        },
+        // Use the same downward camera travel as the standalone lowerCityView.
+        lowerRoadView: function(o,sourceGuard) {
+            pitchOnRoad(o,sourceGuard,'lowerRoadView',2000);
         },
         headingAfterTurn: headingAfterTurn,
         rotate: function (dx,sourceGuard,waypointSource,showPaving) {

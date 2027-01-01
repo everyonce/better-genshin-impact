@@ -319,19 +319,38 @@ var ActOneMission = (function () {
     // At the end of the firing lane, walking forward faces the sunset. Looking to
     // the right faces the tower instead (measured bearing 292.5 degrees).
     var towerRoadEnd=[[-1187,2207],[-1178.748,2208.937]];
-    async function walkSideways(api,observe,request,image,lastClear,target,deadline,justTurned) {
+    async function recoverRoadView(api,observe,request,image,lastClear,target,deadline,justTurned) {
         if(!api.stepSideways || !request.groundHandoff || !request.requireMeasuredGround || !lastClear ||
            !fieldNeedsRelook(request,image,api.now(),target))return null;
 
         var atTower=nearPath(target,towerRoadEnd) &&
             Math.hypot(target.x-towerRoadEnd[1][0],target.y-towerRoadEnd[1][1])<1;
-        function onRoad(p){return atTower ? nearPath(p,towerRoadEnd) : onOpenMarket(p);}
-        function pathToGoal(p){return atTower ? onRoad(p) : marketPathClear(p,target);}
+        var returning=!atTower&&returningToGate(image.map,target);
+        // The windmill tips are above the band where a warning can appear.
+        // Lower flecks (like the lit rim of Amber's burst) must be well
+        // outside the warning ring. The ordinary threat checks still apply.
+        function onlySunsetFlecks(view){
+            return cityRoofLook(view,target)&&view.hud.enemyBarDiagnostic.fieldCandidates.every(c=>
+                c.width<=6&&c.height<=10&&c.y<400&&
+                (c.y+c.height/2<270||Math.abs(Math.hypot(c.x-960,c.y-540)-495)>55));
+        }
+        // Only the exploration walk can vary its view of this road. Keep the
+        // command's original expiration time if startup took a while.
+        if(returning){
+            if(!api.lowerRoadView||request.objective!=='Explore for Adventure Rank'||
+               !Number.isFinite(request.createdAt)||!onlySunsetFlecks(image))return null;
+            deadline=Math.min(deadline,request.createdAt+request.deadlineMs);
+        }
+        function onRoad(p){
+            if(returning)return target.x>=p.x&&returningToGate(p,target);
+            return atTower ? nearPath(p,towerRoadEnd) : onOpenMarket(p);
+        }
+        function pathToGoal(p){return atTower || returning ? onRoad(p) : marketPathClear(p,target);}
         if(!onRoad(lastClear.map)||!onRoad(target))return null;
         var current=image, proof={waypoint:target,sourceFrameId:image.frameId,turns:0,steps:[],inputMs:0};
         function gap(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
         function expectedNpc() {
-            if(atTower)return false;
+            if(atTower||returning)return false;
             // Facing along the street puts the red canopy above the next waypoint.
             // Looking across the street brings the same counter back into view.
             if(atCityDeparture(current,target,'guild')&&atKatheryneCounter(current))return true;
@@ -403,6 +422,44 @@ var ActOneMission = (function () {
             return finish();
         }
 
+        // Recheck immediately before pressing the key, including time to park.
+        function requireInput(walking) {
+            if(api.now()+7000>=deadline || !relookField(current,request,api.now(),false) ||
+               !(clear()||!walking&&fieldNeedsRelook(request,current,api.now(),target)))
+                throw new Error('Road input needs a current ground scan');
+        }
+
+        // On the way back, lowering the camera puts grass behind the HUD
+        // and the red sails above the screen. Keep the keys up throughout.
+        if(returning){
+            function stillNeedsPitch(){
+                return onlySunsetFlecks(image)&&onlySunsetFlecks(current)&&
+                    freshGroundScanIdentity(image,current.hud.captureStamp.capturedAt)&&canLookFrom(current);
+            }
+            if(!stillNeedsPitch())return finish('No stationary view along the return road');
+            var from=current, began=api.now();
+            await api.lowerRoadView(from,()=>{
+                requireInput(false);
+                if(!stillNeedsPitch())throw new Error('Return road view changed before camera input');
+            });
+            proof.inputMs+=api.now()-began;
+            proof.turns++;
+            proof.lowerFromFrameId=from.frameId;
+
+            // Require two clear images after pitching, like the standalone
+            // camera mission and its independent receipt observation.
+            var waitUntil=api.now()+350;
+            for(var look=0;look<2;++look){
+                if(!await read(1,waitUntil)||gap(image.map,current.map)>1||gap(from.map,current.map)>1||
+                   Math.abs(difference(from.map.cameraAngle,current.map.cameraAngle))>4||!clear())
+                    return finish('No clear view after lowering the camera');
+                if(!look)proof.clearViewId=current.frameId;
+                waitUntil=0;
+            }
+            proof.confirmedFrameId=current.frameId;
+            return finish();
+        }
+
         // Face away from the market stall or toward the platform.
         var flecks=image.hud.enemyBarDiagnostic.fieldCandidates;
         // At the guild counter the pavement is to our left. Roof and HUD
@@ -411,13 +468,6 @@ var ActOneMission = (function () {
         proof.side=lookLeft?'right':'left';
         var nextYaw=normalize(bearing(image.map,target)+(lookLeft?-90:90));
         if(atTower&&Math.abs(difference(nextYaw,292.5))>25)return finish('Sideways view would miss the tower');
-        // Recheck immediately before pressing the key, including time to park.
-        function requireInput(walking) {
-            if(api.now()+7000>=deadline || !relookField(current,request,api.now(),false) ||
-               !(clear()||!walking&&fieldNeedsRelook(request,current,api.now(),target)))
-                throw new Error('Road input needs a current ground scan');
-        }
-
         // The first minimap after key-up can show only part of the step.
         // Accept the rest only along the commanded direction, within the
         // original four-unit limit, followed by a stationary view.
@@ -1157,7 +1207,7 @@ var ActOneMission = (function () {
         var lastMeasured=null, refreshFrames=[], fountainFrames=[], burstFrames=[];
         var namedAccountRefresh=null;
         var archTrack=[];
-        var strafeProof=[];
+        var roadViews=[];
         var mapFixes=[];
         // Wait on foot when the minimap briefly loses position, as it can under the city gate.
         // Resume only after two new scans agree on a nearby location and clear ground.
@@ -1319,7 +1369,7 @@ var ActOneMission = (function () {
             if (useAdviser) api.gpuAdviserStopped(current,reason);
             var result={ status: 'stopped', reason: reason, nextWaypointIndex: waypointIndex, inputMs: totalInputMs, turns: turns, movements: movements, jumpRecoveries: jumpRecoveries, climbSteps:climbSteps, climbReleases:climbReleases };
             if (archTrack.length) result.archTrack=archTrack;
-            if (strafeProof.length) result.sideSteps=strafeProof;
+            if (roadViews.length) result.sideSteps=roadViews;
             if (headingSamples.length) result.walkedHeadings=headingSamples;
             if (refreshFrames.length) result.passiveGroundRefreshFrames=refreshFrames.slice();
             if (fountainFrames.length) result.fountainRecheckFrames=fountainFrames.slice();
@@ -1365,7 +1415,7 @@ var ActOneMission = (function () {
         for (var w = 0; w < request.waypoints.length; w++) {
             waypointIndex = w;
             var lastError=0, reversals=0, walkedHeading=null, probed=false, measuring=false;
-            var triedStrafe=false;
+            var triedAnotherView=false;
             var turnSource=null, lastTurnPixels=0;
             var target = request.waypoints[w];
             if (useAdviser) api.setGpuAdviserWaypoint(target);
@@ -1414,14 +1464,14 @@ var ActOneMission = (function () {
                     if (groundStop) {
                         groundStop=groundStop==='Ground enemy scan did not establish clear ground'?
                             await refreshFlickeringScene(groundStop,target):await refreshExpiredGround(groundStop,target);
-                        if (groundStop && !triedStrafe) {
-                            var detour=await walkSideways(api,observe,request,current,lastMeasured,target,
+                        if (groundStop && !triedAnotherView) {
+                            var detour=await recoverRoadView(api,observe,request,current,lastMeasured,target,
                                                          began+request.deadlineMs,turnSource===lastMeasured);
                             if(detour){
                                 // A flicker can disappear on the second image. Allow one more
                                 // pair in that case, still with at most one actual detour.
-                                triedStrafe=strafeProof.length!==0||!detour.proof.clearedWhileStill;
-                                strafeProof.push(detour.proof);
+                                triedAnotherView=roadViews.length!==0||!detour.proof.clearedWhileStill;
+                                roadViews.push(detour.proof);
                                 turns+=detour.proof.turns;
                                 movements+=detour.proof.steps.length;
                                 totalInputMs+=detour.proof.inputMs;
@@ -1796,7 +1846,7 @@ var ActOneMission = (function () {
         }
         var arrival={ status: 'arrived', nextWaypointIndex: request.waypoints.length, inputMs: totalInputMs, turns: turns, movements: movements, jumpRecoveries: jumpRecoveries, climbSteps:climbSteps, climbReleases:climbReleases };
         if (archTrack.length) arrival.archTrack=archTrack;
-        if (strafeProof.length) arrival.sideSteps=strafeProof;
+        if (roadViews.length) arrival.sideSteps=roadViews;
         if (headingSamples.length) arrival.walkedHeadings=headingSamples;
         if (refreshFrames.length) arrival.passiveGroundRefreshFrames=refreshFrames.slice();
         if (fountainFrames.length) arrival.fountainRecheckFrames=fountainFrames.slice();

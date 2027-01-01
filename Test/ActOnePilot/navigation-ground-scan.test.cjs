@@ -246,6 +246,139 @@ for(const [direction,enter] of [['enter',true],['leave',false]])test(direction+'
     assert.equal(atArch.length,1);
 });
 
+// Native contours from two inventory pauses on the return road. One is the
+// lit rim of Amber's burst. The other is ten glints on the windmill sails.
+const rim = {
+    x: -1145.50, y: 2192.55, yaw: 170,
+    first: [[1587, 380.5, 6, 5]], second: [[1587.5, 379.5, 5, 3]]
+};
+const sails = {
+    x: -1123.31, y: 2190.32, yaw: 188.5,
+    first: [
+        [1330.5, 159, 5, 8], [1415, 150, 6, 6], [1333.5, 154.5, 3, 5],
+        [1264, 144.5, 4, 5], [1356.5, 169, 3, 4], [1406.5, 150, 5, 4],
+        [1347, 147, 2, 4], [1419.5, 166.5, 3, 3], [1342.5, 148.5, 3, 3],
+        [1264, 148.5, 4, 3]
+    ]
+};
+
+// Reach the recorded pose with one step. Changing pitch puts grass behind
+// the party icons and takes the skyline out of view.
+async function walkBackAtSunset(scene, {change, outbound, clear, delay} = {}) {
+    const goal = {map: 'Teyvat', x: outbound ? -1162 : -1120.64, y: outbound ? 2195 : 2190.83};
+    const route = {...request, groundHandoff: true, waypoints: [goal], expectedUid: '000000001'};
+    const keys = [], pitches = [];
+    const p = {map: 'Teyvat', x: scene.x + (outbound ? 4 : -4), y: scene.y};
+    let yaw = mission.bearing(p, goal), id = 0;
+
+    function see(now) {
+        const glimmer = !clear && keys.length === 1 && !pitches.length;
+        const f = frame(++id, now, p.y, glimmer ? 'ambiguous' : 'clear');
+        f.map = {...p, cameraAngle: yaw};
+        f.ocr.push({text: route.expectedUid, x: 1710, y: 1050});
+        if (glimmer) {
+            const rows = id === keys[0] + 1 ? scene.first : scene.second || scene.first;
+            const fieldCandidates = rows.map(([x, y, width, height]) =>
+                ({x, y, width, height, rectangularity: .3}));
+            f.hud.enemyBarDiagnostic = {fieldCandidates};
+            Object.assign(f.hud.enemyBarObservation, {
+                candidateCount: rows.length, reason: 'unanchored_bar_shaped_components'
+            });
+        }
+        change?.(f, id - keys[0]);
+        return f;
+    }
+
+    const {result} = await run(see(8000), see, {
+        rotate(dx, guard) {
+            guard();
+            yaw = (yaw + dx / 8 + 360) % 360;
+        },
+        stepSideways() { assert.fail('No sidestep on this road'); },
+        async lowerRoadView(source, guard) {
+            if (delay) await this.sleep(delay);
+            guard();
+            assert.equal(source.frameId, id);
+            pitches.push(id);
+        },
+        async forward(ms, _stream, guard) {
+            guard();
+            keys.push(id);
+            if (keys.length === 1) {
+                p.x = scene.x;
+                if (!outbound) yaw = scene.yaw;
+            } else {
+                const distance = Math.hypot(goal.x - p.x, goal.y - p.y);
+                const step = Math.min(ms * .006, distance);
+                p.x -= step * Math.cos(yaw * Math.PI / 180);
+                p.y -= step * Math.sin(yaw * Math.PI / 180);
+            }
+            await this.sleep(ms);
+        }
+    }, route);
+    return {result, keys, pitches};
+}
+
+test('change the view in place at the return road glints', async () => {
+    for (const scene of [rim, sails]) {
+        const {result, keys, pitches} = await walkBackAtSunset(scene);
+        assert.equal(result.status, 'arrived', result.reason);
+        const [view] = result.sideSteps;
+        assert.deepEqual(view.steps, []);
+        assert.equal(view.lowerFromFrameId, keys[0] + 2);
+        assert.deepEqual(pitches, [view.lowerFromFrameId]);
+        assert.equal(view.clearViewId, pitches[0] + 1);
+        assert.equal(view.confirmedFrameId, pitches[0] + 2);
+        assert.ok(keys[1] >= view.confirmedFrameId);
+    }
+});
+
+test('keep the camera level for the archer on the way out and on a clear return', async () => {
+    const outbound = await walkBackAtSunset(rim, {outbound: true});
+    assert.deepEqual(outbound.pitches, []);
+    assert.equal(outbound.result.status, 'stopped');
+
+    const clear = await walkBackAtSunset(rim, {clear: true});
+    assert.equal(clear.result.status, 'arrived', clear.result.reason);
+    assert.deepEqual(clear.pitches, []);
+    assert.equal(clear.keys[1], clear.keys[0] + 1, 'No extra image between steps');
+});
+
+test('keep even incomplete warning shapes and wide red bars in view', async () => {
+    for (const first of [[[1453, 380, 5, 3]], [[1587, 380, 70, 5]]]) {
+        const {result, keys, pitches} = await walkBackAtSunset({...rim, first});
+        assert.equal(result.status, 'stopped');
+        assert.equal(keys.length, 1);
+        assert.deepEqual(pitches, []);
+    }
+});
+
+test('recheck the road capture at the time of camera input', async () => {
+    await assert.rejects(walkBackAtSunset(rim, {delay: 1100}), /current ground scan/);
+});
+
+// Disturb the view just before input or on either confirmation image.
+for (const [name, fault] of Object.entries({
+    warning: f => { f.hud.hostileDirectionArrow = {}; },
+    enemy: f => { f.hud.enemyBars = [{x: 960, y: 400, width: 88, height: 5}]; },
+    moved: f => { f.map.y -= 2; },
+    account: f => { f.ocr = []; },
+    damage: f => { f.hud.health.current -= 20; },
+    objective: f => { f.hud.objectives = ['Back to Mondstadt']; },
+    stale: f => { f.hud.captureStamp.capturedAt -= 1001; }
+})) {
+    test(`${name} stops the walk at the sunset road camera check`, async () => {
+        for (const at of [2, 3, 4]) {
+            const {result, keys, pitches} = await walkBackAtSunset(sails, {
+                change(f, look) { if (look === at) fault(f); }
+            });
+            assert.equal(result.status, 'stopped');
+            assert.equal(keys.length, 1);
+            assert.equal(pitches.length, at === 2 ? 0 : 1);
+        }
+    });
+}
+
 // Recreate the blocked approach to the market tent. The world updates from the
 // actual camera and key commands, including a reversed or blocked step.
 async function byTent(scene, tent='right', road='tent', afterStep){

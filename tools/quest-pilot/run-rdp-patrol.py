@@ -51,16 +51,37 @@ def parse_args(argv=None):
     parser.add_argument('--walk-from-gate', action='store_true', help='Require a measured start at the gate.')
     parser.add_argument('--keep-session-private', action='store_true',
                         help='Also lock the physical console during patrol. By default, only RDP is kept minimized.')
+    parser.add_argument('--settled-receipts', action='store_true',
+                        help='Allow the exact native release acknowledgement to end the post-request wait.')
+    parser.add_argument('--check-bow-release', action='store_true',
+                        help='Check for loss of aim just before each arrow release.')
+    parser.add_argument('--camera-pixels-per-degree', type=int, choices=(8, 9, 10),
+                        help='Calibrate the mouse distance for walking turns. Does not affect bow aiming.')
+    parser.add_argument('--compare-bow-controls', action='store_true',
+                        help='Compare reading bow controls from the full screen with the enlarged OCR crop.')
+    parser.add_argument('--compare-image-writes', action='store_true',
+                        help='Measure the effect of reading the oldest screenshot during PNG encoding.')
     timing = parser.add_mutually_exclusive_group()
     timing.add_argument('--measure-moving-frames', action='store_true',
                         help='Sample the HUD and position during forward movement. Does not change steering.')
+    timing.add_argument('--overlap-bridge-reads', action='store_true',
+                        help='Read the next straight bridge step while W is still held.')
+    parser.add_argument('--observe-forward-advice', action='store_true',
+                        help='Log the proposed W holds without applying them.')
+    parser.add_argument('--record-adviser-frames', action='store_true',
+                        help='Save the exact sequence seen by the GPU model for local replay (one lap, up to 1 GiB).')
     timing.add_argument('--measure-release-frames', action='store_true',
                         help='Compare early and settled minimap positions after key release. Does not change steering.')
     timing.add_argument('--read-after-release', action='store_true',
                         help='Shorten pauses on straight roads using a verified render after key release.')
     timing.add_argument('--compare-step-timing', action='store_true',
                         help='Randomly use early or regular observations on eligible road steps for benchmarking.')
+    timing.add_argument('--compare-bridge-reads', action='store_true',
+                        help='Benchmark when BetterGI reads the mini-map on the bridge. The GPU observes only and does not steer. '
+                             'Read during straight steps in batches 2 and 3 of every four. Read after steps in batches 1 and 4.')
     args = parser.parse_args(argv)
+    if args.record_adviser_frames and args.laps != 1:
+        parser.error('--record-adviser-frames requires --laps 1')
     if args.laps < 0:
         parser.error('--laps cannot be negative')
     return args
@@ -75,9 +96,17 @@ def batch_args(args, output, progress, game, laps, *, after_return=False, return
     batch.route[0] = batch.route[0].with_name('mondstadt-tower-road.json')
     batch.patrol_path = travel
     batch.measure_moving_frames = getattr(args, 'measure_moving_frames', False)
+    batch.overlap_bridge_reads = getattr(args, 'overlap_bridge_reads', False)
+    batch.observe_forward_advice = getattr(args, 'observe_forward_advice', False)
+    batch.record_adviser_frames = getattr(args, 'record_adviser_frames', False)
     batch.measure_release_frames = getattr(args, 'measure_release_frames', False)
     batch.read_after_release = getattr(args, 'read_after_release', False)
     batch.compare_step_timing = getattr(args, 'compare_step_timing', False)
+    batch.settled_receipts = getattr(args, 'settled_receipts', False)
+    batch.compare_bow_controls = getattr(args, 'compare_bow_controls', False)
+    batch.camera_pixels_per_degree = getattr(args, 'camera_pixels_per_degree', None)
+    batch.check_bow_release = getattr(args, 'check_bow_release', False)
+    batch.compare_image_writes = getattr(args, 'compare_image_writes', False)
     if travel == 'bridge':
         # The longer walk fits one lap within the same broker and model budgets.
         require(laps == 1, 'Run bridge laps individually.')
@@ -369,9 +398,17 @@ def play(args):
                     'Less than 4 GiB free. Stay at the current boundary.')
             progress = output/f'batch-{number:06d}'/'route.json'
             batch = next_batch(args, output, progress, game, status['verifiedLaps'], recovering, travel)
+            comparison = {}
+            if getattr(args, 'compare_bridge_reads', False):
+                # One adviser is loaded per batch. Register its timing mode at startup and keep
+                # that binding intact until it retires. Reverse the pair to help separate the
+                # effect of overlap from changes in background load on the GPU.
+                batch.observe_forward_advice = True
+                batch.overlap_bridge_reads = number % 4 in (2, 3)
+                comparison['bridgeReads'] = 'duringStep' if batch.overlap_bridge_reads else 'afterStep'
             count = batch.patrol_laps
             directory = progress.with_suffix('.rdp')
-            publish('running', batch=number, travel=args.travel if args.laps_per_load else travel, runDirectory=str(directory), live={})
+            publish('running', batch=number, travel=args.travel if args.laps_per_load else travel, runDirectory=str(directory), live={}, **comparison)
             with monitor(rdp, owner, output, directory, args.keep_session_private, status, pilot):
                 result = launcher.run(batch, expected_owner=owner, dependencies=deps)
             worker = launcher.read(directory/'worker-result.json')

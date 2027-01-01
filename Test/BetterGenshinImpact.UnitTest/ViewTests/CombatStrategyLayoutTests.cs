@@ -1,13 +1,9 @@
 using System.Collections.ObjectModel;
-using System.Diagnostics;
-using System.Runtime.ExceptionServices;
-using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using BetterGenshinImpact.GameTask.AutoFight.Strategy;
@@ -20,71 +16,18 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace BetterGenshinImpact.UnitTest.ViewTests;
 
-/// <summary>Serializes the process-wide WPF resources and binding trace listener.</summary>
-[CollectionDefinition("Offscreen combat layout", DisableParallelization = true)]
-public sealed class CombatStrategyLayoutCollection { }
-
 /// <summary>Constructs real templates off-screen; never creates the application host or opens a window.</summary>
-[Collection("Offscreen combat layout")]
-public sealed class CombatStrategyLayoutTests
+[Collection(nameof(OffscreenLayoutCollection))]
+public sealed class CombatStrategyLayoutTests(OffscreenLayoutFixture fixture)
 {
     /// <summary>Checks all three category templates, empty-result Runs and shared resin rows on one dedicated STA.</summary>
     [Fact]
-    public void CategoryTemplatesAndResinEditors_ConstructAndStretchWithoutBindingErrors()
-    {
-        ExceptionDispatchInfo? failure = null;
-        var thread = new Thread(() =>
+    public Task CategoryTemplatesAndResinEditors_ConstructAndStretchWithoutBindingErrors()
+        => fixture.CheckAsync(_ =>
         {
-            try { CheckOnSta(); }
-            catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
-        }) { IsBackground = true, Name = "Offscreen combat layout" };
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(30)), "Off-screen layout exceeded 30 seconds; stop this test host.");
-        failure?.Throw();
-    }
-
-    /// <summary>Owns one plain Application, software rendering and temporary diagnostics; no App.xaml or services.</summary>
-    private static void CheckOnSta()
-    {
-        Assert.Null(Application.Current);
-        var oldRenderMode = RenderOptions.ProcessRenderMode;
-        var trace = PresentationTraceSources.DataBindingSource;
-        var oldLevel = trace.Switch.Level;
-        using var errors = new BindingErrors();
-        Application? application = null;
-        RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
-        trace.Switch.Level = SourceLevels.Error;
-        trace.Listeners.Add(errors);
-        try
-        {
-            application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-            // Only the same WPF-UI theme/control dictionaries used by App.xaml; no application constructor.
-            // Typed references load WPF-UI before its compiled resource dictionaries are resolved.
-            application.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ThemesDictionary
-            {
-                Theme = Wpf.Ui.Appearance.ApplicationTheme.Dark
-            });
-            application.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ControlsDictionary());
             CheckCategories();
             CheckResinEditors();
-            Assert.Empty(application.Windows.Cast<Window>());
-            Assert.Equal(RenderMode.SoftwareOnly, RenderOptions.ProcessRenderMode);
-            Assert.True(errors.Text.Length == 0, errors.Text);
-        }
-        finally
-        {
-            // Restore shared diagnostics even when template construction, binding or layout fails.
-            trace.Listeners.Remove(errors);
-            trace.Switch.Level = oldLevel;
-            try { application?.Shutdown(); }
-            finally
-            {
-                RenderOptions.ProcessRenderMode = oldRenderMode;
-                Dispatcher.CurrentDispatcher.InvokeShutdown();
-            }
-        }
-    }
+        });
 
     /// <summary>Uses real category data with inert callbacks; no root VM Attach/Open, directory load or combo Refresh.</summary>
     private static void CheckCategories()
@@ -244,18 +187,5 @@ public sealed class CombatStrategyLayoutTests
         public ICommand ClearSearchCommand => Disabled;
         /// <summary>Category switching commands are not executed.</summary>
         public ICommand SwitchCategoryCommand => Disabled;
-    }
-
-    /// <summary>Collects WPF binding errors only while this isolated test owns the trace listener.</summary>
-    private sealed class BindingErrors : TraceListener
-    {
-        /// <summary>Binding diagnostics produced on the dedicated STA.</summary>
-        private readonly StringBuilder _text = new();
-        /// <summary>Retained error text for the assertion.</summary>
-        public string Text => _text.ToString();
-        /// <inheritdoc />
-        public override void Write(string? message) => _text.Append(message);
-        /// <inheritdoc />
-        public override void WriteLine(string? message) => _text.AppendLine(message);
     }
 }

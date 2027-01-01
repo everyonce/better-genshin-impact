@@ -70,21 +70,28 @@ class TrialBridge:
         return 1000 + (time.perf_counter() - self.origin) * 1000
 
     def terminal(self, *, cancel=False):
-        """Deliver at most one original receipt for the one outstanding action."""
-        if self.pending is None or not cancel and (self.hold_terminal or self.now() < self.pending['endedAtMs']):
+        """Deliver one receipt, timestamped when the simulated action actually ended."""
+        if self.pending is None:
             return []
-        receipt, self.pending = self.pending, None
-        receipt = copy.deepcopy(receipt)
-        if cancel:
-            receipt.update(status='cancelled', reason='release', endedAtMs=self.now())
-        else:
-            receipt['endedAtMs'] = self.now()
+        now = self.now()
+        completed = not self.hold_terminal and now >= self.pending['endedAtMs']
+        if not completed and not cancel:
+            return []
+
+        receipt, self.pending = copy.deepcopy(self.pending), None
+        if completed:
+            # The reader can poll late. That does not extend the 100 ms pulse.
             self.completed.append(receipt['requestId'])
+        else:
+            receipt.update(status='cancelled', reason='release', endedAtMs=now)
         return [receipt]
 
     def request(self, command, **arguments):
         """Expose only the existing standard frame/action/release/stop/HUD operations."""
         self.commands.append(command)
+        # Take the receipts before stamping the reply. A later completion belongs to the next poll.
+        if command in ('frame', 'release', 'stop'):
+            receipts = self.terminal(cancel=command != 'frame')
         now = self.now()
         if command == 'enableCombatObservation':
             return dict(type='combatObservation', enabled=True, capability=CAPABILITY), b''
@@ -101,16 +108,16 @@ class TrialBridge:
             self.released.set()
             self.epoch += 1
             self.last_release = now
-            return dict(type='released', serverNowMs=self.now(), worldReadiness=dict(ready=False, epoch=self.epoch),
-                        receipts=self.terminal(cancel=True), droppedReceipts=0), b''
+            return dict(type='released', serverNowMs=now, worldReadiness=dict(ready=False, epoch=self.epoch),
+                        receipts=receipts, droppedReceipts=0), b''
         if command == 'stop':
-            return dict(type='stopped', receipts=self.terminal(cancel=True), droppedReceipts=0), b''
+            return dict(type='stopped', receipts=receipts, droppedReceipts=0), b''
         if command != 'frame':
             raise AssertionError('Unexpected native operation: ' + command)
         self.count += 1
         row = frame(self.count, now - 1, epoch=self.epoch, age=1)
         row.update(observationProfile=PROFILE, width=192, height=192, pixelFormat='rgb24',
-                   payloadBytes=len(self.pixels), receipts=self.terminal())
+                   payloadBytes=len(self.pixels), receipts=receipts)
         if self.last_release is not None and now < self.last_release + 25:
             row.pop('combatEvidence')
             row['frameWorldReadiness']['ready'] = row['worldReadiness']['ready'] = False
@@ -633,6 +640,21 @@ class CombatStaleRecoveryStreamTests(unittest.TestCase):
                 authority.combat_trial_source_stale_recovery_policy = copy.deepcopy(parts[0]['policy']['sourceStaleRecoveryPolicy'])
         return args
 
+    def test_delayed_poll_does_not_extend_the_simulated_attack(self):
+        """Release interrupts an unfinished pulse, but cannot cancel a completed one."""
+        for command, delay in (('frame', 300), ('release', 101), ('release', 99)):
+            with self.subTest(command=command, delay=delay):
+                bridge, now = TrialBridge(), 1000
+                bridge.now = lambda: now
+                bridge.request('action', requestId=1, frameId=1, modelId=1, steps=[dict(durationMs=100)])
+                now += delay
+                response, _ = bridge.request(command)
+                receipt, = response['receipts']
+                self.assertEqual(receipt['status'], 'completed' if delay >= 100 else 'cancelled')
+                self.assertEqual(receipt['endedAtMs'], min(1100, now))
+                self.assertLessEqual(receipt['endedAtMs'], response['serverNowMs'])
+                self.assertEqual(bridge.request('frame')[0]['receipts'], [])
+
     def test_real_loop_reacquisition_and_healthy_gaps_keep_the_existing_history_reset(self):
         """A repeated stale source is never skipped; recovery adds no reset or new action budget."""
         from audit_combat_trial import replay_events
@@ -909,16 +931,60 @@ class GroundCombatStreamTests(unittest.TestCase):
             self.assertTrue(bridge.handle.close.called)
 
     def test_unknown_terminal_never_becomes_a_drained_window(self):
-        """The650ms reserve is not a guarantee; an unfinished accepted request remains failed."""
+        """The 650 ms reserve is no guarantee. An accepted action still needs a receipt."""
+        self.check_missing_receipt(reader_first=False)
+
+    def test_reader_deadline_while_waiting_for_combat_receipt(self):
+        """If a final image crosses the deadline, preserve the reader's exception."""
+        self.check_missing_receipt(reader_first=True)
+
+    def check_missing_receipt(self, *, reader_first):
+        """Schedule both endings of the real lease while the bridge withholds the receipt."""
         from test_combat_trial_guard import ground_proposal
+        bridge = GroundTrialBridge(hold_terminal=True)
+        policy = TrialPolicy(proposed=ground_proposal())
+        controller_thread = threading.current_thread()
+        lifetime = 1.2
+        sleep_until = client.sleep_until
+
         with tempfile.TemporaryDirectory() as folder:
-            policy=TrialPolicy(proposed=ground_proposal());bridge=GroundTrialBridge(hold_terminal=True)
-            args=self.configured(folder,policy,lifetime=1.2)
-            code,report=self.run_ground(folder,bridge,policy,CapturingRecorder(),args)
-            self.assertEqual(code,1);self.assertEqual(len(bridge.actions),1)
-            self.assertFalse(report['combatTrialGuardState']['trialComplete'])
-            self.assertEqual(report['combatTrialGuardState']['completedActions'],0)
-            self.assertTrue(bridge.handle.close.called);self.assertEqual(bridge.commands[-1],'stop')
+            args = self.configured(folder, policy, lifetime=lifetime)
+
+            def final_wait(deadline, stopped):
+                """Once an action is admitted, wake just one thread at lease expiry."""
+                if not bridge.actions:
+                    return sleep_until(deadline, stopped)
+                reader = threading.current_thread() is not controller_thread
+                if reader == reader_first:
+                    # The guard and controller started their deadlines before
+                    # admission. Wait a full lease from here so both expire,
+                    # including on Windows with different clock resolutions.
+                    return not stopped.wait(lifetime)
+                if not stopped.wait(3):
+                    raise TimeoutError('Other thread did not stop the episode')
+                return False
+
+            with patch.object(client, 'sleep_until', final_wait):
+                if reader_first:
+                    with self.assertRaisesRegex(CombatTrialStop, 'trialDeadline') as caught:
+                        self.run_ground(folder, bridge, policy, CapturingRecorder(), args)
+                    report = json.loads(Path(args.output).read_bytes())
+                    self.assertEqual(report['streamError'], str(caught.exception))
+                    self.assertTrue(report['combatTrialTriggerRecorded'])
+                else:
+                    code, report = self.run_ground(folder, bridge, policy, CapturingRecorder(), args)
+                    self.assertEqual(code, 1)
+                    self.assertNotIn('streamError', report)
+
+        self.assertEqual(report['status'], 'failed')
+        state = report['combatTrialGuardState']
+        self.assertEqual(state['trip']['reason'], 'trialDeadline' if reader_first else 'trialEndedBeforeDrain')
+        self.assertFalse(state['trialComplete'])
+        self.assertEqual(state['acceptedActions'], 1)
+        self.assertEqual(state['completedActions'], 0)
+        self.assertEqual(len(bridge.actions), 1)
+        self.assertEqual(bridge.commands[-2:], ['release', 'stop'])
+        bridge.handle.close.assert_called_once()
 
     def test_mid_request_route_escape_preserves_failure_and_serial_cleanup(self):
         """A fresh but foreign position cannot authorize another action after a real admission."""

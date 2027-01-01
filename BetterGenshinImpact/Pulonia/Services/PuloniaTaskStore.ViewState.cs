@@ -46,7 +46,7 @@ public sealed partial class PuloniaTaskStore
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            using var writerLock = AcquireWriterLock();
+            using var writerLock = await AcquireWriterLockAsync(ct).ConfigureAwait(false);
             var merged = await ReadPlanViewStateFileAsync(ct).ConfigureAwait(false);
             // Use the pre-await snapshot, not caller-owned mutable lists.
             foreach (var (planId, ids) in PuloniaTaskJson.Read<PuloniaTaskPlanViewState>(json).CollapsedTaskIds)

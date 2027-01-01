@@ -13,11 +13,12 @@ using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Pipes;
 using BetterGenshinImpact.GameTask.Runtime;
 using Microsoft.Win32.SafeHandles;
+using OpenCvSharp;
 
 namespace BetterGenshinImpact.Core.Script.Dependence;
 
 /// <summary>Streams observations from the running quest script's game capture. Its only wire command is getFrame.</summary>
-public sealed class QuestFrameObserver(GameRuntime runtime, CancellationToken scriptToken)
+public sealed class QuestFrameObserver(GameRuntime runtime, CancellationToken scriptToken, string scriptRoot)
 {
     /// <summary>Protects the single listener and its script-bound cancellation source.</summary>
     private readonly object _gate = new();
@@ -28,8 +29,15 @@ public sealed class QuestFrameObserver(GameRuntime runtime, CancellationToken sc
 
     /// <summary>Optional single-image HUD reader sharing this observer's game and cancellation scope.</summary>
     public WalkingFrameReader Walking { get; } = new(
-        (pid, token) => WalkingFrame.Read(runtime, pid, token),
+        (pid, token) => WalkingFrame.Read(runtime, pid, token, scriptRoot),
         (pid, token) => WalkingFrame.Capture(runtime, pid, token));
+
+    /// <summary>Confirm the exit icon and reticle on the capture the pilot is currently reading.</summary>
+    public bool IsBowSightVisible(Mat? image)
+    {
+        scriptToken.ThrowIfCancellationRequested();
+        return BowSightIndicator.IsVisible(image);
+    }
 
     /// <summary>Open a same-user pipe only for the verified RDP process and the game owned by this script.</summary>
     public void Start(string session, int processId, int windowsSessionId, int gameProcessId)

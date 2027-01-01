@@ -19,6 +19,7 @@ using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.GameTask.SoloTask.Execution;
 using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.Helpers;
+using BetterGenshinImpact.Service.Interface;
 using Wpf.Ui.Violeta.Controls;
 
 namespace BetterGenshinImpact.GameTask;
@@ -40,6 +41,11 @@ public class TaskRunner
     /// </summary>
     private readonly WindowsNotificationSuppressionService _windowsNotificationSuppressionService =
         App.GetService<WindowsNotificationSuppressionService>()!;
+
+    /// <summary>
+    /// 任务运行期间固定使用同一个账号的设置
+    /// </summary>
+    private readonly IAccountConfigService _accountConfigs = App.GetService<IAccountConfigService>()!;
 
     /// <summary>
     /// 游戏运行环境的编排服务，用于按需启动截图器。TaskRunner 有多处直接 new，暂时从容器获取
@@ -245,7 +251,7 @@ public class TaskRunner
             return new SoloTaskRunResult
             {
                 Outcome = SoloTaskRunOutcome.Rejected,
-                ErrorMessage = "当前实例存在正在运行中的独立任务"
+                ErrorMessage = "已有独立任务正在运行"
             };
         }
 
@@ -256,6 +262,7 @@ public class TaskRunner
         var stopReasonValue = -1;
         IDisposable? stopRegistration = null;
         IDisposable? notificationSuppression = null;
+        IDisposable? accountConfigUse = null;
         // Task-owned scopes stay alive through native and TaskRunner input cleanup.
         IDisposable? timerCapturePause = null;
         IDisposable? taskCancellationHotkey = null;
@@ -265,6 +272,8 @@ public class TaskRunner
         GameRuntime? taskRuntime = null;
         try
         {
+            // 运行中切换当前账号不影响任务；由计划启动的任务此时已经固定为计划的账号
+            accountConfigUse = _accountConfigs.UseForRun();
             // 成功取得独立任务锁后再修改系统设置，避免启动请求被拒绝时短暂切换勿扰。
             var desktopRequested = _gameRuntimeService.Current?.IsDesktopCapture
                 ?? ConfigService.Config?.CaptureMode == nameof(Fischless.GameCapture.CaptureModes.DesktopDc);
@@ -396,6 +405,7 @@ public class TaskRunner
                     {
                         stopRegistration?.Dispose();
                         runCancellation.Dispose();
+                        accountConfigUse?.Dispose();
 
                         // 释放锁
                         if (hasLock)
@@ -573,9 +583,23 @@ public class TaskRunner
         runtime.MaskWindowMapState.Reset();
         runtime.MaskWindowDrawingBoard.ClearAll();
 
+        PrepareGameInput(runtime);
+    }
+
+    /// <summary>Prepare the validated game window and release its input before the first task action.</summary>
+    internal static void PrepareGameInput(GameRuntime runtime)
+    {
         // 激活原神窗口；遮罩的显示由下一帧上报给 IMaskWindowHost 后自动恢复
         if (runtime.IsDesktopCapture) runtime.ThrowIfDesktopCaptureUnavailable();
         else runtime.Window.Activate();
+
+        // 游戏获焦后再释放，避免鼠标抬起事件落到 BGI 界面。
+        // [输入状态安全] 任务启动前释放所有残留按键。
+        // 助手触发命令时，游戏角色可能正在赶路/鼓舞（W/Shift/空格等长按），按键可能残留按下状态。
+        // 若不在新任务开始前释放，残留按键会导致新任务角色持续移动或行为异常。
+        // 与 End() 中的 runtime.Input.ReleaseAll() 对称，保证任务以干净的输入状态进入。
+        // Release through this task's backend even if another runtime is attached during teardown.
+        runtime.Input.ReleaseAll();
     }
 
     /// <summary>
@@ -594,7 +618,7 @@ public class TaskRunner
             return;
         }
 
-        InputHub.ReleaseAll();
+        runtime.Input.ReleaseAll();
 
         runtime.MaskWindowDrawingBoard.ClearAll();
         HtmlMaskWindow.CloseAll();

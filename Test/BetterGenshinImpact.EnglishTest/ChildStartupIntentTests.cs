@@ -1,3 +1,4 @@
+using System;
 using System.Text;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service.ChildSession;
@@ -9,6 +10,73 @@ namespace BetterGenshinImpact.EnglishTest;
 /// <summary>Headless startup intent, shared launch admission and strict authenticated wire regressions.</summary>
 public sealed class ChildStartupIntentTests
 {
+    /// <summary>
+    /// 参数错误必须在登录、启动游戏或提交任务前报告。
+    /// </summary>
+    [Theory]
+    [InlineData("restart")]
+    [InlineData("start --unknown")]
+    [InlineData("startOneDragon my config")]
+    [InlineData("--startGroups")]
+    [InlineData("--account A --account B start")]
+    [InlineData("--instance bad")]
+    [InlineData("--instance childsession --instance-account A --instance-account B")]
+    [InlineData("--instance-account A")]
+    [InlineData("--instance webview --instance-account A")]
+    [InlineData("--desktopClone --instance childsession --instance-account A")]
+    [InlineData("--instance childsession")]
+    [InlineData("--instance childsession --instance-account --safe-mode")]
+    [InlineData("--instance childsession --instance-account A startOneDragon")]
+    [InlineData("--instance childsession --instance-account A --startGroups Day")]
+    [InlineData("--instance childsession --instance childsession --instance-account A")]
+    [InlineData("--restart-from-pid invalid")]
+    public void AutomatedShortcutReportsInvalidArguments(string command)
+    {
+        Assert.Throws<ArgumentException>(() => ParseShortcut(command));
+    }
+
+    /// <summary>
+    /// 工作进程不指定命令时应停在可接收指令的状态。
+    /// </summary>
+    [Fact]
+    public void AutomatedWorkerWaitsForCommands()
+    {
+        var options = ParseShortcut("--instance childsession --instance-account Pilot");
+        Assert.True(options.AutomationMode);
+        Assert.True(options.HasExplicitInstanceType);
+        Assert.False(options.HasTaskArgs);
+        Assert.Equal("Pilot", options.InstanceAccountId);
+    }
+
+    /// <summary>
+    /// 只有目标和命令完全一致的快捷方式才能共用一次正在进行的启动。
+    /// </summary>
+    [Theory]
+    [InlineData("", "", true)]
+    [InlineData("start", "START", true)]
+    [InlineData("start", "", false)]
+    [InlineData("--account Pilot start", "--account Other start", false)]
+    [InlineData("--account Pilot start", "start", false)]
+    [InlineData("startOneDragon Day", "startOneDragon Night", false)]
+    [InlineData("--startGroups A B", "--startGroups A B", true)]
+    [InlineData("--startGroups A B", "--startGroups B A", false)]
+    public void JoinRequiresTheSameShortcut(string executing, string requested, bool same)
+    {
+        const string game = ChildSessionStartupOperation.GameRuntime;
+        var operation = new ChildSessionStartupOperation(1, game, default, commandLine: ParseShortcut(executing));
+        var next = ParseShortcut(requested);
+        Assert.Equal(same, operation.Matches(game, null, next));
+        Assert.False(operation.Matches(ChildSessionStartupOperation.ControlEndpoint, null, next));
+        Assert.False(operation.Matches(game, null));
+        Assert.False(new ChildSessionStartupOperation(1, game, default).Matches(game, null, next));
+    }
+
+    /// <summary>
+    /// 构造没有引用空格的测试参数。
+    /// </summary>
+    private static CommandLineOptions ParseShortcut(string command)
+        => CommandLineOptions.Parse(["BetterGI.exe", "--automation", .. command.Split(' ', StringSplitOptions.RemoveEmptyEntries)]);
+
     /// <summary>Cold primary action selection and resulting child argv use the real command-line parser.</summary>
     [Theory]
     [InlineData(CommandLineAction.None, "controlEndpoint", " --automation")]

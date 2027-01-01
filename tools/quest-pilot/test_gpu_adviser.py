@@ -164,13 +164,23 @@ class AdviserTests(unittest.TestCase):
             self.assertFalse((output/'ready.json').exists())
 
     def test_worker_loads_once_drops_duplicate_resets_on_epoch_and_publishes_terminal(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        for record in (False, True):
+            with self.subTest(record=record):
+                self.simulate_worker(record)
+
+    def test_stop_arrives_inside_the_last_prediction(self):
+        """Record this inference without ever suggesting a new input to the game."""
+        self.simulate_worker(record=True, stop_inside_predict=True)
+
+    def simulate_worker(self, record, stop_inside_predict=False):
+        import advice_recording
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(advice_recording, 'FREE_BYTES', 0):
             root=Path(tmp)
             (root/'reports').mkdir()
             output=root/'audit'
             output.mkdir()
             adviser.publish(root/'quest-adviser-context.json',self.context)
-            args=SimpleNamespace(output=output,pilot_dir=root,session='real-quest',process_id=101,windows_session_id=7,
+            args=SimpleNamespace(record_frames=record,output=output,pilot_dir=root,session='real-quest',process_id=101,windows_session_id=7,
                                  game_process_id=202,goal_embedding=Path('test-goal'),first_frame_timeout=10,max_age_ms=250)
             args.disconnect_timeout=10
             stop=mock.Mock()
@@ -183,6 +193,13 @@ class AdviserTests(unittest.TestCase):
             transport=mock.Mock()
             model=mock.Mock()
             model.predict.return_value=self.prediction
+            if stop_inside_predict:
+                def finish(*args, **kwargs):
+                    """Let the second prediction return after STOP."""
+                    if model.predict.call_count == 2:
+                        stop.is_set.return_value = True
+                    return self.prediction
+                model.predict.side_effect = finish
             read=mock.Mock(side_effect=lambda *_:(headers.pop(0),bytes(adviser.FRAME_BYTES)))
             with mock.patch.dict(sys.modules,{'windows_pipe_transport':transport}), mock.patch.object(adviser,'verify_server'), \
                     mock.patch.object(adviser,'unix_ms',return_value=5040), mock.patch.object(adviser,'get_frame',read), \
@@ -193,19 +210,53 @@ class AdviserTests(unittest.TestCase):
             model.reset.assert_called_once()
             latest=json.loads((root/'quest-adviser-latest.json').read_bytes())
             self.assertEqual(latest['context'],self.context)
-            self.assertEqual(latest['sourceEpoch'],'d'*32)
-            self.assertEqual(latest['frameId'],13)
+            self.assertEqual(latest['sourceEpoch'], self.header['sourceEpoch'] if stop_inside_predict else 'd' * 32)
+            self.assertEqual(latest['frameId'], self.header['frameId'] if stop_inside_predict else 13)
             self.assertTrue(latest['steering']['forward'])
-            self.assertEqual(latest['validUntilUnixMs'],5260)
+            self.assertEqual(latest['validUntilUnixMs'], 5250 if stop_inside_predict else 5260)
             ready=json.loads((output/'ready.json').read_bytes())
             terminal=json.loads((output/'terminal.json').read_bytes())
             self.assertFalse(ready['validNativeFrameSeen'])
             self.assertTrue(ready['modelLoaded'])
             self.assertTrue(terminal['validNativeFrameSeen'])
             self.assertEqual(terminal['counts']['duplicate'],1)
-            self.assertEqual(terminal['counts']['published'],2)
+            self.assertEqual(terminal['counts']['published'], 1 if stop_inside_predict else 2)
+            self.assertEqual(terminal['counts'].get('withheldOnStop', 0), int(stop_inside_predict))
             for receipt in (ready,terminal):
                 self.assertEqual({k:receipt[k] for k in self.identity},self.identity)
+            if record:
+                frames = list(advice_recording.recording(output))
+                self.assertEqual([f['header']['frameId'] for f, pixel in frames],
+                                 [self.header['frameId'], 13])
+                self.assertTrue(all(f['resetHistory'] for f, pixel in frames))
+                self.assertEqual([f['published'] for f, _ in frames], [True, not stop_inside_predict])
+                self.assertEqual([pixel for f, pixel in frames], [bytes(advice_recording.IMAGE_BYTES)] * 2)
+            else:
+                self.assertNotIn('recording', terminal)
+                self.assertFalse((output/'recording').exists())
+
+    def test_partial_recordings_are_rejected_even_when_the_job_stopped_normally(self):
+        import advice_recording
+        for failure in ('disk', 'limit', 'index', 'pixels', 'count', 'owner'):
+            reserve = 10**30 if failure=='disk' else 0
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp, \
+                 mock.patch.object(advice_recording, 'FREE_BYTES', reserve), \
+                 mock.patch.object(advice_recording, 'MAX_FRAMES', int(failure!='limit')):
+                folder = Path(tmp)
+                record = advice_recording.AdviceRecorder(folder/'recording')
+                record.offer(bytes(advice_recording.IMAGE_BYTES), dict(header=self.header))
+                seal = record.close()
+                self.assertEqual(seal['complete'], failure not in ('disk', 'limit'))
+                if failure in ('index', 'pixels'):
+                    path = folder/'recording'/('index.jsonl' if failure=='index' else 'frames.rgb')
+                    path.write_bytes(b'!'+path.read_bytes()[1:])
+
+                count = 2 if failure=='count' else 1
+                terminal = dict(status='stopped', recording=seal, counts=dict(published=count),
+                                session='other' if failure=='owner' else self.header['session'])
+                (folder/'terminal.json').write_text(json.dumps(terminal))
+                with self.assertRaises(ValueError):
+                    list(advice_recording.recording(folder))
 
     def test_busy_publication_drops_immediate_samples_and_retries_durable_receipts(self):
         with tempfile.TemporaryDirectory() as tmp:

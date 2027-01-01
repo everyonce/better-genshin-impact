@@ -26,9 +26,10 @@ public sealed class RdpAutomationTests
     [Fact]
     public void ChildAutomationAndRestartArgumentsRemainIndependent()
     {
-        var options = CommandLineOptions.Parse(["BetterGI.exe", "--instance", "childsession", "--automation",
+        var options = CommandLineOptions.Parse(["BetterGI.exe", "--instance", "childsession", "--instance-account", "test-pilot", "--automation",
             "--restart-from-pid", "234", "start"]);
         Assert.True(options.AutomationMode);
+        Assert.Equal("test-pilot", options.InstanceAccountId);
         Assert.False(options.OpenDesktopClone);
         Assert.Equal(BetterGiInstanceType.ChildSession, options.InstanceType);
         Assert.Equal(234, options.RestartFromProcessId);

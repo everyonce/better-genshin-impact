@@ -15,48 +15,40 @@ namespace BetterGenshinImpact.UnitTest.Pulonia;
 /// <summary>Synthetic source bags only: no application configuration, runtime, captures, or account data.</summary>
 public sealed class PuloniaResinCompatibilityTests
 {
-    /// <summary>Capability defaults cannot eclipse legacy data inherited across all source layers.</summary>
+    /// <summary>An older node's spending limit replaces only the resolved default.</summary>
     [Fact]
-    public void Resolver_FoldsPresetGroupNodeReferenceAndCallBeforeMapping()
+    public void Resolver_SavedLimitSupersedesDefinitionDefault()
     {
-        var preset = new PuloniaTaskPreset { Id = "pre-old", TaskType = "solo.auto_boss", Values = Boss() };
-        preset.Values.Remove("run_count");
-        var task = TaskFor("solo.auto_boss", new JObject { ["run_count"] = 3 });
-        var group = Override(task.TaskType, new JObject { ["run_count"] = 2 });
-        var reference = Override(task.TaskType, new JObject { ["run_count"] = 4 });
-        var call = new JObject { ["run_count"] = 5 };
-        var originals = new JArray(preset.Values.DeepClone(), task.Parameters.DeepClone(), group.Values.DeepClone(), reference.Values.DeepClone(), call.DeepClone());
+        var task = TaskFor("solo.auto_boss", Boss());
+        var definition = Definition(task.TaskType);
+        definition.DefaultParameters["resin_usage"] = NewUsage(5);
+        var raw = task.Parameters.DeepClone();
 
-        var result = PuloniaParameterResolver.Resolve(task, Definition(task.TaskType), preset.Id, preset,
-            new IReadOnlyList<PuloniaTaskParameterOverride>[] { new[] { group } }, new[] { reference }, call);
+        var result = PuloniaParameterResolver.Resolve(task, definition, [new(task, task.Id)]);
 
-        Assert.Null(result.CompatibilityError);
-        Assert.False(result.HasUndeclaredPublicOverride);
-        Assert.Equal(5, result.Parameters["resin_usage"]!.Value<int>("run_count"));
-        Assert.Equal("RunCount", result.Parameters["resin_usage"]!.Value<string>("mode"));
-        Assert.Equal(PuloniaParameterLayer.LegacyCompatibility, result.Sources["resin_usage"].Layer);
+        result.RequireCompatible();
+        Assert.Equal(2, result.Parameters["resin_usage"]!.Value<int>("run_count"));
+        Assert.Equal(PuloniaParameterLayer.LegacyCompatibility, result.Sources["resin_usage"]);
         Assert.False(result.Parameters.ContainsKey("run_count"));
-        Assert.True(JToken.DeepEquals(originals, new JArray(preset.Values, task.Parameters, group.Values, reference.Values, call)));
+        Assert.False(result.Sources.ContainsKey("run_count"));
+        Assert.True(JToken.DeepEquals(raw, task.Parameters));
+        Assert.Equal(5, definition.DefaultParameters["resin_usage"]!.Value<int>("run_count"));
     }
 
-    /// <summary>Any user layer using the new format, even below a later old field, wins by presence rather than truthiness.</summary>
+    /// <summary>A node can deliberately clear a spending policy, even when older limits remain in the file.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Resolver_UserFormatIncludingNullWinsOverLaterLegacy(bool useNull)
+    public void Resolver_ExplicitPolicyIncludingNullSupersedesLegacyLimits(bool useNull)
     {
-        var preset = new PuloniaTaskPreset
-        {
-            Id = "pre-new", TaskType = "solo.auto_boss",
-            Values = new JObject { ["resin_usage"] = useNull ? JValue.CreateNull() : NewUsage(7) }
-        };
-        var task = TaskFor(preset.TaskType, new JObject { ["run_count"] = 3, ["use_fragile_resin"] = JValue.CreateNull() });
-        var result = PuloniaParameterResolver.Resolve(task, Definition(task.TaskType), preset.Id, preset, []);
-        Assert.Null(result.CompatibilityError);
-        Assert.True(JToken.DeepEquals(preset.Values["resin_usage"], result.Parameters["resin_usage"]));
-        Assert.Equal(PuloniaParameterLayer.Preset, result.Sources["resin_usage"].Layer);
+        var values = Boss();
+        values["resin_usage"] = useNull ? JValue.CreateNull() : NewUsage(7);
+        var result = Resolve(TaskFor("solo.auto_boss", values));
+
+        result.RequireCompatible();
+        Assert.True(JToken.DeepEquals(values["resin_usage"], result.Parameters["resin_usage"]));
+        Assert.Equal(PuloniaParameterLayer.Node, result.Sources["resin_usage"]);
         Assert.False(result.Parameters.ContainsKey("use_fragile_resin"));
-        PuloniaTaskValidator.ValidateParameters(result.Parameters, Definition(task.TaskType).ParameterSchema, "test");
     }
 
     /// <summary>A partial legacy input never borrows a guessed field from the current mode's defaults.</summary>
@@ -230,19 +222,17 @@ public sealed class PuloniaResinCompatibilityTests
         Assert.False(PuloniaResinCompatibility.IsLegacyField("solo.auto_boss", "specify_resin_use"));
     }
 
-    /// <summary>Legacy aliases cross references only when the exact family exposes its current resin parameter.</summary>
+    /// <summary>An older resource override has no equivalent in the current plan format.</summary>
     [Fact]
-    public void Resolver_ReferenceUnknownOrPrivateOverrideStillRefusesWholeItem()
+    public void VersionTwoPlan_ResourceOverrideMustBeResolvedBeforePreparation()
     {
-        var task = TaskFor("solo.auto_boss", Boss());
-        var bad = Override(task.TaskType, new JObject { ["run_count"] = 9, ["unlisted"] = true });
-        var result = PuloniaParameterResolver.Resolve(task, Definition(task.TaskType), null, null, [], [bad]);
-        Assert.True(result.HasUndeclaredPublicOverride);
-        Assert.Equal(2, result.Parameters["resin_usage"]!.Value<int>("run_count"));
-        var privateDefinition = new PuloniaTaskDefinition { TaskType = task.TaskType, PublicParameters = [] };
-        result = PuloniaParameterResolver.Resolve(task, privateDefinition, null, null, [],
-            [Override(task.TaskType, new JObject { ["run_count"] = 9 })]);
-        Assert.True(result.HasUndeclaredPublicOverride);
+        var raw = OldWeeklyBossPlan();
+        raw["root_task"]!["children"]![0]!["parameter_overrides"] =
+            new JArray(new JObject { ["run_count"] = 9, ["unlisted"] = true });
+
+        var error = Assert.Throws<JsonSerializationException>(() => PuloniaTaskJson.ReadPlan(raw.ToString()));
+
+        Assert.Contains("parameter_overrides", error.Message);
     }
 
     /// <summary>Weekday sparse fields inherit actual old siblings before mapping, then the execution overlay consumes the projection.</summary>
@@ -320,21 +310,29 @@ public sealed class PuloniaResinCompatibilityTests
         Assert.True(JToken.DeepEquals(before, values));
     }
 
-    /// <summary>Plan and preset serializers retain the raw legacy bags; normalization is only an effective projection.</summary>
+    /// <summary>Preparation resolves each day's policy without rewriting the saved budget.</summary>
     [Fact]
-    public void SourceRoundTrip_PreservesPlanPresetAndUnrelatedTokens()
+    public void VersionTwoPlan_LoadAndSavePreservesLimitsAndUnrelatedParameters()
     {
-        var values = Boss(); values["party_name"] = JValue.CreateNull(); values["custom"] = new JArray(false, 0, JValue.CreateNull());
-        var plan = Plan(values);
-        var preset = new PuloniaTaskPreset { Id = "pre-roundtrip", TaskType = "solo.auto_boss", Values = (JObject)values.DeepClone() };
-        var loaded = PuloniaTaskJson.ReadPlan(PuloniaTaskJson.WritePlan(plan));
-        var loadedPreset = PuloniaTaskJson.ReadPreset(PuloniaTaskJson.WritePreset(preset));
-        Assert.True(JToken.DeepEquals(values, loaded.RootTask.Children[0].Parameters));
-        Assert.True(JToken.DeepEquals(values, loadedPreset.Values));
-        var result = Resolve(loaded.RootTask.Children[0]);
-        Assert.Equal(JTokenType.Null, result.Parameters["party_name"]!.Type);
-        Assert.True(JToken.DeepEquals(values["custom"], result.Parameters["custom"]));
-        Assert.Equal(0, loaded.Revision);
+        var raw = OldWeeklyBossPlan();
+        var saved = (JObject)raw["root_task"]!["children"]![0]!["parameters"]!;
+        saved["party_name"] = JValue.CreateNull();
+        saved["custom"] = new JArray(false, 0, JValue.CreateNull());
+
+        var plan = PuloniaTaskJson.ReadPlan(raw.ToString());
+        Assert.Equal(PuloniaTaskPlan.CurrentSchemaVersion, plan.SchemaVersion);
+        var task = Assert.Single(plan.RootTask.Children);
+        var resolved = Resolve(task);
+
+        resolved.RequireCompatible();
+        Assert.Equal(2, resolved.Parameters["resin_usage"]!.Value<int>("run_count"));
+        var week = resolved.Parameters["weekday_overrides"]!;
+        Assert.False(week["1"]!.Value<bool>("enabled"));
+        Assert.Equal(1, week["2"]!["resin_usage"]!.Value<int>("run_count"));
+
+        Assert.True(JToken.DeepEquals(saved, task.Parameters));
+        var reopened = PuloniaTaskJson.ReadPlan(PuloniaTaskJson.WritePlan(plan));
+        Assert.True(JToken.DeepEquals(saved, Assert.Single(reopened.RootTask.Children).Parameters));
     }
 
     /// <summary>Builder and preview consume the same normalized result; saved plan/preset JSON and identities remain unchanged.</summary>
@@ -348,10 +346,17 @@ public sealed class PuloniaResinCompatibilityTests
             var plan = Plan(Boss()); var before = PuloniaTaskJson.WritePlan(plan);
             var definition = Definition("solo.auto_boss");
             var built = await new PuloniaTaskBuilder(store).BuildAsync(plan, new PuloniaTaskBuildOptions { Definitions = [definition] });
-            var document = new PuloniaTaskPlanDocumentViewModel(plan, [], new PuloniaTaskClipboardService(), false);
+            var document = new PuloniaTaskPlanDocumentViewModel(plan, new PuloniaTaskClipboardService(), false);
             document.SetDefinitions([definition]);
             var node = document.EnumerateNodes().Single(n => n.Id == "tsk-resin");
-            Assert.True(JToken.DeepEquals(built.RootTask.Children[0].Parameters, document.GetOneDragonParameters(node)));
+            var executed = built.RootTask.Children[0].Parameters;
+            // The task editor shows resin before team expansion. The effective preview also shows the resolved team.
+            var editor = document.GetOneDragonParameters(node);
+            Assert.True(JToken.DeepEquals(executed["resin_usage"], editor["resin_usage"]));
+            document.SetCombatTeams(await store.LoadCombatTeamsAsync());
+            var displayed = new JObject(document.GetEffectiveParameterSources(node)
+                .Select(row => new JProperty(row.Name, JToken.Parse(row.Value))));
+            Assert.True(JToken.DeepEquals(executed, displayed), $"Built parameters: {executed}\nEditor preview: {displayed}");
             Assert.Equal("legacy-resin/pln-resin/tsk-root/tsk-resin", built.RootTask.Children[0].ParameterSources["resin_usage"]);
             Assert.Equal(before, PuloniaTaskJson.WritePlan(plan));
         }
@@ -369,7 +374,7 @@ public sealed class PuloniaResinCompatibilityTests
             var plan = Plan(new JObject { ["run_count"] = 5 }); var definition = Definition("solo.auto_boss");
             var ex = await Assert.ThrowsAsync<PuloniaTaskValidationException>(() => new PuloniaTaskBuilder(store).BuildAsync(plan,
                 new PuloniaTaskBuildOptions { Definitions = [definition] }));
-            var document = new PuloniaTaskPlanDocumentViewModel(plan, [], new PuloniaTaskClipboardService(), false);
+            var document = new PuloniaTaskPlanDocumentViewModel(plan, new PuloniaTaskClipboardService(), false);
             document.SetDefinitions([definition]);
             Assert.EndsWith(document.GetOneDragonConfigurationSummary(document.EnumerateNodes().Single(n => n.Id == "tsk-resin")), ex.Message);
         }
@@ -381,7 +386,7 @@ public sealed class PuloniaResinCompatibilityTests
     public void NodeSettings_ExplicitNewPolicyResolvesOldHoldWithoutChangingRawLegacyFields()
     {
         var plan = Plan(new JObject { ["run_count"] = 5 });
-        var document = new PuloniaTaskPlanDocumentViewModel(plan, [], new PuloniaTaskClipboardService(), false);
+        var document = new PuloniaTaskPlanDocumentViewModel(plan, new PuloniaTaskClipboardService(), false);
         document.SetDefinitions([Definition("solo.auto_boss")]);
         var node = document.EnumerateNodes().Single(n => n.Id == "tsk-resin");
         Assert.Contains("Missing legacy field", document.GetOneDragonConfigurationSummary(node));
@@ -392,8 +397,29 @@ public sealed class PuloniaResinCompatibilityTests
         Assert.False(preview.ContainsKey("run_count"));
     }
 
+    /// <summary>Use the schema-2 field names so the test exercises the real file loader.</summary>
+    private static JObject OldWeeklyBossPlan() => JObject.Parse("""
+        {
+          "schema_version": 2, "id": "pln-resin", "revision": 1, "name": "Weekly patrol",
+          "root_task": {
+            "id": "tsk-root", "name": "Patrol", "task_type": "group",
+            "children": [{
+              "id": "tsk-resin", "name": "Boss", "task_type": "solo.auto_boss", "preset_id": null,
+              "parameters": {
+                "specify_run_count": true, "run_count": 2,
+                "use_fragile_resin": false, "use_transient_resin": false,
+                "weekday_overrides": {
+                  "1": { "enabled": false },
+                  "2": { "run_count": 1 }
+                }
+              }
+            }]
+          }
+        }
+        """);
+
     /// <summary>Use the production resolver's empty-layer form for independent cases.</summary>
-    private static PuloniaParameterResolution Resolve(PuloniaTask task) => PuloniaParameterResolver.Resolve(task, Definition(task.TaskType), null, null, []);
+    private static PuloniaParameterResolution Resolve(PuloniaTask task) => PuloniaParameterResolver.Resolve(task, Definition(task.TaskType), [new(task, task.Id)]);
 
     /// <summary>A complete old Boss bag; tests remove or overwrite only the field under examination.</summary>
     private static JObject Boss() => new() { ["specify_run_count"] = true, ["run_count"] = 2, ["use_transient_resin"] = false, ["use_fragile_resin"] = false };
@@ -423,9 +449,6 @@ public sealed class PuloniaResinCompatibilityTests
 
     /// <summary>A detached leaf source with stable test identity.</summary>
     private static PuloniaTask TaskFor(string type, JObject values) => new() { Id = "tsk-resin", TaskType = type, Parameters = values };
-
-    /// <summary>Typed group or reference override for the same family.</summary>
-    private static PuloniaTaskParameterOverride Override(string type, JObject values) => new() { TaskType = type, Values = values };
 
     /// <summary>A synthetic plan requiring no external resources or account state.</summary>
     private static PuloniaTaskPlan Plan(JObject values) => new()

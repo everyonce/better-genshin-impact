@@ -1,4 +1,3 @@
-using BetterGenshinImpact.Pulonia.Remote;
 using System;
 using System.Buffers.Binary;
 using System.ComponentModel;
@@ -19,9 +18,11 @@ using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.Core.Script.Group;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Helpers;
+using BetterGenshinImpact.Pulonia.Services;
+using BetterGenshinImpact.Service.GameHosting;
 using BetterGenshinImpact.Service.Instance;
-using BetterGenshinImpact.ViewModel.Pages;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -44,8 +45,11 @@ public sealed partial class ExternalControlService : BackgroundService
     private const string OptInPath = "User/ExternalControl/enable-quest-control.json";
     private const string HeartbeatPath = "User/JsScript/ActOnePilot/controller-status.json";
 
-    private readonly InstanceService _instances;
+    private readonly InstanceBootstrap _instances;
     private readonly IServiceProvider _serviceProvider;
+
+    /// <summary>Shared with every command and Pulonia task admitted in this process.</summary>
+    private readonly WorkerActivity _workerActivity;
     private readonly ILogger<ExternalControlService> _logger;
     private readonly string _instanceNonce = Guid.NewGuid().ToString("N");
     private readonly Dictionary<Guid, CachedResponse> _responses = new();
@@ -71,12 +75,14 @@ public sealed partial class ExternalControlService : BackgroundService
     private bool _enabled;
 
     public ExternalControlService(
-        InstanceService instances,
+        WorkerActivity workerActivity,
+        InstanceBootstrap instances,
         IServiceProvider serviceProvider,
         ILogger<ExternalControlService> logger)
     {
         _instances = instances;
         _serviceProvider = serviceProvider;
+        _workerActivity = workerActivity;
         _logger = logger;
     }
 
@@ -351,29 +357,28 @@ public sealed partial class ExternalControlService : BackgroundService
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var retirement = _serviceProvider.GetRequiredService<WorkerRetirement>();
+            var current = _instances.Context.ToEndpoint();
+            var options = CommandLineOptions.Instance;
             var startInfo = ExternalControlRestart.Prepare(AppContext.BaseDirectory, Environment.ProcessId,
-                CommandLineOptions.Instance.AutomationMode, idleRestart);
+                current.AccountId, options.AutomationMode, idleRestart, options.SafeMode);
             var dispatcher = System.Windows.Application.Current?.Dispatcher;
             if (dispatcher is null || dispatcher.HasShutdownStarted)
             {
                 return ExternalControlResponse.Failure(requestId, "ui_unavailable", "BetterGI's task dispatcher is unavailable.");
             }
 
-            var replacement = await dispatcher.InvokeAsync(() =>
+            using var replacement = await dispatcher.InvokeAsync(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (idleRestart is not null)
-                {
-                    var runtime = _serviceProvider.GetRequiredService<BetterGenshinImpact.GameTask.Runtime.GameRuntimeService>();
-                    return _restartReservation.TryLaunch(() => ReserveIdleRuntimeRestart(runtime),
-                        () => ReleaseIdleRuntimeRestart(runtime),
-                        HasOtherRestartWork, () =>
-                        {
-                            cancellationToken.ThrowIfCancellationRequested();
-                            return Process.Start(startInfo);
-                        });
-                }
-                return IsRestartBusy() ? null : Process.Start(startInfo);
+                var runtime = _serviceProvider.GetRequiredService<GameRuntimeService>();
+                return _restartReservation.TryLaunch(() => ReserveIdleRuntimeRestart(runtime),
+                    () => ReleaseIdleRuntimeRestart(runtime),
+                    HasOtherRestartWork, () =>
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        return Process.Start(startInfo);
+                    });
             }, DispatcherPriority.Normal, cancellationToken).Task.ConfigureAwait(false);
             if (replacement is null)
             {
@@ -382,9 +387,19 @@ public sealed partial class ExternalControlService : BackgroundService
                     "busy",
                     "A BetterGI task became active before the replacement could be launched.");
             }
-            replacement.Dispose();
-
             _applicationRestarting = true;
+            try
+            {
+                retirement.Replacing(current, replacement);
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(exception, "Replacement started but could not be identified.");
+                return ExternalControlResponse.Failure(requestId, "successor_unverified",
+                    "The new child was launched, but its identity is unverified. Check its status before sending another command.")
+                    with { ShutdownAfterWrite = true };
+            }
+
             _logger.LogInformation("Started staged BetterGI replacement for request {RequestId}; shutdown follows response attempt", requestId);
             return new ExternalControlResponse
             {
@@ -411,18 +426,27 @@ public sealed partial class ExternalControlService : BackgroundService
     }
 
     /// <summary>Compose the existing runtime gate with remote pure/pending ownership before launch.</summary>
-    private static bool ReserveIdleRuntimeRestart(BetterGenshinImpact.GameTask.Runtime.GameRuntimeService runtime)
+    private bool ReserveIdleRuntimeRestart(GameRuntimeService runtime)
     {
         if (!runtime.TryReserveRestart()) return false;
-        if (PuloniaRemoteNodeHost.TryReserveRestart()) return true;
-        runtime.ReleaseRestartReservation();
-        return false;
+
+        var reserved = false;
+        try
+        {
+            reserved = _workerActivity.TryRetire(IsPuloniaQueueIdle);
+            return reserved;
+        }
+        finally
+        {
+            // Queue resolution can fail during shutdown. Keep the old runtime usable.
+            if (!reserved) runtime.ReleaseRestartReservation();
+        }
     }
 
     /// <summary>A failed launch releases exactly the two reservations acquired by this owner.</summary>
-    private static void ReleaseIdleRuntimeRestart(BetterGenshinImpact.GameTask.Runtime.GameRuntimeService runtime)
+    private void ReleaseIdleRuntimeRestart(GameRuntimeService runtime)
     {
-        try { PuloniaRemoteNodeHost.ReleaseRestartReservation(); }
+        try { _workerActivity.AbortRetirement(); }
         finally { runtime.ReleaseRestartReservation(); }
     }
 
@@ -430,15 +454,23 @@ public sealed partial class ExternalControlService : BackgroundService
     private bool IsRestartBusy() => _applicationRestarting || _restartReservation.BlocksAdmission
         || TaskControl.TaskSemaphore.CurrentCount == 0 || HasOtherRestartWork();
 
+    /// <summary>
+    /// The host registers one Pulonia service per process. An unknown queue
+    /// implementation cannot establish that its runs are safely checkpointed.
+    /// Resolve it at command time so startup order does not depend on this endpoint.
+    /// </summary>
+    private bool IsPuloniaQueueIdle() =>
+        _serviceProvider.GetService<IPuloniaTaskService>() is PuloniaTaskService { HasPendingRuns: false };
+
     /// <summary>Work that must remain absent even after the restart owns the task semaphore.</summary>
     private bool HasOtherRestartWork() =>
         IsOwnedTaskRunning()
-        || PuloniaRemoteNodeHost.HasActiveNodes
+        || _workerActivity.HasActiveWork || !IsPuloniaQueueIdle()
         || _agentStreamOwner.Snapshot().Running
         || _navigationResetOwner.Running
         || _navigationBaselineOwner.Running
         || _automationOperation is { IsCompleted: false }
-        || _serviceProvider.GetService<BetterGenshinImpact.GameTask.Runtime.GameRuntimeService>()?.IsStarting == true
+        || _serviceProvider.GetService<GameRuntimeService>()?.IsStarting == true
         || RunnerContext.Instance.IsContinuousRunGroup
         || _pilotState is "starting" or "running" or "stopping";
 
@@ -458,7 +490,7 @@ public sealed partial class ExternalControlService : BackgroundService
         {
             cancellationToken.ThrowIfCancellationRequested();
             var plan = ExternalControlRecovery.CreateValidatedRecoveryPlan(AppContext.BaseDirectory);
-            if (!_instances.TryGetConnectedRoot(out var root) || root is null)
+            if (!TryGetConnectedRoot(out var root) || root is null)
                 return ExternalControlResponse.Failure(requestId, "root_unavailable", "No verified connected root is available.");
             var rootSessionId = ExternalControlRecovery.GetRootSessionId(root, _instances.Context.WindowsSessionId);
             ExternalControlRecovery.Install(plan, rootSessionId);
@@ -482,7 +514,7 @@ public sealed partial class ExternalControlService : BackgroundService
             cancellationToken.ThrowIfCancellationRequested();
             var plan = ExternalControlRecovery.CreateValidatedRecoveryPlan(AppContext.BaseDirectory);
             ExternalControlRecovery.ValidateInstalled(plan);
-            if (!_instances.TryGetConnectedRoot(out var root) || root is null)
+            if (!TryGetConnectedRoot(out var root) || root is null)
                 return ExternalControlResponse.Failure(requestId, "root_unavailable", "No verified connected root is available. Use the installed recovery launcher.");
             var rootSessionId = ExternalControlRecovery.GetRootSessionId(root, _instances.Context.WindowsSessionId);
 
@@ -495,7 +527,7 @@ public sealed partial class ExternalControlService : BackgroundService
             var rootPlan = ExternalControlRecovery.CreateValidatedRecoveryPlan(Path.GetDirectoryName(rootPath)!);
             if (!string.Equals(Directory.GetParent(rootPlan.AppDirectory)?.Parent?.FullName,
                     Directory.GetParent(plan.AppDirectory)?.Parent?.FullName, StringComparison.OrdinalIgnoreCase)
-                || !_instances.TryGetConnectedRoot(out var latestRoot) || latestRoot is null || latestRoot.ProcessId != root.ProcessId
+                || !TryGetConnectedRoot(out var latestRoot) || latestRoot is null || latestRoot.ProcessId != root.ProcessId
                 || latestRoot.WindowsSessionId != rootSessionId || latestRoot.StartedAt != root.StartedAt
                 || IsRestartBusy())
                 throw new InvalidOperationException("The root identity or task state changed before host restart.");
@@ -585,9 +617,8 @@ public sealed partial class ExternalControlService : BackgroundService
                 // A request can time out while waiting in the dispatcher queue. Never let
                 // that abandoned request start the pilot later when the UI becomes free.
                 cancellationToken.ThrowIfCancellationRequested();
-                var scriptControl = _serviceProvider.GetRequiredService<ScriptControlViewModel>();
-                scriptControl.OnNavigatedTo();
-                var group = scriptControl.ScriptGroups.FirstOrDefault(item => item.Name == PilotGroupName);
+                var runner = _serviceProvider.GetRequiredService<ScriptGroupRunner>();
+                var group = runner.ReadAll().SingleOrDefault(item => item.Name == PilotGroupName);
                 if (!IsPinnedPilotGroup(group))
                 {
                     return new StartResult(null, null, "The ActOneRun group is missing or does not contain only the pinned ActOnePilot JavaScript project.");
@@ -598,8 +629,10 @@ public sealed partial class ExternalControlService : BackgroundService
                     return new StartResult(null, null, "A BetterGI task became active before the pilot could start.");
                 }
 
+                // Reading the group from disk may outlast the request.
+                cancellationToken.ThrowIfCancellationRequested();
                 var source = new CancellationTokenSource();
-                var executionTask = scriptControl.StartGroups([group!], requestToken: source.Token);
+                var executionTask = runner.RunAsync([group!], requestToken: source.Token);
                 return new StartResult(executionTask, source, null);
             }, DispatcherPriority.Normal, cancellationToken).Task.ConfigureAwait(false);
 
@@ -810,9 +843,11 @@ public sealed partial class ExternalControlService : BackgroundService
             HeartbeatAtUnixMs = heartbeat?.Heartbeat.HeartbeatAt,
             FrameId = heartbeat?.Heartbeat.FrameId,
             ActiveRequestId = heartbeat?.Heartbeat.ActiveRequestId,
+            SettledRequestId = heartbeat?.Heartbeat.GetSettledRequestId(
+                ownedTaskRunning && ownedHeartbeat && heartbeat.IsFresh && !_applicationRestarting),
             ScriptState = heartbeat?.Heartbeat.State,
             ScriptError = heartbeat?.Heartbeat.Error,
-            RootProcessId = _instances.TryGetConnectedRoot(out var root) ? root?.ProcessId : null,
+            RootProcessId = TryGetConnectedRoot(out var root) ? root?.ProcessId : null,
             RecoveryLauncherInstalled = _recoveryLauncherInstalled,
             HostRecoveryState = _hostRecoveryState
         }, cancellationToken);
@@ -1046,5 +1081,14 @@ public sealed partial class ExternalControlService : BackgroundService
         private static extern int GetSystemMetrics(int index);
 
         internal static bool IsRemoteDesktop() => GetSystemMetrics(SmRemoteSession) != 0;
+    }
+
+    /// <summary>The primary instance has no parent. Workers report only a currently connected and verified parent.</summary>
+    private bool TryGetConnectedRoot(out InstanceEndpoint? endpoint)
+    {
+        endpoint = null;
+        return !_instances.Context.IsRoot &&
+               _serviceProvider.GetService<RootProcessClient>() is { } client &&
+               client.TryGetConnectedRoot(out endpoint);
     }
 }

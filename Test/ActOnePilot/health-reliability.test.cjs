@@ -35,6 +35,22 @@ test('keep party portraits out of the interaction menu',async()=>{
     assert.equal((await adapterHealth({prompt:r})).hud.interact,visible);
   }
 });
+test('the two missing digits at the guild must agree with this frame’s health bar',async()=>{
+    const image={full:'15/4015',primary:'4015/4015',left:'4015',right:'4015',fillEdge:1111};
+    const {hud}=await adapterHealth(image);
+    assert.equal(hud.health?.current,4015);
+    assert.equal(hud.healthDiagnostic.decision,'scaled-and-fill-agree');
+    for(const change of [
+        {fillEdge:1080},{fillEdge:880},{fillEdge:1200},{fillEdge:undefined},
+        {full:'5/4015'},{full:'16/4015'},{left:'3015'},{right:'4016'}
+    ]) {
+        assert.equal((await adapterHealth({...image,...change})).hud.health,null,JSON.stringify(change));
+    }
+    const injured=await adapterHealth({...image,left:'15',primary:'15/4015',fillEdge:808});
+    assert.equal(injured.hud.health.current,15);
+    assert.equal(injured.hud.lowHealth,true);
+});
+
 test('require the measured green fill if full-screen OCR drops a leading HP digit',async()=>{
   const image={full:'959/4015',primary:'3959/4015',left:'3959',right:'4015',fillEdge:1109};
   const {hud}=await adapterHealth(image);

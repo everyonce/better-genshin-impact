@@ -69,7 +69,16 @@ foreach ($source in $sources) {
             -Destination (Join-Path $checkout 'src/config/teyvatFloorNameEn.json') -Force
     }
     Invoke-Checked 'npm' @('ci') $checkout
-    Invoke-Checked 'npm' $source.BuildCommand $checkout
+    # Vite gives inherited environment variables precedence over .env.single.
+    # A web build omits the native catalog and subscription methods entirely.
+    $priorMode = $env:VITE_MODE
+    try {
+        if ($source.Name -eq 'script-web') { $env:VITE_MODE = 'single' }
+        Invoke-Checked 'npm' $source.BuildCommand $checkout
+    }
+    finally {
+        if ($source.Name -eq 'script-web') { $env:VITE_MODE = $priorMode }
+    }
 
     $artifact = Join-Path $checkout $source.Artifact
     if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) {
@@ -79,3 +88,6 @@ foreach ($source in $sources) {
     Copy-Item -LiteralPath $artifact -Destination $source.Destination -Force
     Write-Host "Built $($source.Name): $($source.Destination)"
 }
+
+# Check the output with the same preflight as both release publishers.
+& (Join-Path $PSScriptRoot '../Scripts/copy-english-pages.ps1') -WebAssetsRoot (Join-Path $PSScriptRoot 'dist')

@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System;
 using System.IO;
 using System.Security.Cryptography;
@@ -14,6 +15,8 @@ using BetterGenshinImpact.GameTask.NavigationReset;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service.ChildSession;
+using BetterGenshinImpact.Service.GameHosting;
+using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Service.Interface;
 using Fischless.GameCapture;
 using Microsoft.Extensions.DependencyInjection;
@@ -49,6 +52,38 @@ public sealed partial class ExternalControlService
     /// <summary>Start/attach Genshin only within an explicitly automated, actual RDP child.</summary>
     public void BeginAutomatedGameStart()
     {
+        var desktop = RequireAutomatedGameStart();
+        _ = StartAutomationOperation("starting_game", "game_ready", TimeSpan.FromSeconds(60), async token =>
+        {
+            var service = _serviceProvider.GetRequiredService<GameRuntimeService>();
+            var runtime = desktop ? await service.StartDesktopAutomationAsync(token) : await service.StartAsync(token);
+            token.ThrowIfCancellationRequested();
+            if (runtime is null) throw new InvalidOperationException("The configured Genshin game could not be launched or attached.");
+        });
+    }
+
+    /// <summary>Honor an explicit game verb on a legacy worker shortcut once the control endpoint is running.</summary>
+    internal void StartFromWorkerShortcut()
+    {
+        try
+        {
+            BeginAutomatedGameStart();
+        }
+        catch (InvalidOperationException exception)
+        {
+            // An active start owns its status and cancellation. Do not duplicate or supersede it.
+            if (_automationOperation is not { IsCompleted: false })
+            {
+                _automationState = "failed";
+                _automationError = exception.Message;
+            }
+            _logger.LogWarning(exception, "The worker declined the startup command.");
+        }
+    }
+
+    /// <summary>Admit startup only on the idle RDP worker before marking this operation active.</summary>
+    private bool RequireAutomatedGameStart()
+    {
         ThrowIfRestartReserved();
         if (AutomationTargetError("startChildGame", CommandLineOptions.Instance.AutomationMode,
                 _instances.Context.IsRoot, IsRemoteChildTarget()) is { } error)
@@ -59,13 +94,27 @@ public sealed partial class ExternalControlService
         // Only explicit idle startup may request foreground; active owners must never be refocused.
         if (desktop && IsRestartBusy())
             throw new InvalidOperationException("Stop active tasks before automated DesktopDc startup.");
-        StartAutomationOperation("starting_game", "game_ready", TimeSpan.FromSeconds(60), async token =>
+        return desktop;
+    }
+
+    /// <summary>
+    /// Admit the authenticated host request on the worker's UI thread, then
+    /// wait until this account has entered the game or that operation fails.
+    /// </summary>
+    internal async Task OpenAutomatedGameAsync(string? switchTo, CancellationToken ct)
+    {
+        var outcome = await Application.Current.Dispatcher.InvokeAsync(() =>
         {
-            var service = _serviceProvider.GetRequiredService<GameRuntimeService>();
-            var runtime = desktop ? await service.StartDesktopAutomationAsync(token) : await service.StartAsync(token);
-            token.ThrowIfCancellationRequested();
-            if (runtime is null) throw new InvalidOperationException("The configured Genshin game could not be launched or attached.");
-        });
+            ct.ThrowIfCancellationRequested();
+            var desktop = RequireAutomatedGameStart();
+            return StartAutomationOperation("starting_game", "game_ready", TimeSpan.FromSeconds(75), token =>
+                _serviceProvider.GetRequiredService<GameEntryService>().OpenAsync(switchTo, desktop, token), ct);
+        }).Task.Unwrap().ConfigureAwait(false);
+
+        if (outcome is not null)
+        {
+            ExceptionDispatchInfo.Throw(outcome);
+        }
     }
 
     /// <summary>Dispatch fast control requests; long connection/start/stop work is polled through status.</summary>
@@ -89,7 +138,7 @@ public sealed partial class ExternalControlService
                     var child = _serviceProvider.GetRequiredService<ChildSessionService>();
                     switch (request.Command)
                     {
-                        case "startChildSession": child.BeginAutomationStart(request.ChildStartupMode); break;
+                        case "startChildSession": child.BeginAutomationStart(request.ChildStartupMode, request.ChildAccountId); break;
                         case "cancelChildStart": child.CancelAutomationStart(); break;
                         case "minimizeChildSession": child.MinimizeWindow(); break;
                         case "showChildSession": child.ShowWindow(); break;
@@ -151,7 +200,7 @@ public sealed partial class ExternalControlService
         if (IsRestartBusy()) throw new InvalidOperationException("Stop active tasks and wait for lifecycle completion before changing capture mode.");
         var runtime = _serviceProvider.GetRequiredService<GameRuntimeService>();
         var config = _serviceProvider.GetRequiredService<IConfigService>();
-        StartAutomationOperation("changing_capture", "game_ready", TimeSpan.FromSeconds(60), token =>
+        _ = StartAutomationOperation("changing_capture", "game_ready", TimeSpan.FromSeconds(60), token =>
             CaptureModeSwitch.ReattachAsync(mode,
                 mode == CaptureModes.DesktopDc ? config.Get().WgcV2ReadbackMode : readbackMode ?? "blocking",
                 sourceRetention, conversion, desktopDcSourcePolicy, TaskControl.TaskSemaphore, runtime.StopAsync,
@@ -171,16 +220,21 @@ public sealed partial class ExternalControlService
     }
 
     /// <summary>One bounded operation with generation-aware final status; no request timeout leaves untracked work.</summary>
-    private void StartAutomationOperation(string initialState, string completedState, TimeSpan timeout,
-        Func<CancellationToken, Task> operation)
+    private Task<Exception?> StartAutomationOperation(string initialState, string completedState, TimeSpan timeout,
+        Func<CancellationToken, Task> operation, CancellationToken ct = default)
     {
         ThrowIfRestartReserved();
         _automationCancellation?.Dispose();
-        _automationCancellation = new CancellationTokenSource(timeout);
+        _automationCancellation = ct.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(ct)
+            : new CancellationTokenSource();
+        _automationCancellation.CancelAfter(timeout);
         var generation = ++_automationGeneration;
         _automationState = initialState;
         _automationError = null;
-        _automationOperation = RunAutomationOperationAsync(operation, _automationCancellation.Token, generation, completedState);
+        var outcome = RunAutomationOperationAsync(operation, _automationCancellation.Token, generation, completedState);
+        _automationOperation = outcome;
+        return outcome;
     }
 
     /// <summary>Block lifecycle admission before cancellation or runtime side effects after restart commitment.</summary>
@@ -190,8 +244,8 @@ public sealed partial class ExternalControlService
             throw new InvalidOperationException("This instance has committed to restart; no lifecycle operation was admitted.");
     }
 
-    /// <summary>Observe lifecycle failures and return them through status instead of blocking modal startup UI.</summary>
-    private async Task RunAutomationOperationAsync(Func<CancellationToken, Task> operation,
+    /// <summary>Observe lifecycle failures and return them to both status readers and callers waiting for account entry.</summary>
+    private async Task<Exception?> RunAutomationOperationAsync(Func<CancellationToken, Task> operation,
         CancellationToken token, int generation, string completedState)
     {
         try
@@ -203,16 +257,20 @@ public sealed partial class ExternalControlService
             // The operation owns cancellation of its underlying work. Keep tracking it
             // until cleanup completes instead of abandoning it at an outer timeout.
             await ExternalControlLifecycleScheduler.RunAsync(dispatcher, operation, token);
-            if (generation == _automationGeneration) _automationState = completedState;
+            if (generation != _automationGeneration)
+                return new OperationCanceledException(I18nService.Instance.Translate("有更新的启动请求，本次启动已取消。"));
+            _automationState = completedState;
+            return null;
         }
         catch (Exception exception)
         {
-            if (generation != _automationGeneration) return;
+            if (generation != _automationGeneration) return exception;
             _automationState = "failed";
             _automationError = exception is OperationCanceledException
                 ? "Lifecycle operation was cancelled or exceeded its deadline."
                 : exception.GetBaseException().Message;
             _logger.LogWarning(exception, "Automated lifecycle operation failed");
+            return exception;
         }
     }
 
@@ -251,7 +309,8 @@ public sealed partial class ExternalControlService
             child.RefreshState();
             return current with { ChildSessionId = child.ChildSessionId, ChildConnectedState = child.ConnectedState,
                 ChildWindowMinimized = child.IsWindowMinimized, AutomationState = child.AutomationState,
-                ChildStartupMode = child.AutomationStartupMode, AutomationError = child.AutomationError };
+                ChildStartupMode = child.AutomationStartupMode, ChildAccountId = child.AutomationAccountId,
+                AutomationError = child.AutomationError };
         }, result, token);
     }
 

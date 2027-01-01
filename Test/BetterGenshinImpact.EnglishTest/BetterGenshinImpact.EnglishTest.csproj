@@ -13,9 +13,14 @@
     <Compile Include="..\BetterGenshinImpact.UnitTest\GameTaskTests\FakeSystemInfo.cs" Link="RuntimeFixtures\FakeSystemInfo.cs" />
     <Compile Include="..\BetterGenshinImpact.UnitTest\GameTaskTests\TestGameRuntime.cs" Link="RuntimeFixtures\TestGameRuntime.cs" />
     <None Include="..\..\BetterGenshinImpact\View\Pages\OneDragonFlowPage.xaml" Link="ValidationSources\OneDragonFlowPage.xaml" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\BetterGenshinImpact\View\Controls\PuloniaOneDragonParameterResources.xaml" Link="ValidationSources\PuloniaOneDragonParameterResources.xaml" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
     <PackageReference Include="xunit" Version="2.5.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" />
     <ProjectReference Include="..\..\BetterGenshinImpact\BetterGenshinImpact.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Fixtures\WarningWindows.png" LogicalName="WarningWindows.png" />
+    <EmbeddedResource Include="Fixtures\TrackerLandmarkViews.png" LogicalName="TrackerLandmarkViews.png" />
   </ItemGroup>
 </Project>

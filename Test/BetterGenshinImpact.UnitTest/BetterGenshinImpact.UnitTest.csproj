@@ -8,6 +8,7 @@
 
         <IsPackable>false</IsPackable>
         <IsTestProject>true</IsTestProject>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     </PropertyGroup>
 
     <ItemGroup>
@@ -31,6 +32,8 @@
 
     <ItemGroup>
       <Folder Include="Assets\AutoFight\" />
+      <None Update="Assets\MapMask\*.webp;Assets\MapMask\*.json" CopyToOutputDirectory="PreserveNewest" TargetPath="TestData\MapMask\%(Filename)%(Extension)" />
+      <None Include="..\..\BetterGenshinImpact\Resources\QuestVoice\auto-scene.json" Link="Resources\QuestVoice\auto-scene.json" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 
 </Project>

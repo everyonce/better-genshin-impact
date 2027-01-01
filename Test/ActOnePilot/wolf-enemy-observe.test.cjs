@@ -970,7 +970,7 @@ test('an early minimap measurement leaves the key release and ordinary observati
 test('the in-flight GPU pulse releases or renews only the existing native W',async()=>{
   const identity={session:'test',processId:1234,windowsSessionId:7,gameProcessId:5432,expectedUid:'123456789'};
   const target={map:'Teyvat',x:25,y:10},req={id:'pulse-test',objective:'Explore for Adventure Rank',requireMeasuredGround:true,waypoints:[target]};
-  for(const scenario of ['takeover','renew','abstain','duplicate','epoch','invalid','continuous','stop','focus','preselected','preexpiry','preempted','expired-ground']){
+  for(const observeForwardAdvice of [false,true]) for(const scenario of ['takeover','renew','abstain','duplicate','epoch','invalid','continuous','stop','focus','preselected','preexpiry','preempted','expired-ground']){
     const files={},inputs=[],base=2000000,epoch='a'.repeat(32),clock={inputs,tick};
     function offer(now,fields={}){
       const dt=now-base;
@@ -998,7 +998,7 @@ test('the in-flight GPU pulse releases or renews only the existing native W',asy
       }
       if(dt===50&&scenario==='focus')host.genshin.isGameForeground=false;
     }
-    await observeStep(undefined,'navigation',{...groundOptions(),request:req,adviser:{identity,files,clock,inspect:async(api,o)=>{
+    await observeStep(undefined,'navigation',{...groundOptions(),request:req,adviser:{identity:{...identity,observeForwardAdvice},files,clock,inspect:async(api,o)=>{
       const stream={frame:o,target,nativeMs:800,routeDeadline:base+800};
       const first=['preselected','preexpiry'].includes(scenario);
       if(first)offer(base,{capturedAtUnixMs:base,publishedAtUnixMs:base});
@@ -1023,6 +1023,19 @@ test('the in-flight GPU pulse releases or renews only the existing native W',asy
       assert.equal(key.finishedAt,r.keyUpAtUnixMs);assert.equal(r.actualHoldMs,elapsed);
       assert.equal(key.durationMs,r.appliedDeadlineUnixMs-r.keyDownAtUnixMs);
       const expected={takeover:75,renew:100,abstain:800,duplicate:75,epoch:75,invalid:800,continuous:800,stop:50,focus:50,preselected:75,preexpiry:650,preempted:85};
+      if(observeForwardAdvice){
+        // Identical key eligibility and STOP/focus behavior. Only the accepted
+        // model deadline changes from a physical control to a logged proposal.
+        assert.equal(ms,800);
+        assert.equal(elapsed,interrupt?expected[scenario]:r.nativeDeadlineUnixMs-r.keyDownAtUnixMs,scenario);
+        assert.equal(r.pulses.length,0);
+        const ids=r.observedPulses.map(p=>p.pipeFrameId);
+        assert.equal(new Set(ids).size,ids.length);
+        if(scenario==='renew'||scenario==='takeover')assert.ok(ids.length>0);
+        assert.equal(r.reason,interrupt?'interrupted':'native_deadline');
+        return;
+      }
+      assert.equal(Object.hasOwn(r,'observedPulses'),false);
       assert.equal(elapsed,expected[scenario],scenario);
       const count={takeover:1,renew:2,abstain:0,duplicate:1,epoch:1,invalid:0,continuous:30,stop:1,focus:1,preselected:2,preexpiry:0,preempted:0};
       assert.equal(r.pulses.length,count[scenario],scenario);

@@ -13,10 +13,27 @@ import unittest
 import p2p_replay_forward_sequential as runner
 
 
+# The original run read plain JSONL. The current loaders use the same
+# bounded reader as the preparer so they can read compressed recordings.
+# Substitute only that exact statement when checking historical hashes.
+ARCHIVE_READS = {
+    'p2p_replay_sensitivity.py': (
+        "            with open_recording_jsonl(Path(entry['path'])) as rows:\n"
+        "                payload[name] = [json.loads(x) for x in rows if x.strip()]",
+        "            payload[name] = [json.loads(x) for x in Path(entry['path']).read_text(encoding='utf-8').splitlines() if x.strip()]",
+    ),
+    'p2p_replay_forward_sequential.py': (
+        "            with open_recording_jsonl(path) as rows:\n"
+        "                payload[name] = [json.loads(line) for line in rows if line.strip()]",
+        "            payload[name] = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]",
+    ),
+}
+
+
 class PackageIdentityTests(unittest.TestCase):
     """Keep the executed numerical source distinct from portable orchestration."""
 
-    def test_validated_function_bodies_are_unchanged(self):
+    def test_numerical_source_matches_historical_hashes(self):
         folder = Path(runner.__file__).parent
         provenance = json.loads((folder/'historical-provenance.json').read_text(encoding='utf-8'))
         for filename, functions in provenance['unchangedSourceSegments'].items():
@@ -26,6 +43,10 @@ class PackageIdentityTests(unittest.TestCase):
             for name, expected in functions.items():
                 with self.subTest(filename=filename, name=name):
                     text = ast.get_source_segment(source, definitions[name])
+                    if name == 'load_case' and filename in ARCHIVE_READS:
+                        current, historical = ARCHIVE_READS[filename]
+                        self.assertEqual(text.count(current), 1)
+                        text = text.replace(current, historical)
                     self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), expected)
         sequential = 'p2p_replay_sequential_sensitivity.py'
         self.assertEqual(runner.base.digest(folder/sequential)['sha256'],
@@ -48,7 +69,7 @@ class PackageIdentityTests(unittest.TestCase):
             for name in ('p2p_replay_sensitivity.py', 'p2p_replay_sequential_sensitivity.py',
                          'p2p_replay_forward_sequential.py', 'historical-provenance.json'):
                 shutil.copyfile(Path(runner.__file__).parent/name, package/name)
-            for name in ('prepare_replay.py', 'prepare_replay_forward.py'):
+            for name in ('prepare_replay.py', 'prepare_replay_forward.py', 'policy_rgb_archive.py'):
                 shutil.copyfile(runner.base.TOOLS/name, tools/name)
             command = [sys.executable, '-c',
                        'import p2p_replay_forward_sequential as r; '

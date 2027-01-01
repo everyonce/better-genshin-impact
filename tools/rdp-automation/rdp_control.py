@@ -2120,6 +2120,11 @@ def main():
     upgrade.add_argument('--game-started-file-time', type=int, required=True)
     upgrade.add_argument('--job-dir', required=True)
     upgrade.add_argument('--timeout', type=int, default=180)
+    upgrade.add_argument('--rdp-process-handles', action='store_true',
+                         help='retain read-only game and worker handles through the existing RDP command runner')
+    upgrade.add_argument('--account-transition', nargs=6,
+                         metavar=('HOST_EXE', 'HOST_DLL', 'BOOTSTRAP_EXE', 'BOOTSTRAP_DLL', 'FINAL_EXE', 'FINAL_DLL'),
+                         help='pin six SHA-256 hashes for the one-time v1 to named-account upgrade')
     for command in ('status', 'resume-upgrade', 'start', 'ensure-child', 'cancel-start', 'start-game', 'start-agent', 'stop-agent', 'set-capture-mode', 'reset-navigation', 'run-navigation-baseline', 'minimize', 'show', 'exec', 'hot-replace'):
         item = sub.add_parser(command)
         item.add_argument('--process-id', type=int, required=command == 'resume-upgrade')

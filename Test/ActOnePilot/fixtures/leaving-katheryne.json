@@ -1,0 +1,507 @@
+{
+  "_note": "Recorded after saying goodbye. The 881 ms PNG write left the first camera view 1,115 ms old. BetterGI took the next view during the safety stop. Times are relative to the request. The account and session are test values.",
+  "request": {
+    "id": "turn-to-the-street",
+    "session": "guild-test-session",
+    "expectedFrameId": 229,
+    "createdAt": 1000,
+    "mission": "questStep",
+    "step": "explorationWaypointRelook",
+    "objective": "Explore for Adventure Rank",
+    "expectedUid": "123450678",
+    "waypoints": [
+      {
+        "map": "Teyvat",
+        "x": -920,
+        "y": 2237
+      }
+    ],
+    "deadlineMs": 5000,
+    "lookTowardGuildExit": true
+  },
+  "late": {
+    "session": "guild-test-session",
+    "frameId": 230,
+    "timestamp": 2295,
+    "ocr": [
+      {
+        "text": "的",
+        "x": 1740,
+        "y": 26,
+        "width": 53,
+        "height": 46
+      },
+      {
+        "text": "回",
+        "x": 240,
+        "y": 6,
+        "width": 72,
+        "height": 72
+      },
+      {
+        "text": "33 ms",
+        "x": 1800,
+        "y": 79,
+        "width": 91,
+        "height": 23
+      },
+      {
+        "text": "Lumina",
+        "x": 1678,
+        "y": 254,
+        "width": 89,
+        "height": 29
+      },
+      {
+        "text": "1",
+        "x": 1860,
+        "y": 266,
+        "width": 21,
+        "height": 19
+      },
+      {
+        "text": "Amber",
+        "x": 1688,
+        "y": 347,
+        "width": 73,
+        "height": 23
+      },
+      {
+        "text": "2",
+        "x": 1852,
+        "y": 349,
+        "width": 41,
+        "height": 35
+      },
+      {
+        "text": "Kaeya",
+        "x": 1663,
+        "y": 444,
+        "width": 86,
+        "height": 33
+      },
+      {
+        "text": "3",
+        "x": 1856,
+        "y": 443,
+        "width": 29,
+        "height": 27
+      },
+      {
+        "text": "Katheryne",
+        "x": 1211,
+        "y": 518,
+        "width": 165,
+        "height": 43
+      },
+      {
+        "text": "Lisa",
+        "x": 1716,
+        "y": 530,
+        "width": 49,
+        "height": 23
+      },
+      {
+        "text": "4",
+        "x": 1854,
+        "y": 534,
+        "width": 35,
+        "height": 29
+      },
+      {
+        "text": "Enter",
+        "x": 38,
+        "y": 1022,
+        "width": 117,
+        "height": 35
+      },
+      {
+        "text": "Q",
+        "x": 1804,
+        "y": 1026,
+        "width": 27,
+        "height": 27
+      },
+      {
+        "text": "123450678",
+        "x": 1726,
+        "y": 1044,
+        "width": 138,
+        "height": 34
+      },
+      {
+        "text": "UID:",
+        "x": 1688,
+        "y": 1054,
+        "width": 45,
+        "height": 17
+      },
+      {
+        "text": "F",
+        "x": 1107.3333333333333,
+        "y": 525,
+        "width": 22.333333333333332,
+        "height": 25.333333333333332
+      }
+    ],
+    "map": {
+      "x": -913.92578125,
+      "y": 2233.1708984375,
+      "map": "Teyvat",
+      "cameraAngle": 159.5
+    },
+    "hud": {
+      "foodQuantity": null,
+      "auto": false,
+      "climbing": false,
+      "groundControls": true,
+      "enemyBars": [],
+      "aerialBossVisible": false,
+      "aerialBoss": null,
+      "slimeTarget": null,
+      "tutorialStep": null,
+      "characterAcquired": null,
+      "dialogueReady": false,
+      "choice": false,
+      "journal": false,
+      "bigMap": false,
+      "objectiveChanged": false,
+      "health": {
+        "current": 4015,
+        "max": 4015
+      },
+      "healthOcr": [
+        "4015/4015"
+      ],
+      "healthDiagnostic": null,
+      "healthPct": 1,
+      "lowHealth": false,
+      "world": true,
+      "interact": true,
+      "objectives": [],
+      "enemyBarDiagnostic": {
+        "level": "any",
+        "candidates": 0,
+        "localReads": [],
+        "greenMask": null,
+        "contourCount": 6,
+        "redPixels": 6,
+        "rawCandidates": [],
+        "flameTips": [],
+        "fieldCandidates": [],
+        "solidCores": []
+      },
+      "enemyBarObservation": {
+        "version": 1,
+        "kind": "normal-ground-enemy-observation-v1",
+        "state": "clear",
+        "session": "guild-test-session",
+        "frameId": 230,
+        "capturedAt": 1180,
+        "reason": "no_bar_shaped_components",
+        "candidateCount": 0,
+        "acceptedCount": 0
+      },
+      "captureStamp": {
+        "session": "guild-test-session",
+        "frameId": 230,
+        "capturedAt": 1180,
+        "source": "game-capture-start"
+      }
+    },
+    "timings": {
+      "mapDiagnostic": null,
+      "captureMs": 3,
+      "ocrMs": 162,
+      "ocrFindMultiMs": 178,
+      "ocrReadCount": 4,
+      "fullOcrMs": 117,
+      "uidCropMs": null,
+      "reviveStockOcrMs": 0,
+      "healthOcrMs": 30,
+      "objectiveOcrMs": 15,
+      "controlOcrMs": 0,
+      "cooldownOcrMs": 0,
+      "spikeSurfaceMs": 0,
+      "levelPanelOcrMs": 0,
+      "interactionOcrMs": 0,
+      "objectiveSource": "crop",
+      "pngWriteMs": 881,
+      "pngWriteMode": "overlapped",
+      "pngScheduleMs": 2,
+      "pngWaitMs": 879,
+      "mapMs": 38,
+      "templateMapSource": "hud-image",
+      "totalMs": 1115,
+      "screenshotMs": {
+        "dispatch": 2.561,
+        "preflight": 2.876,
+        "encode": 145.3,
+        "lock": 0.015,
+        "rotation": 944.875,
+        "quota": 2.406,
+        "hash": 1.331,
+        "write": 1.407,
+        "register": 6.334,
+        "completion": 0.623
+      },
+      "retention": {
+        "readAhead": false,
+        "attempts": 1,
+        "ms": {
+          "path": 0.238,
+          "open": 0.254,
+          "verify": 939.264,
+          "mark": 0.027,
+          "close": 0.484,
+          "count": 2.219,
+          "save": 0.985
+        }
+      }
+    }
+  },
+  "next": {
+    "session": "guild-test-session",
+    "frameId": 231,
+    "timestamp": 3174,
+    "ocr": [
+      {
+        "text": "的",
+        "x": 1737,
+        "y": 24,
+        "width": 58,
+        "height": 50
+      },
+      {
+        "text": "回",
+        "x": 240,
+        "y": 6,
+        "width": 72,
+        "height": 72
+      },
+      {
+        "text": "33 ms",
+        "x": 1800,
+        "y": 79,
+        "width": 91,
+        "height": 23
+      },
+      {
+        "text": "Lumina",
+        "x": 1678,
+        "y": 254,
+        "width": 89,
+        "height": 29
+      },
+      {
+        "text": "1",
+        "x": 1860,
+        "y": 266,
+        "width": 21,
+        "height": 19
+      },
+      {
+        "text": "Amber",
+        "x": 1688,
+        "y": 347,
+        "width": 73,
+        "height": 23
+      },
+      {
+        "text": "2",
+        "x": 1852,
+        "y": 349,
+        "width": 41,
+        "height": 35
+      },
+      {
+        "text": "Kaeya",
+        "x": 1663,
+        "y": 444,
+        "width": 86,
+        "height": 33
+      },
+      {
+        "text": "3",
+        "x": 1856,
+        "y": 443,
+        "width": 29,
+        "height": 27
+      },
+      {
+        "text": "日",
+        "x": 1094,
+        "y": 518,
+        "width": 57,
+        "height": 41
+      },
+      {
+        "text": "Katheryne",
+        "x": 1211,
+        "y": 517,
+        "width": 166,
+        "height": 47
+      },
+      {
+        "text": "Lisa",
+        "x": 1716,
+        "y": 530,
+        "width": 49,
+        "height": 23
+      },
+      {
+        "text": "4",
+        "x": 1854,
+        "y": 534,
+        "width": 35,
+        "height": 29
+      },
+      {
+        "text": "Enter",
+        "x": 38,
+        "y": 1022,
+        "width": 117,
+        "height": 35
+      },
+      {
+        "text": "Q",
+        "x": 1804,
+        "y": 1026,
+        "width": 27,
+        "height": 27
+      },
+      {
+        "text": "123450678",
+        "x": 1726,
+        "y": 1044,
+        "width": 138,
+        "height": 34
+      },
+      {
+        "text": "UID:",
+        "x": 1688,
+        "y": 1054,
+        "width": 45,
+        "height": 17
+      }
+    ],
+    "map": {
+      "x": -913.92578125,
+      "y": 2233.1708984375,
+      "map": "Teyvat",
+      "cameraAngle": 159.5
+    },
+    "hud": {
+      "foodQuantity": null,
+      "auto": false,
+      "climbing": false,
+      "groundControls": true,
+      "enemyBars": [],
+      "aerialBossVisible": false,
+      "aerialBoss": null,
+      "slimeTarget": null,
+      "tutorialStep": null,
+      "characterAcquired": null,
+      "dialogueReady": false,
+      "choice": false,
+      "journal": false,
+      "bigMap": false,
+      "objectiveChanged": false,
+      "health": {
+        "current": 4015,
+        "max": 4015
+      },
+      "healthOcr": [
+        "4015/4015"
+      ],
+      "healthDiagnostic": null,
+      "healthPct": 1,
+      "lowHealth": false,
+      "world": true,
+      "interact": false,
+      "objectives": [],
+      "enemyBarDiagnostic": {
+        "level": "any",
+        "candidates": 0,
+        "localReads": [],
+        "greenMask": null,
+        "contourCount": 6,
+        "redPixels": 6,
+        "rawCandidates": [],
+        "flameTips": [],
+        "fieldCandidates": [],
+        "solidCores": []
+      },
+      "enemyBarObservation": {
+        "version": 1,
+        "kind": "normal-ground-enemy-observation-v1",
+        "state": "clear",
+        "session": "guild-test-session",
+        "frameId": 231,
+        "capturedAt": 2941,
+        "reason": "no_bar_shaped_components",
+        "candidateCount": 0,
+        "acceptedCount": 0
+      },
+      "captureStamp": {
+        "session": "guild-test-session",
+        "frameId": 231,
+        "capturedAt": 2941,
+        "source": "game-capture-start"
+      }
+    },
+    "timings": {
+      "mapDiagnostic": {
+        "mode": "local-ground-match",
+        "anchorFrameId": 230
+      },
+      "captureMs": 3,
+      "ocrMs": 177,
+      "ocrFindMultiMs": 176,
+      "ocrReadCount": 3,
+      "fullOcrMs": 129,
+      "uidCropMs": null,
+      "reviveStockOcrMs": 0,
+      "healthOcrMs": 28,
+      "objectiveOcrMs": 20,
+      "controlOcrMs": 0,
+      "cooldownOcrMs": 0,
+      "spikeSurfaceMs": 0,
+      "levelPanelOcrMs": 0,
+      "interactionOcrMs": 0,
+      "objectiveSource": "crop",
+      "pngWriteMs": 3,
+      "pngWriteMode": "overlapped",
+      "pngScheduleMs": 3,
+      "pngWaitMs": 0,
+      "mapMs": 38,
+      "templateMapSource": "hud-image",
+      "totalMs": 233,
+      "screenshotMs": {
+        "dispatch": 3.294,
+        "preflight": 2.256,
+        "encode": 112.328,
+        "lock": 0.019,
+        "rotation": 10.971,
+        "quota": 3.199,
+        "hash": 1.621,
+        "write": 2.269,
+        "register": 3.243,
+        "completion": 0.952
+      },
+      "retention": {
+        "readAhead": false,
+        "attempts": 1,
+        "ms": {
+          "path": 0.276,
+          "open": 0.31,
+          "verify": 4.211,
+          "mark": 0.026,
+          "close": 0.505,
+          "count": 2.866,
+          "save": 1.259
+        }
+      }
+    }
+  }
+}

@@ -60,13 +60,6 @@ public partial class ScriptGroupConfigViewModel : ObservableObject, IViewModel
     [ObservableProperty]
     private bool _enableShellConfig;
     [ObservableProperty]
-    private ObservableCollection<KeyValuePair<string, string>> _onlyPickEliteDropsSource  = new()
-    {
-        new KeyValuePair<string, string>("Closed", "关闭功能"),
-        new KeyValuePair<string, string>("AllowAutoPickupForNonElite", "非精英允许自动拾取"),
-        new KeyValuePair<string, string>("DisableAutoPickupForNonElite", "非精英关闭自动拾取")
-    };    
-    [ObservableProperty]
     private ObservableCollection<KeyValuePair<RecoverTiming, string>> _recoverTimingSource = new()
     {
         new KeyValuePair<RecoverTiming, string>(RecoverTiming.AnyWaypoint, "任何路径点"),
@@ -98,12 +91,12 @@ public partial class ScriptGroupConfigViewModel : ObservableObject, IViewModel
     // 玛薇卡在车上禁用冲刺：仅当角色为 自动/玛薇卡 时显示
     public bool IsDisableSprintVisible => IsHurryOnMwkOrAuto;
 
-    // 切人步行：仅当角色为 自动 或实际应用了该选项的角色（玛薇卡/希诺宁）时显示
-    public bool IsSwitchToWalkVisible => PathingConfig.HurryOnAvatar is "自动" or "玛薇卡" or "希诺宁";
+    // 切人步行：仅当角色为 自动 或实际应用了该选项的角色（玛薇卡/希诺宁/安娜丝塔夏）时显示
+    public bool IsSwitchToWalkVisible => PathingConfig.HurryOnAvatar is "自动" or "玛薇卡" or "希诺宁" or "安娜丝塔夏";
 
     // 接近停车距离：仅当角色为 自动 或存在接近停车逻辑的角色（闲云/法尔伽无此逻辑）时显示
     public bool IsApproachStopDistanceVisible => PathingConfig.HurryOnAvatar is "自动"
-        or "玛薇卡" or "希诺宁" or "桑多涅" or "恰斯卡" or "伊法" or "流浪者" or "夜兰";
+        or "玛薇卡" or "希诺宁" or "桑多涅" or "恰斯卡" or "伊法" or "流浪者" or "夜兰" or "安娜丝塔夏";
 
     private void OnPathingConfigPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {

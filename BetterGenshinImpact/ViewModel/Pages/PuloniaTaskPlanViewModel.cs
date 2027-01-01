@@ -1,3 +1,4 @@
+using BetterGenshinImpact.Service.I18n;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -11,26 +12,29 @@ using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.Pulonia.Executors;
 using BetterGenshinImpact.Pulonia.Models;
 using BetterGenshinImpact.Pulonia.Services;
+using BetterGenshinImpact.Service.ChildSession;
 using BetterGenshinImpact.View.Windows;
 using BetterGenshinImpact.View.Windows.Pulonia;
+using BetterGenshinImpact.ViewModel.Combat;
 using BetterGenshinImpact.ViewModel.Pages.Pulonia;
 using BetterGenshinImpact.ViewModel.Windows.Pulonia;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using GongSolutions.Wpf.DragDrop;
+using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.ViewModel.Pages;
 
 /// <summary>
 /// “任务计划”页面视图模型，组织计划列表选择、树编辑命令、跨计划复制和拖拽。
-/// 文档集合、加载、自动保存、资源检查与运行提交由共用的编辑会话负责。
+/// 文档集合、加载、自动保存、仓库同步与运行提交由共用的编辑会话负责。
 /// </summary>
 public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
 {
     /// <summary>独立任务注册表；新增与编辑弹窗据此优先使用独立任务的专属设置界面，为空时只使用通用设置卡片。</summary>
     private readonly SoloTaskRegistry? _soloTaskRegistry;
 
-    /// <summary>高级设置中公共设置与采集 CD 表单的入口；为空时这两类表单不可用。</summary>
+    /// <summary>共享设置、路线 CD 与运行预览窗口的入口；为空时这些窗口不可用。</summary>
     private readonly IPuloniaTaskSettingsDialogs? _settingsDialogs;
 
     /// <summary>首次加载结果是否已经显示，后续进入页面不再覆盖最近操作结果。</summary>
@@ -40,6 +44,15 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
     /// 与新一条龙页共用的编辑会话。
     /// </summary>
     public PuloniaPlanEditingSession Session { get; }
+
+    /// <summary>计划的默认战斗队伍选择，与新一条龙页共用同一组件。</summary>
+    public PuloniaDefaultCombatTeamViewModel DefaultCombatTeam { get; }
+
+    /// <summary>计划的“完成后”设置，与新一条龙页共用同一组件。</summary>
+    public PuloniaPlanCompletionViewModel Completion { get; } = new();
+
+    /// <summary>战斗队伍目录与窗口入口；测试直接构造时为空。</summary>
+    private readonly ICombatTeamService? _combatTeams;
 
     /// <summary>
     /// 当前选中的计划文档。
@@ -63,7 +76,7 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
     /// 页面底部的最近操作结果。
     /// </summary>
     [ObservableProperty]
-    private string _statusMessage = "在任务列表中右键添加任务；所有修改都会自动保存。";
+    private string _statusMessage = "使用工具栏“添加”或在任务列表中右键添加任务；所有修改都会自动保存。";
 
     /// <summary>
     /// 普通任务计划列表，即编辑会话中的普通计划集合。
@@ -110,16 +123,24 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
     /// <param name="history">计划内执行记录。</param>
     /// <param name="triggerHost">调度宿主；为空时只显示触发配置。</param>
     /// <param name="soloTaskRegistry">独立任务注册表。</param>
-    /// <param name="settingsDialogs">公共设置与采集 CD 表单入口。</param>
+    /// <param name="settingsDialogs">公共设置、路线 CD 与运行预览窗口入口。</param>
+    /// <param name="windows">“管理账号”窗口入口；为空时“查看路线 CD”不可用。</param>
+    /// <param name="combatTeams">战斗队伍目录与窗口入口；测试直接构造时为空。</param>
+    /// <param name="desktop">桌面分身，设置定时时提醒能否自动登录；测试直接构造时为空。</param>
     public PuloniaTaskPlanViewModel(PuloniaPlanEditingSession session, PuloniaTaskHistoryViewModel history,
         PuloniaTaskTriggerHost? triggerHost = null, SoloTaskRegistry? soloTaskRegistry = null,
-        IPuloniaTaskSettingsDialogs? settingsDialogs = null)
+        IPuloniaTaskSettingsDialogs? settingsDialogs = null, IPuloniaWindowService? windows = null,
+        ICombatTeamService? combatTeams = null, ChildSessionService? desktop = null)
     {
         Session = session;
+        _combatTeams = combatTeams;
+        DefaultCombatTeam = new PuloniaDefaultCombatTeamViewModel(combatTeams);
         History = history;
         _soloTaskRegistry = soloTaskRegistry;
         _settingsDialogs = settingsDialogs;
-        TriggerSettings = new PuloniaPlanTriggersViewModel(session, triggerHost);
+        _windows = windows;
+        TriggerSettings = new PuloniaPlanTriggersViewModel(session, triggerHost, desktop);
+        StartOptions = new PuloniaPlanStartViewModel(session, (accounts, mode) => RunPlanAsync(SelectedDocument, accounts, mode));
         // 能力定义在服务建立后不再变化，菜单只需生成一次
         AddTaskMenu = PuloniaTaskMenuBuilder.Build(session.TaskService.Definitions);
         SoloTaskMenu = PuloniaTaskMenuBuilder.BuildSoloTaskMenu(session.TaskService.Definitions);
@@ -130,31 +151,44 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
     }
 
     /// <summary>
-    /// 进入页面时加载计划（首次）并设置当前计划的记录范围，开始定期检查资源；再次进入保留内存草稿。
+    /// 进入页面时加载计划（首次）并设置当前计划的记录范围；再次进入保留内存草稿。
     /// </summary>
     public override async Task OnNavigatedToAsync()
     {
-        // 在首次异步加载前登记资源检查，避免加载期间离开后又启动后台监控。
-        var ct = Session.StartResourceMonitor(this);
-        try
-        {
-            await InitializeAsync();
-            ct.ThrowIfCancellationRequested();
-            History.PlanFilterId = SelectedDocument?.Id;
-            await History.RefreshAsync();
-            await Session.RefreshResourceVersionsAsync(ct);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            // 离开页面或关闭窗口时取消版本检查，不弹出错误也不重新创建监控。
-        }
+        // 任务树的路线 CD 标记只在本页可见时计算并每分钟刷新
+        Session.StartCooldownMonitor(this);
+        await InitializeAsync();
+        // “管理账号”窗口请求打开的计划：加载完成后选中；本页显示期间收到新的请求时立即选中
+        Session.OpenPlanRequested -= OnOpenPlanRequested;
+        Session.OpenPlanRequested += OnOpenPlanRequested;
+        OnOpenPlanRequested(this, EventArgs.Empty);
+        // 每次进入都重新读取账号列表；本页显示期间随“管理账号”窗口的保存更新
+        Session.AccountService.AccountsChanged -= OnAccountsChanged;
+        Session.AccountService.AccountsChanged += OnAccountsChanged;
+        Session.AccountService.CurrentAccountChanged -= OnAccountsChanged;
+        Session.AccountService.CurrentAccountChanged += OnAccountsChanged;
+        await StartOptions.RefreshAsync();
+        History.PlanFilterId = SelectedDocument?.Id;
+        await History.RefreshAsync();
+        // 计划加载完成后读取各账号的完成记录并计算任务树的路线 CD 标记
+        await Session.ReloadCooldownsAsync();
     }
 
-    /// <summary>离开页面时停止本页的资源检查，不改变已经保存的计划或历史。</summary>
+    /// <summary>离开页面时停止本页的定时刷新，不改变已经保存的计划或历史。</summary>
     public override Task OnNavigatedFromAsync()
     {
-        Session.StopResourceMonitor(this);
+        Session.StopCooldownMonitor(this);
+        Session.OpenPlanRequested -= OnOpenPlanRequested;
+        Session.AccountService.AccountsChanged -= OnAccountsChanged;
+        Session.AccountService.CurrentAccountChanged -= OnAccountsChanged;
         return base.OnNavigatedFromAsync();
+    }
+
+    /// <summary>选中其他界面请求打开的计划；请求的是一条龙配置时保留给新一条龙页。</summary>
+    private void OnOpenPlanRequested(object? sender, EventArgs e)
+    {
+        if (Session.TakeOpenPlanRequest(Session.Documents) is { } requested)
+            SelectedDocument = requested;
     }
 
     /// <summary>
@@ -187,18 +221,22 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
     }
 
     /// <summary>
-    /// 新建计划并加入自动保存队列。
+    /// 填写名称后新建计划，加入自动保存队列；取消时不创建。
     /// </summary>
     [RelayCommand]
     private void NewPlan()
     {
+        // 预填不重名的默认名称
         var baseName = "新任务计划";
         var suffix = 1;
-        var name = baseName;
-        while (Documents.Any(document => document.Name == name))
-            name = baseName + " " + ++suffix;
+        var defaultName = baseName;
+        while (Documents.Any(document => document.Name == defaultName))
+            defaultName = baseName + " " + ++suffix;
+        var name = PromptDialog.Prompt(I18nService.Instance.Translate("请输入计划名称。"), I18nService.Instance.Translate("新建任务计划"), defaultName).Trim();
+        if (string.IsNullOrWhiteSpace(name))
+            return;
         SelectedDocument = Session.CreatePlanDocument(name);
-        StatusMessage = "已新建计划。";
+        StatusMessage = $"已新建计划“{name}”。";
     }
 
     /// <summary>
@@ -209,7 +247,7 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
     {
         if (document is null)
             return;
-        var name = PromptDialog.Prompt("请输入新的计划名称。", "重命名任务计划", document.Name).Trim();
+        var name = PromptDialog.Prompt(I18nService.Instance.Translate("请输入新的计划名称。"), I18nService.Instance.Translate("重命名任务计划"), document.Name).Trim();
         if (string.IsNullOrWhiteSpace(name) || name == document.Name)
             return;
         SelectedDocument = document;
@@ -235,7 +273,7 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
     {
         if (!TryGetInsertionPoint(targetNode, out var document, out var parent, out var index))
             return;
-        var name = PromptDialog.Prompt("请先填写分组名称；取消不会创建占位节点。", "添加分组", "新分组").Trim();
+        var name = PromptDialog.Prompt(I18nService.Instance.Translate("请先填写分组名称；取消不会创建占位节点。"), I18nService.Instance.Translate("添加分组"), "新分组").Trim();
         if (string.IsNullOrWhiteSpace(name))
             return;
         document.InsertNode(new PuloniaTask { Name = name, TaskType = "group" }, parent, index);
@@ -268,7 +306,7 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
         {
             // 3. 有参数的独立任务按插入位置的继承值打开新增弹窗，确认后才写入计划
             var viewModel = new PuloniaSoloTaskCreationDialogViewModel(definition, _soloTaskRegistry,
-                document.PreviewEffectiveParameters(task, parent));
+                document.PreviewEffectiveParameters(task, parent), planTeamId: document.CombatTeamId);
             if (PuloniaSoloTaskCreationDialog.Show(viewModel, Application.Current.MainWindow) is not { } created)
                 return;
             task = created;
@@ -281,51 +319,59 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
     /// 在指定节点位置新增地图追踪任务。
     /// </summary>
     [RelayCommand]
-    private void AddPathingTask(PuloniaTaskNodeViewModel? targetNode)
-        => AddTask(targetNode, "pathing");
+    private Task AddPathingTask(PuloniaTaskNodeViewModel? targetNode)
+        => AddTaskAsync(targetNode, "pathing");
 
     /// <summary>
     /// 在指定节点位置新增 JS 脚本任务。
     /// </summary>
     [RelayCommand]
-    private void AddJavascriptTask(PuloniaTaskNodeViewModel? targetNode)
-        => AddTask(targetNode, "javascript");
+    private Task AddJavascriptTask(PuloniaTaskNodeViewModel? targetNode)
+        => AddTaskAsync(targetNode, "javascript");
 
     /// <summary>
     /// 在指定节点位置新增录制回放任务。
     /// </summary>
     [RelayCommand]
-    private void AddKeyMouseTask(PuloniaTaskNodeViewModel? targetNode)
-        => AddTask(targetNode, "keymouse");
+    private Task AddKeyMouseTask(PuloniaTaskNodeViewModel? targetNode)
+        => AddTaskAsync(targetNode, "keymouse");
 
     /// <summary>
     /// 在指定节点位置新增 Shell 任务。
     /// </summary>
     [RelayCommand]
-    private void AddShellTask(PuloniaTaskNodeViewModel? targetNode)
-        => AddTask(targetNode, "shell");
-
-    /// <summary>
-    /// 在指定节点位置新增进程内 C# 任务。
-    /// </summary>
-    [RelayCommand]
-    private void AddCSharpTask(PuloniaTaskNodeViewModel? targetNode)
-        => AddTask(targetNode, "csharp");
+    private Task AddShellTask(PuloniaTaskNodeViewModel? targetNode)
+        => AddTaskAsync(targetNode, "shell");
 
     /// <summary>
     /// 按类型在显式目标节点处建立叶子任务。
     /// </summary>
-    private void AddTask(PuloniaTaskNodeViewModel? targetNode, string taskType)
+    private async Task AddTaskAsync(PuloniaTaskNodeViewModel? targetNode, string taskType)
     {
         if (targetNode is null)
             return;
-        var creation = PuloniaTaskCreationDialog.Show(Session.TaskService.Definitions, Session.ResourceCatalog, taskType,
-            owner: Application.Current.MainWindow);
-        if (creation is null
-            || !TryGetInsertionPoint(targetNode, out var document, out var parent, out var index))
+        // 1. 选择资源和常用运行选项；JS 脚本使用独立的画廊窗口
+        var creation = taskType == "javascript"
+            ? PuloniaJavaScriptTaskCreationDialog.Show(Session.TaskService.Definitions, Session.ResourceCatalog,
+                Application.Current.MainWindow)
+            : PuloniaTaskCreationDialog.Show(Session.TaskService.Definitions, Session.ResourceCatalog, taskType,
+                owner: Application.Current.MainWindow);
+        if (creation is null)
             return;
-        document.InsertNode(creation.Task, parent, index);
-        StatusMessage = $"已添加任务“{creation.Task.Name}”。";
+        var task = creation.Task;
+
+        // 2. JS 项目声明了 settings_html 或 settings_ui 时，与独立任务一致在添加后弹出设置窗口；取消则不添加
+        var resourceBaseDirectory = Session.TaskService.Definitions
+            .FirstOrDefault(definition => definition.TaskType == task.TaskType)?.ResourceBaseDirectory;
+        if (!await PuloniaJavaScriptTaskCreationSettings.EditAsync(creation, resourceBaseDirectory,
+                basicFormEdited: false, Application.Current.MainWindow))
+            return;
+
+        // 3. 确认后才一次插入任务树
+        if (!TryGetInsertionPoint(targetNode, out var document, out var parent, out var index))
+            return;
+        document.InsertNode(task, parent, index);
+        StatusMessage = $"已添加任务“{task.Name}”。";
     }
 
     /// <summary>
@@ -348,6 +394,37 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
         if (dialog.ShowDialog() == true)
             StatusMessage = $"已保存“{node.Name}”的配置。";
     }
+
+    /// <summary>
+    /// 打开节点（含计划根）的共享设置窗口；修改即时生效并向下传播，能力不使用共享设置的叶子不打开。
+    /// </summary>
+    [RelayCommand]
+    private void EditNodeSharedSettings(PuloniaTaskNodeViewModel? node)
+    {
+        if (node is null || _settingsDialogs is null)
+            return;
+        if (node.IsLeaf && node.Document.GetSharedSettingUsage(node).Keys is not { Count: > 0 })
+        {
+            StatusMessage = $"“{node.Name}”这类任务不使用共享设置，请在“编辑配置”中修改任务参数。";
+            return;
+        }
+        SelectedDocument = node.Document;
+        _settingsDialogs.EditSharedSettings(new PuloniaSharedSettingsEditorViewModel(
+            new PuloniaNodeSharedSettingsTarget(node), Session, _settingsDialogs));
+    }
+
+    /// <summary>打开计划级共享设置（计划根节点），会传给计划中的全部任务。</summary>
+    [RelayCommand]
+    private void EditPlanSharedSettings(PuloniaTaskPlanDocumentViewModel? document)
+    {
+        if ((document ?? SelectedDocument) is not { } target)
+            return;
+        EditNodeSharedSettings(target.RootNode);
+    }
+
+    /// <summary>打开战斗队伍管理，选中当前计划的默认队伍。</summary>
+    [RelayCommand]
+    private void ManageCombatTeams() => _combatTeams?.ManageTeams(SelectedDocument?.CombatTeamId);
 
     /// <summary>
     /// 新增对其他计划的引用节点，不复制目标计划内容；目标计划之后的修改会同步生效。
@@ -378,7 +455,7 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
         if (Session.WouldCreatePlanReferenceCycle(sourceDocument, referencePlan))
         {
             StatusMessage = $"不能引用“{referencePlan.Name}”：两个计划会互相引用。";
-            await ThemedMessageBox.ErrorAsync(StatusMessage, "无法引用任务计划");
+            await ThemedMessageBox.ErrorAsync(StatusMessage, I18nService.Instance.Translate("无法引用任务计划"));
             return;
         }
 
@@ -407,22 +484,22 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
     {
         var clipboard = Session.Clipboard;
         if (!TryGetInsertionPoint(targetNode, out var document, out var parent, out var index)
-            || !clipboard.TryCreatePaste(out var source, out var pasted, out var effectiveParameters)
+            || !clipboard.TryCreatePaste(out var source, out var pasted, out var effectiveParameters, out var outerSettings)
             || source is null || pasted is null)
             return;
 
         if (document.HasPasteInheritanceDifference(source, pasted, effectiveParameters, parent))
         {
             var result = await ThemedMessageBox.ShowAsync(
-                $"复制内容来自“{clipboard.SourcePlanName}”，目标位置的父组继承会改变部分有效参数。\n\n" +
-                "选择“是”：把复制时已有的有效值写入新节点；目标位置额外继承项仍保留。\n" +
-                "选择“否”：使用目标位置的继承结果。\n选择“取消”：不粘贴。",
-                "粘贴时发现配置差异", MessageBoxButton.YesNoCancel,
+                string.Format(I18nService.Instance.Translate("复制内容来自“{0}”，目标位置继承的共享设置会改变部分有效设置。\n\n"), clipboard.SourcePlanName) +
+                I18nService.Instance.Translate("选择“是”：保留复制时的有效设置，不同的项写在粘贴的节点上。\n") +
+                I18nService.Instance.Translate("选择“否”：使用目标位置的继承结果。\n选择“取消”：不粘贴。"),
+                I18nService.Instance.Translate("粘贴时发现设置差异"), MessageBoxButton.YesNoCancel,
                 ThemedMessageBox.MessageBoxIcon.Question, MessageBoxResult.Cancel);
             if (result == MessageBoxResult.Cancel)
                 return;
             if (result == MessageBoxResult.Yes)
-                PuloniaTaskPlanDocumentViewModel.PreserveCopiedEffectiveParameters(source, pasted, effectiveParameters);
+                document.PreserveCopiedSettings(pasted, outerSettings, parent);
         }
 
         document.InsertNode(pasted, parent, index);
@@ -490,7 +567,9 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
             || dropInfo.TargetItem is not PuloniaTaskNodeViewModel target
             || !TryResolveDropTarget(source, target, dropInfo.InsertPosition, out var parent, out var index))
             return;
-        source.Document.MoveNode(source, parent, index);
+        // 跨父节点移动可能改变继承的共享设置，有变化时显示非模态提示
+        var settingsChange = source.Document.MoveNodeTrackingSettings(source, parent, index);
+        ShowMoveSettingsNotice(settingsChange);
         StatusMessage = $"已移动“{source.Name}”。";
     }
 
@@ -504,12 +583,20 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
         History.PlanFilterId = newValue?.Id;
         NotifyCommandStates();
         TriggerSettings.Document = newValue;
+        DefaultCombatTeam.SetDocument(newValue);
+        Completion.SetDocument(newValue);
+        // 移动提示只针对当时的计划，切换计划后不再保留
+        ShowMoveSettingsNotice(null);
     }
 
     /// <summary>
     /// 会话内文档变化时刷新粘贴与列表命令。
     /// </summary>
     private void OnSessionDocumentChanged(object? sender, EventArgs e) => NotifyCommandStates();
+
+    /// <summary>账号列表或当前账号变化（可能来自后台线程）后更新“开始”的账号选择。</summary>
+    private void OnAccountsChanged(object? sender, EventArgs e)
+        => Application.Current?.Dispatcher.InvokeAsync(StartOptions.RefreshAsync);
 
     /// <summary>
     /// 会话忙碌状态变化后同步页面属性和命令。
@@ -603,11 +690,15 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
     /// </summary>
     private void NotifyCommandStates()
     {
+        // 文档的选中变化也经由此处通知，工具栏目标随之刷新
+        NotifyToolbarTargets();
         OnPropertyChanged(nameof(CanPaste));
         OnPropertyChanged(nameof(CanAddPlanReference));
         OnPropertyChanged(nameof(CanRunPlan));
         AddPlanReferenceCommand.NotifyCanExecuteChanged();
         RunPlanCommand.NotifyCanExecuteChanged();
+        PreviewRunCommand.NotifyCanExecuteChanged();
+        ShowRouteCooldownsCommand.NotifyCanExecuteChanged();
         CopyPlanCommand.NotifyCanExecuteChanged();
         DeletePlanCommand.NotifyCanExecuteChanged();
     }

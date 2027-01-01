@@ -78,11 +78,36 @@ class NumberedReleaseTests(unittest.TestCase):
         self.register('-SourceRevision','b'*40,'-SdkVersion',self.stamp['sdk'],success=False)
         self.assertEqual(json.loads(self.manifest.read_bytes()),manifest)
 
+    @staticmethod
+    def write_page(path, local=True):
+        script = """
+            const bridge = chrome.webview.hostObjects.repoWebBridge;
+            Promise.all([bridge.GetRepoJson(), bridge.GetSubscribedScriptPaths()]);
+        """ if local else ""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'<html lang="en"><script>{script}</script></html>', encoding='utf8')
+
+    def test_reject_online_script_page_before_creating_a_release(self):
+        dist = self.root/'dist'
+        output = self.root/'portable'
+        self.write_page(dist/'Map/Editor/index.html')
+        self.write_page(dist/'Web/ScriptRepo/index.html', local=False)
+        copy_pages = REGISTER.parents[2]/'Build/Scripts/copy-english-pages.ps1'
+        result = subprocess.run(
+            [POWERSHELL, '-NoProfile', '-File', str(copy_pages),
+             '-WebAssetsRoot', str(dist), '-OutputDirectory', str(output)],
+            capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('cannot read the local script repository', ' '.join(result.stderr.split()))
+        self.assertFalse(output.exists())
+
     def test_english_publisher_calls_registration_only_for_numbered_exports(self):
         repo=self.root/'fixture-repo'
         script=repo/'Build/Scripts/publish-english.ps1'
         script.parent.mkdir(parents=True)
         shutil.copyfile(REGISTER.parents[2]/'Build/Scripts/publish-english.ps1',script)
+        installer = script.with_name('copy-english-pages.ps1')
+        shutil.copyfile(REGISTER.parents[2]/'Build/Scripts'/installer.name, installer)
         helper=repo/'tools/rdp-automation'/REGISTER.name
         helper.parent.mkdir(parents=True)
         shutil.copyfile(REGISTER,helper)
@@ -91,7 +116,10 @@ class NumberedReleaseTests(unittest.TestCase):
                      'Build/EnglishWeb/dist/Web/ScriptRepo/index.html'):
             path=repo/name
             path.parent.mkdir(parents=True,exist_ok=True)
-            path.touch()
+            if path.suffix == '.html':
+                self.write_page(path)
+            else:
+                path.touch()
         web=repo/'Build/EnglishWeb'
         for name in ('README.md','source.json','build.ps1','floor-names.json','floor-name-notes.md','patches','licenses'):
             (web/name).touch()
@@ -123,6 +151,10 @@ function global:FakeDotNet {
             self.assertEqual(result.returncode,0,result.stderr)
             manifest=output.parent/'build-manifest.json'
             self.assertTrue((output/'Build-Source.json').is_file())
+            # Both numbered and portable exports must include the pages at their real WebView paths.
+            for relative in ('Map/Editor/index.html', 'Web/ScriptRepo/index.html'):
+                self.assertTrue((output/'Assets'/relative).is_file())
+            self.assertTrue((output/'English-Web-Source/source.json').is_file())
             if name=='portable':
                 self.assertFalse(manifest.exists())
                 continue

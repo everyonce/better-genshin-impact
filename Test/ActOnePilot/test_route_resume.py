@@ -275,6 +275,17 @@ def controller_scene(kind='world', objective='Defeat the nearby hilichurls', *, 
     return value
 
 
+def measured_guild_fragments():
+    """Red highlights recorded while facing the obstructed street from Katheryne."""
+    return [
+        dict(x=1586.5, y=533.5, width=7, height=13, rectangularity=0),
+        dict(x=1449, y=473, width=8, height=8, rectangularity=0.07142857142857142),
+        dict(x=1461.5, y=486.5, width=5, height=5, rectangularity=0),
+        dict(x=1456.5, y=480.5, width=5, height=5, rectangularity=0.03125),
+        dict(x=1162, y=614.5, width=2, height=3, rectangularity=1),
+    ]
+
+
 def record_ground_scan(source):
     """Represent the same-frame measurement produced by an explicit native ground observation."""
     stamp = dict(session=source['session'], frameId=source['frameId'], capturedAt=source['timestamp'])
@@ -1048,19 +1059,97 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 }
                 self.assertEqual(calls, expected[case], report.get('reason'))
 
+    def test_turn_toward_camp_if_the_gate_reset_brings_red_roofs_into_view(self):
+        """Require independent scans on both sides of the yaw before walking."""
+        target = dict(map='Teyvat', x=-1148, y=2193)
+        self.route.update(waypoints=[target], objective=route_tool.EXPLORATION_OBJECTIVE)
+        field = controller_scene(objective='')
+        field['hud']['objectives'] = []
+        field['map'].update(x=-1120.65, y=2190.83, cameraAngle=178.5)
+        camp = copy.deepcopy(field)
+        camp['map']['cameraAngle'] = 250.5
+        step = 'explorationWaypointRelook'
+
+        for fault in (None, 'took damage', 'warning', 'repeated capture', 'unverified heading'):
+            with self.subTest(fault=fault):
+                self.progress = Path(self.temp.name)/f'gate-skyline-{fault}.json'
+                reset = dict(mission='questStep', source=field, frames=3, result=dict(
+                    dx=0, gateVerifiedAfterReset=False, awaitSettledView=True,
+                    measuredClear=False, postScan='ambiguous'))
+                yaw = dict(mission='questStep', source=camp, frames=3, result=dict(
+                    turnedTowardTowerRoad=fault != 'unverified heading',
+                    dx=750, viewChanged=True, measuredClear=True, postScan='clear'))
+                park = dict(mission='questStep', source=controller_scene('inventory'), result=dict(pausedInventory=True))
+                pilot = ReplayPilot(self.clock, [reset, yaw, park, dict(mission='navigation', pending=True)], source=field)
+                replay = pilot.execute
+                facing_city, reset_at = False, None
+
+                def execute(mission, source, fields, *args, **kwargs):
+                    nonlocal facing_city, reset_at
+                    out = replay(mission, source, fields, *args, **kwargs)
+                    current, hud = pilot.source['frameId'], pilot.source['hud']
+                    stamp = hud.get('captureStamp')
+                    if fields.get('step') == step:
+                        record_ground_scan(pilot.source)
+                        out['observation'] = copy.deepcopy(pilot.source)
+                        stamp = hud['captureStamp']
+                        captured = stamp['capturedAt']
+                        turn = out['receipt']['details']['result']
+                        turn.update(step=step, waypoint=target, turnSent=True, frameId=current,
+                                    capturedAt=captured, sourceFrameId=source['frameId']+2)
+                        facing_city = turn['dx'] == 0
+                        if facing_city:
+                            reset_at = captured
+
+                    if facing_city:
+                        hud['enemyBarObservation'].update(state='ambiguous', candidateCount=1, acceptedCount=0,
+                                                          reason='unanchored_bar_shaped_components')
+                        hud['enemyBarDiagnostic'] = dict(fieldCandidates=[
+                            dict(x=1414, y=230.5, width=24, height=7, rectangularity=.42)])
+                        if fault == 'warning':
+                            hud['hostileDirectionArrow'] = dict(side='left')
+                        if fault == 'took damage':
+                            hud['health']['current'] -= 1
+                        if fault == 'repeated capture' and mission == 'observe':
+                            stamp['capturedAt'] = reset_at
+                        out['observation'] = copy.deepcopy(pilot.source)
+                    return out
+
+                pilot.execute = execute
+                self.run_controller(pilot)
+                expected = ['observe', step]
+                if fault is None:
+                    expected.extend(['observe', step, 'observe', 'worldInventory', 'observe', 'navigation'])
+                elif fault == 'repeated capture':
+                    expected.append('observe')
+                elif fault == 'unverified heading':
+                    expected.extend(['observe', step])
+                self.assertEqual([q.get('step', q['mission']) for q in pilot.calls], expected)
+                if expected.count(step) == 2:
+                    second = [q for q in pilot.calls if q.get('step') == step][-1]
+                    self.assertIs(second.get('lookTowardTowerRoad'), True)
+
     def test_gate_reset_requires_a_verified_view_before_walking(self):
         target = dict(map='Teyvat', x=-1148, y=2193)
         self.route.update(waypoints=[target], objective=route_tool.EXPLORATION_OBJECTIVE)
         field = controller_scene(objective='')
         field['map'].update(x=-1120.63, y=2190.83, cameraAngle=355)
-        # native reset verified, first tracker reading, next reading (if requested)
+        # Independent tracker readings at half-second intervals. The last
+        # two cases exercise a persistent fragment and SIREN's flickering G.
+        quest = ['Talk to Kaeya']
         cases = [
-            (True, [], None), (False, [], None), (True, ['Talk to Kaeya'], None),
-            (True, ['F'], ['F']), (True, ['D'], []), (True, ['D'], ['Talk to Kaeya']),
-            (True, ['D'], 'stale'), (True, ['D'], 'warning'),
+            (False, []),
+            (True, [[]]),
+            (True, [quest]),
+            (True, [['D'], []]),
+            (True, [['D'], quest]),
+            (True, [['D'], 'stale']),
+            (True, ['warning']),
+            (True, [['F']] * 4),
+            (True, [['G'], ['G'], []]),
         ]
-        for case, (verified, later, reread) in enumerate(cases):
-            with self.subTest(verified=verified, later=later, reread=reread):
+        for case, (verified, readings) in enumerate(cases):
+            with self.subTest(verified=verified, readings=readings):
                 self.progress = Path(self.temp.name)/f'gate-{case}.json'
                 result = dict(step='explorationWaypointRelook', waypoint=target, turnSent=True,
                               gateVerifiedAfterReset=verified, postScan='clear')
@@ -1074,31 +1163,33 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 first = {}
 
                 def execute(mission, source, fields, deadline, save_pending, **kwargs):
+                    if mission == 'observe':
+                        self.clock.advance(.49)  # replay adds 20 ms
                     out = replay(mission, source, fields, deadline, save_pending, **kwargs)
                     if fields.get('step') == 'explorationWaypointRelook':
                         receipt = out['receipt']['details']['result']
                         receipt.update(sourceFrameId=source['frameId']+2, frameId=pilot.source['frameId'],
                                        capturedAt=pilot.source['timestamp'])
-                    if mission == 'observe' and len(pilot.calls) == 3:
-                        pilot.source['hud']['objectives'] = later
-                        if reread == 'warning':
-                            pilot.source['hud']['hostileDirectionArrow'] = True
-                        first.update(pilot.source['hud']['captureStamp'])
-                    if mission == 'observe' and len(pilot.calls) == 4 and reread is not None:
-                        pilot.source['hud']['objectives'] = reread if isinstance(reread, list) else []
-                        if reread == 'stale':
-                            pilot.source['hud']['captureStamp']['capturedAt'] = first['capturedAt']
+                    index = len(pilot.calls) - 3
+                    if mission == 'observe' and 0 <= index < len(readings):
+                        row = readings[index]
+                        hud = pilot.source['hud']
+                        hud['objectives'] = row if isinstance(row, list) else []
+                        if row == 'warning':
+                            hud.update(objectives=['D'], hostileDirectionArrow=True)
+                        if index == 0:
+                            first.update(hud['captureStamp'])
+                        if row == 'stale':
+                            hud['captureStamp']['capturedAt'] = first['capturedAt']
+                        out['observation'] = copy.deepcopy(pilot.source)
                     return out
 
                 pilot.execute = execute
                 self.run_controller(pilot)
                 actions = [q.get('step', q['mission']) for q in pilot.calls]
                 expected = ['observe', 'explorationWaypointRelook']
-                if verified:
-                    expected.append('observe')
-                if reread is not None and reread != 'warning':
-                    expected.append('observe')
-                if verified and (not later or reread == []):
+                expected.extend(['observe'] * len(readings))
+                if verified and readings[-1] == []:
                     expected.extend(['worldInventory', 'observe', 'navigation'])
                 self.assertEqual(actions, expected)
 
@@ -1130,6 +1221,248 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         self.run_controller(pilot)
         operations = [r.get('step', r['mission']) for r in pilot.calls if r['mission'] != 'observe']
         self.assertEqual(operations, ['explorationWaypointRelook'])
+
+    def test_keep_the_clear_view_on_a_guild_departure(self):
+        p = dict(map='Teyvat', x=-914.6, y=2232.63, cameraAngle=151)
+        image = dict(frameId=1150, map=p, hud=dict(enemyBarObservation=dict(state='clear')))
+        target = dict(map='Teyvat', x=-920, y=2237)
+
+        self.assertEqual(route_tool.plan_camera_look([], 0, image, target, False), {'lookTowardGuildExit': True})
+        p['cameraAngle'] = 324
+        self.assertIsNone(route_tool.plan_camera_look([], 0, image, target, False))
+
+    def test_look_along_the_tower_road_after_leveling_the_camera(self):
+        target = dict(map='Teyvat', x=-1148, y=2193)
+        scan = dict(state='clear')
+        player = dict(map='Teyvat', x=-1120.64, y=2190.83, cameraAngle=178.5)
+        image = dict(frameId=6, map=player, hud=dict(enemyBarObservation=scan))
+        looks = []
+
+        def choose():
+            return route_tool.plan_camera_look(looks, 0, image, target, False)
+
+        self.assertEqual(choose(), {})
+        image['frameId'] = 11
+        scan['state'] = 'ambiguous'
+        looks.append(dict(independentFrameId=11, waypointIndex=0, waypoint=target, resetAtGate=True))
+        turn = 'lookTowardTowerRoad'
+        self.assertEqual(choose(), {turn: True})
+
+        image['frameId'] = 16
+        looks.append(dict(independentFrameId=16, waypointIndex=0, waypoint=target, viewed=turn, exitErrorBefore=177))
+        self.assertIsNone(choose())
+        player['cameraAngle'] += 71
+        self.assertEqual(choose(), {turn: True})
+        player['x'] -= 5
+        self.assertIsNone(choose())
+
+    def test_finish_turning_from_the_booth_at_sunset(self):
+        target = dict(map='Teyvat', x=-920, y=2237)
+        image = dict(map=dict(map='Teyvat', x=-914.13, y=2233.32),
+                     hud=dict(enemyBarObservation=dict(state='ambiguous')))
+        history = []
+
+        def receipt(frame, **result):
+            return dict(waypointIndex=0, waypoint=target, independentFrameId=frame, **result)
+
+        def choose(frame, yaw, latest=None):
+            image['frameId'] = frame
+            image['map']['cameraAngle'] = yaw
+            looks = history if latest is None else [*history[:-1], dict(history[-1], **latest)]
+            return route_tool.plan_camera_look(looks, 0, image, target, False)
+
+        down = 'lookTowardGuildExit'
+        across = 'lookAcrossGuildStreet'
+
+        self.assertEqual(choose(6, 87), {})
+        history.append(receipt(11, centeredGuildCamera=True))
+        self.assertEqual(choose(11, 87), {down: True})
+        history.append(receipt(16, viewed=down, exitErrorBefore=119))
+        self.assertEqual(choose(16, 14), {down: True})
+        self.assertIsNone(choose(15, 14))
+        self.assertIsNone(choose(16, 87))
+        for invalid in (dict(waypoint={}), dict(viewed=None), dict(independentFrameId=None)):
+            self.assertIsNone(choose(16, 14, invalid))
+
+        # Even valid camera responses can't keep it searching indefinitely.
+        budget = list(history)
+        history.extend(receipt(i, viewed=down, exitErrorBefore=119) for i in (21, 26, 31))
+        self.assertIsNone(choose(31, 14))
+        history = budget
+
+        history.append(receipt(21, viewed=down, exitErrorBefore=46))
+        self.assertEqual(choose(21, 335), {across: True})
+        history.append(receipt(26, viewed=across))
+        self.assertIsNone(choose(26, 264))
+
+    def test_choose_the_view_from_the_guild_exit(self):
+        self.check_guild_exit(158.5, 230, 750, 'lookTowardGuildExit', 'turnedTowardGuildExit')
+        self.check_guild_exit(326, 260, -705, 'lookAcrossGuildStreet', 'turnedAcrossGuildStreet')
+
+    def test_keep_camera_progress_when_parking_before_first_stride(self):
+        """The first level view was clear, but the red trim returned at walk entry."""
+        target = dict(map='Teyvat', x=-920, y=2237)
+        self.route.update(waypoints=[target], objective=route_tool.EXPLORATION_OBJECTIVE)
+        field = controller_scene(objective='')
+        field['map'].update(x=-915.11, y=2233.67, cameraAngle=355.5)
+        field['hud']['enemyBarDiagnostic'] = dict(fieldCandidates=[
+            dict(x=1236.5, y=128.5, width=21, height=9, rectangularity=.1)])
+        center = dict(step='explorationWaypointRelook', waypoint=target, turnSent=True,
+                      centeredGuildCamera=True, postScan='clear', viewChanged=True)
+        halt = dict(status='stopped', reason='Travel view obscured before first step',
+                    nextWaypointIndex=0, pauseVerified=True,
+                    pauseProof=dict(verified=True, kind='inventory', session='route-session'))
+        script = [
+            dict(mission='questStep', source=field, frames=4, result=center),
+            dict(mission='navigation', status='failed', frames=4, result=halt,
+                 source=controller_scene('inventory'), pause_source=field),
+            dict(mission='questStep', source=field, result=dict(worldVisible=True)),
+            dict(mission='questStep', pending=True),
+        ]
+        pilot = self.reacquisition_pilot(['ambiguous', 'clear'] + ['ambiguous']*4, script)
+        pilot.supports_continuous_navigation = lambda _: True
+        pilot.source.update(copy.deepcopy(field))
+        replay = pilot.execute
+
+        def execute(mission, source, fields, *args, **kw):
+            before = source['frameId']
+            outcome = replay(mission, source, fields, *args, **kw)
+            if mission == 'navigation':
+                result = outcome['receipt']['details']['result']
+                result['fieldFrameId'] = before + 1
+                result['pauseProof'].update(sourceFrameId=before + 2, pauseFrameId=pilot.source['frameId'])
+            if fields.get('step') == 'explorationWaypointRelook':
+                outcome['receipt']['details']['result'].update(
+                    sourceFrameId=before+2, frameId=pilot.source['frameId'],
+                    capturedAt=pilot.source['timestamp'])
+            return outcome
+
+        pilot.execute = execute
+        report = self.run_controller(pilot, allow_field_combat=True, continuous_ground='world')
+        self.assertEqual(report['status'], 'pending', report.get('reason'))
+        look, next_look = [q for q in pilot.calls if q.get('step') == 'explorationWaypointRelook']
+        confirmed = report['explorationWaypointRelooks'][0]
+        self.assertNotIn('lookTowardGuildExit', look)
+        self.assertLess(confirmed['independentFrameId'], next_look['expectedFrameId'])
+        self.assertTrue(next_look.get('lookTowardGuildExit'))
+
+    def test_camera_collision_under_guild_awning(self):
+        """A clear but unchanged view can request one turn. Only progress permits departure."""
+        target = dict(map='Teyvat', x=-920, y=2237)
+        self.route.update(waypoints=[target], objective=route_tool.EXPLORATION_OBJECTIVE)
+        booth = controller_scene(objective='')
+        booth['map'].update(x=-914.25, y=2232.70, cameraAngle=165.5)
+        booth['hud']['interact'] = True
+
+        def turn(yaw, blocked):
+            view = copy.deepcopy(booth)
+            view['map']['cameraAngle'] = yaw
+            return dict(mission='questStep', source=view, frames=3, result=dict(
+                step='explorationWaypointRelook', waypoint=target, turnSent=True, dx=750, postScan='clear',
+                viewChanged=not blocked, measuredClear=not blocked, turnedTowardGuildExit=not blocked,
+                blockedAtGuildBooth=blocked))
+
+        for case in ('freed', 'still-blocked', 'no-marker', 'wrong-way', 'wrong-position',
+                     'same-frames', 'threat', 'ambiguous', 'foreign', 'low', 'stale', 'duplicate'):
+            with self.subTest(case=case):
+                self.progress = Path(self.temp.name) / (case + '.json')
+                failed = turn(167.5, True)
+                retry_view = case if case in ('threat', 'ambiguous', 'foreign', 'low', 'stale', 'duplicate') else 'clear'
+                if case == 'no-marker':
+                    failed['result'].pop('blockedAtGuildBooth')
+                elif case == 'wrong-way':
+                    failed['result']['dx'] = -750
+                elif case == 'wrong-position':
+                    failed['source']['map']['x'] += 2
+
+                success = turn(199.5, False)
+                followup = turn(167.5, True) if case == 'still-blocked' else success
+                pilot = self.reacquisition_pilot(['clear', retry_view, 'clear'],
+                                                 [failed, followup, dict(mission='questStep', pending=True)])
+                pilot.source.update(copy.deepcopy(booth))
+                replay = pilot.execute
+
+                def execute(mission, source, fields, *args, **kwargs):
+                    first = source['frameId']
+                    out = replay(mission, source, fields, *args, **kwargs)
+                    if fields.get('step') == 'explorationWaypointRelook':
+                        image = pilot.source
+                        record_ground_scan(image)
+                        out['observation'] = copy.deepcopy(image)
+                        out['receipt']['details']['result'].update(
+                            sourceFrameId=first+2, frameId=first if case == 'same-frames' else image['frameId'],
+                            capturedAt=image['timestamp'])
+                    return out
+
+                pilot.execute = execute
+                self.run_controller(pilot)
+                look = 'explorationWaypointRelook'
+                turns = [q.get('lookTowardGuildExit') for q in pilot.calls if q.get('step') == look]
+                actions = [q.get('step', q['mission']) for q in pilot.calls]
+                self.assertEqual(turns, [True, True] if case in ('freed', 'still-blocked') else [True], actions)
+                self.assertEqual('worldInventory' in actions, case == 'freed', actions)
+                if case == 'freed':
+                    self.assertEqual(actions[-5:], [look, 'observe', look, 'observe', 'worldInventory'])
+
+    def check_guild_exit(self, start_yaw, end_yaw, dx, option, confirmation):
+        target = dict(map='Teyvat', x=-920, y=2237)
+        self.route.update(waypoints=[target], objective=route_tool.EXPLORATION_OBJECTIVE)
+        booth = controller_scene(objective='')
+        booth['map'].update(x=-914.16, y=2233.36, cameraAngle=start_yaw)
+        patches = [dict(x=488, y=600.5, width=8, height=7, rectangularity=0)]
+        facing_street = option == 'lookAcrossGuildStreet'
+        if facing_street:
+            # These flecks failed the pitch heuristic on SIREN, although no
+            # fragment looked like a warning or a health bar.
+            patches = measured_guild_fragments()
+        booth['hud'].update(interact=True, enemyBarDiagnostic=dict(fieldCandidates=patches))
+
+        def look(scene, **turn):
+            return dict(mission='questStep', source=scene, frames=3, result=dict(
+                step='explorationWaypointRelook', waypoint=target, turnSent=True, **turn))
+
+        for mode in ('turned', 'failed-turn', 'missing-receipt'):
+            with self.subTest(mode=mode, camera=option):
+                self.progress = Path(self.temp.name) / (option + '-' + mode + '.json')
+                center = look(booth, centeredGuildCamera=True, postScan='ambiguous',
+                             viewChanged=False, awaitSettledView=True, measuredClear=False)
+                street = copy.deepcopy(booth)
+                street['hud'].update(interact=False, enemyBarDiagnostic=dict(fieldCandidates=[]))
+                if mode != 'failed-turn':
+                    street['map']['cameraAngle'] = end_yaw
+                yaw = look(street, dx=dx, viewChanged=True, postScan='clear')
+                if mode != 'missing-receipt':
+                    yaw['result'][confirmation] = True
+
+                # Requesting the inventory would be the next step on a clear street.
+                views = [center, yaw]
+                pilot = self.reacquisition_pilot(['ambiguous'] * len(views) + ['clear'],
+                                                 views + [dict(mission='questStep', pending=True)])
+                pilot.source.update(copy.deepcopy(booth))
+                replay = pilot.execute
+
+                def execute(mission, source, fields, *args, **kwargs):
+                    before = source['frameId']
+                    out = replay(mission, source, fields, *args, **kwargs)
+                    if mission == 'observe' and facing_street and pilot.source['hud'].get('interact'):
+                        # Our general replay fixture defaults to one component.
+                        pilot.source['hud']['enemyBarObservation']['candidateCount'] = len(patches)
+                        out['observation'] = copy.deepcopy(pilot.source)
+                    if fields.get('step') == 'explorationWaypointRelook':
+                        after = pilot.source
+                        out['receipt']['details']['result'].update(
+                            sourceFrameId=before+2, frameId=after['frameId'], capturedAt=after['timestamp'])
+                    return out
+
+                pilot.execute = execute
+                self.run_controller(pilot)
+                turns = [q for q in pilot.calls if q.get('step') == 'explorationWaypointRelook']
+                self.assertEqual([q.get(option) for q in turns], [None, True])
+                actions = [q.get('step', q['mission']) for q in pilot.calls]
+                if mode == 'turned':
+                    self.assertEqual(actions[-3:], ['explorationWaypointRelook', 'observe', 'worldInventory'])
+                else:
+                    self.assertEqual(actions[-1], 'explorationWaypointRelook')
 
     def test_can_request_a_camera_look_at_the_selected_guild_prompt(self):
         target = dict(map='Teyvat', x=-913.51, y=2232.67)
@@ -1778,39 +2111,51 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         desk = controller_scene(objective='')
         desk['map'].update(x=-914.6, y=2233, cameraAngle=156)
         desk['hud']['interact'] = True
-        for case in ('roof', 'arrow', 'away', 'still obscured'):
-            with self.subTest(case=case):
-                self.progress = Path(self.temp.name)/f'counter-{case}.json'
+        cases = ('roof', 'arrow', 'away', 'still obscured')
+        for case, late in ((c, t) for c in cases for t in (False, True)):
+            with self.subTest(case=case, late=late):
+                self.progress = Path(self.temp.name)/f'counter-{case}-{late}.json'
                 steps = [
                     dict(self.arrival(2, desk), frames=6),
                     dict(mission='questStep', source=desk, frames=4, result={}),
                     dict(self.arrival(1, desk), frames=4),
                     dict(mission='dialogue', source=desk, frames=4, result={}),
                 ]
+                if late:
+                    # The walk finished before the canopy entered view. Only
+                    # the camera and conversation remain.
+                    del steps[2]
+                    if case == 'still obscured':
+                        steps.insert(2, steps[1].copy())
                 pilot = ReplayPilot(self.clock, steps, source=controller_scene(objective=''))
                 pilot.supports_continuous_navigation = lambda _, guild=False: guild
                 native = pilot.execute
-                obscured = False
+                obscured = delay_until_stationary = False
 
                 def capture(mission, source, fields, *args):
-                    nonlocal obscured
+                    nonlocal obscured, delay_until_stationary
                     response = native(mission, source, fields, *args)
                     image, result = response['observation'], response['receipt']['details']['result']
                     record_ground_scan(image)
                     n, hud = image['frameId'], image['hud']
                     if mission == 'navigation':
-                        obscured = len(fields['waypoints']) > 1 or case == 'still obscured'
+                        obscured = not late and (len(fields['waypoints']) > 1 or case == 'still obscured')
+                        delay_until_stationary = late
                         result.update(worldArrival=dict(session=pilot.session, arrivalFrameId=n-2,
                                                         confirmedFrameId=n-1, waypoint=counter))
+                    if delay_until_stationary and mission == 'observe':
+                        obscured = True
+                        delay_until_stationary = False
                     if fields.get('step') == 'explorationWaypointRelook':
-                        obscured = False
+                        obscured = late and case == 'still obscured'
                         result.update(step=fields['step'], waypoint=counter, turnSent=True, viewChanged=True,
                                       loweredCityView=True, measuredClear=True, sourceFrameId=n-2,
                                       frameId=n-1, postScan='clear', capturedAt=image['timestamp']-1)
                     if obscured:
                         hud['enemyBarObservation'].update(state='ambiguous', reason='unanchored_bar_shaped_components',
                                                           candidateCount=1, acceptedCount=0)
-                        canopy = dict(x=452.5, y=440.5, width=5, height=5, rectangularity=.0625)
+                        canopy = (dict(x=480.5, y=462, width=5, height=4, rectangularity=1/24) if late else
+                                  dict(x=452.5, y=440.5, width=5, height=5, rectangularity=.0625))
                         hud['enemyBarDiagnostic'] = dict(fieldCandidates=[canopy])
                         if case == 'arrow':
                             hud['hostileDirectionArrow'] = True
@@ -1828,11 +2173,12 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 actions = [q.get('step', q['mission']) for q in pilot.calls]
 
                 retried = case in ('roof', 'still obscured')
-                self.assertEqual(path, [[stairs, counter], [counter]] if retried else [[stairs, counter]])
-                self.assertEqual(actions.count('explorationWaypointRelook'), int(retried))
+                self.assertEqual(path, [[stairs, counter], [counter]] if retried and not late else [[stairs, counter]])
+                expected_looks = 2 if late and case == 'still obscured' else int(retried)
+                self.assertEqual(actions.count('explorationWaypointRelook'), expected_looks)
                 self.assertEqual(actions.count('dialogue'), int(case == 'roof'))
                 self.assertEqual(report['status'] == 'arrived', case == 'roof', report['reason'])
-                if case == 'roof':
+                if case == 'roof' and not late:
                     self.assertGreater(report['worldArrival']['arrivalFrameId'], report['obscuredCounter']['interruptedAt'])
 
     def test_combat_on_contact_resumes_at_the_first_unfinished_waypoint(self):
@@ -2037,6 +2383,39 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 self.assertEqual(report['status'] == 'arrived', late < 3)
                 self.assertEqual(inputs, [] if late == 3 else [('navigation',images[-1])])
 
+    def replay_guild(self, pilot, *, before_greeting=None, after_farewell=None, on_observe=None):
+        """Supply native arrival and farewell receipts; let a test delay either handoff."""
+        pilot.supports_continuous_navigation = lambda _, guild=False: guild
+        native = pilot.execute
+
+        def visit(mission, *args):
+            if mission == 'dialogue' and before_greeting:
+                before_greeting(*args)
+            out = native(mission, *args)
+            frame = out['observation']
+            n = frame['frameId']
+            receipt = out['receipt']
+            record_ground_scan(frame)
+            receipt['timestamp'] = frame['timestamp']
+            if mission == 'navigation':
+                receipt['details']['result']['worldArrival'] = dict(
+                    session=pilot.session, arrivalFrameId=n-2, confirmedFrameId=n-1, waypoint=self.points[-1])
+            elif mission == 'dialogue':
+                receipt['details']['result'] = dict(
+                    status='completed', reason='world_returned', talkTo='Katheryne',
+                    interactionFrameId=n-2, greetingFrameId=n-1, worldFrameId=n)
+                frame['hud']['captureStamp']['capturedAt'] -= 460
+                frame['hud']['enemyBarObservation']['capturedAt'] -= 460
+                if after_farewell:
+                    after_farewell(n)
+            elif mission == 'observe' and on_observe:
+                on_observe(frame)
+            pilot.source = copy.deepcopy(frame)
+            return out
+
+        pilot.execute = visit
+        return self.run_controller(pilot, allow_dialogue=True, continuous_ground='world')
+
     def test_guild_walk_rechecks_a_late_farewell_before_leaving_the_counter(self):
         self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE, talkTo='Katheryne')
         field = controller_scene(objective='')
@@ -2048,41 +2427,24 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 pilot = ReplayPilot(self.clock, [
                     dict(self.arrival(3, end), frames=5), dict(mission='dialogue', source=end, frames=4)
                 ], source=field)
-                pilot.supports_continuous_navigation = lambda _, guild=False: guild
-                native = pilot.execute
                 farewell = None
 
-                def visit(mission, *args):
+                def after_farewell(n):
                     nonlocal farewell
-                    out = native(mission, *args)
-                    f = out['observation']
-                    n = f['frameId']
-                    if mission == 'navigation':
-                        out['receipt']['details']['result']['worldArrival'] = dict(
-                            session=pilot.session, arrivalFrameId=n-2, confirmedFrameId=n-1, waypoint=self.points[-1])
-                    if mission == 'dialogue':
-                        farewell = n
-                        out['receipt']['details']['result'] = dict(
-                            status='completed', reason='world_returned', talkTo='Katheryne',
-                            interactionFrameId=n-2, greetingFrameId=n-1, worldFrameId=n)
-                        if case != 'fresh':
-                            self.clock.advance(2 if case == 'older' else .711)
-                    if mission == 'observe' and farewell:
-                        if case == 'warning':
-                            f['hud']['hostileDirectionArrow'] = True
-                        if case == 'account':
-                            f['ocr'][0]['text'] = 'ID 000000002'
-                        if case == 'moved':
-                            f['map']['y'] += 8
-                    record_ground_scan(f)
-                    if mission == 'dialogue':
-                        f['hud']['captureStamp']['capturedAt'] -= 460
-                        f['hud']['enemyBarObservation']['capturedAt'] -= 460
-                    pilot.source = copy.deepcopy(f)
-                    return out
+                    farewell = n
+                    if case != 'fresh':
+                        self.clock.advance(2 if case == 'older' else .711)
 
-                pilot.execute = visit
-                report = self.run_controller(pilot, allow_dialogue=True, continuous_ground='world')
+                def on_observe(frame):
+                    if farewell:
+                        if case == 'warning':
+                            frame['hud']['hostileDirectionArrow'] = True
+                        if case == 'account':
+                            frame['ocr'][0]['text'] = 'ID 000000002'
+                        if case == 'moved':
+                            frame['map']['y'] += 8
+
+                report = self.replay_guild(pilot, after_farewell=after_farewell, on_observe=on_observe)
                 talk = report['conversation']
                 if case in ('fresh', 'late', 'older'):
                     self.assertEqual(report['status'], 'arrived', report.get('reason'))
@@ -2094,6 +2456,54 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 self.assertEqual([c['mission'] for c in pilot.calls if c['mission'] != 'observe'][:2],
                                  ['navigation', 'dialogue'])
                 self.assertEqual(sum(c['mission'] == 'dialogue' for c in pilot.calls), 1)
+
+    def test_unpublished_greeting_can_take_one_fresh_look_at_the_counter(self):
+        self.points[-1].update(x=-913.51, y=2232.67)
+        self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE, talkTo='Katheryne')
+        start = controller_scene(objective='')
+        desk = copy.deepcopy(start)
+        desk['map'].update(x=-914.043, y=2233.221)  # Recorded position after inventory closed.
+        for case in ('fresh', 'late', 'late twice', 'enemy', 'switched', 'hit', 'published'):
+            with self.subTest(case=case):
+                self.progress = Path(self.temp.name) / f'greeting-{case}.json'
+                pilot = ReplayPilot(self.clock, [
+                    dict(self.arrival(3, desk), frames=5),
+                    dict(mission='dialogue', source=desk, frames=4),
+                ], source=start)
+                attempts = []
+
+                def before_greeting(source, fields, deadline, save_pending):
+                    attempts.append(source['frameId'])
+                    if case == 'fresh' or (len(attempts) == 2 and case != 'late twice'):
+                        return
+                    if case == 'published':
+                        pilot.pending = dict(id='already-dispatched')
+                        save_pending(pilot.pending)
+                    self.clock.advance(1.01)
+                    route_tool.require_fresh_source(source, pilot.session, self.clock.milliseconds())
+
+                def on_observe(frame):
+                    if attempts:
+                        if case == 'enemy':
+                            frame['hud']['enemyBars'] = [dict(x=900)]
+                        if case == 'switched':
+                            frame['ocr'][0]['text'] = 'ID 000000002'
+                        if case == 'hit':
+                            frame['hud']['health']['current'] -= 1
+
+                report = self.replay_guild(pilot, before_greeting=before_greeting, on_observe=on_observe)
+
+                expected = ('arrived' if case in ('fresh', 'late') else
+                            'pending' if case == 'published' else 'stopped')
+                self.assertEqual(report['status'], expected, report.get('reason'))
+                if case == 'fresh':
+                    self.assertNotIn('arrivalRefresh', report)
+                if case in ('late', 'late twice'):
+                    self.assertEqual(attempts, [attempts[0], attempts[0] + 1])
+                else:
+                    self.assertEqual(len(attempts), 1)
+                conversations = sum(q['mission'] == 'dialogue' for q in pilot.calls)
+                self.assertEqual(conversations, int(expected == 'arrived'))
 
     def test_continuous_arrival_late_after_receipt_wait_gets_bounded_stationary_recheck(self):
         self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
@@ -2182,6 +2592,27 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             self.assertEqual(phase(sample, False), 'wait')
             sample['hud']['enemyBarObservation']['candidateCount'] += 1
             self.assertEqual(phase(sample, True), 'wait')
+
+    def test_smaller_guards_reach_kaeya_below_the_platform(self):
+        fixture = Path(__file__).with_name('fixtures') / 'gate-guards-joining.json'
+        fields = json.loads(fixture.read_text(encoding='utf-8'))[-2:]
+        for source in fields:
+            now = source['timestamp']
+            self.assertTrue(route_tool.ground_scan_has_combat_pack(source, now))
+            self.assertFalse(route_tool.ground_scan_has_combat_pack(source, now + 2001))
+
+            # Even when the detector affirms all four bars, three ground
+            # enemies in a different scene can't authorize this handoff.
+            variants = [
+                lambda f: f['map'].update(x=0),
+                lambda f: f['map'].update(cameraAngle=120),
+                lambda f: min(f['hud']['enemyBars'], key=lambda b: b['y']).update(x=1500),
+                lambda f: [b.update(x=200) for b in f['hud']['enemyBars'] if b['y'] > 360],
+            ]
+            for edit in variants:
+                changed = json.loads(json.dumps(source))
+                edit(changed)
+                self.assertFalse(route_tool.ground_scan_has_combat_pack(changed, now))
 
     def test_tower_camp_respawn_with_three_melee_enemies_and_an_elevated_archer(self):
         field = controller_scene(objective='', enemies=True)
@@ -2497,6 +2928,71 @@ class GuardedPilotProtocolTests(unittest.TestCase):
         (self.root / 'observation.json').write_text(json.dumps(source), encoding='utf-8')
         self.source = source
 
+    def test_guild_seam_can_request_a_look(self):
+        self.check_counter_publication(seam=True)
+
+    def test_guild_fragments_can_request_a_horizontal_look_only(self):
+        self.check_counter_publication(seam=False)
+
+    def test_turn_if_the_market_tent_lit_up(self):
+        fringe = dict(orangeCenterPixels=225, redPixels=739, unmatchedPixels=0)
+        self.check_counter_publication(True, orangePixels=2258, fringe=fringe)
+
+    def check_counter_publication(self, seam, **material):
+        """Test the frame on which the old controller never asked the game to turn."""
+        uid = '1' * 9
+        target = dict(map='Teyvat', x=-920, y=2237)
+        self.source['ocr'][0]['text'] = 'UID: ' + uid
+        self.source['map'].update(x=-914.08, y=2233.35, cameraAngle=326)
+        record_ground_scan(self.source)
+        hud = self.source['hud']
+        fragments = measured_guild_fragments()
+        hud.update(objectives=[], interact=True, enemyBarDiagnostic=dict(fieldCandidates=fragments))
+        scan = hud['enemyBarObservation']
+        scan.update(state='ambiguous', reason='unanchored_bar_shaped_components', candidateCount=len(fragments))
+        self.save_frame(self.source)
+
+        def send(**view):
+            args = dict(step='explorationWaypointRelook', waypoints=[target], expectedUid=uid,
+                        objective=route_tool.EXPLORATION_OBJECTIVE, deadlineMs=5000, **view)
+            return self.pilot.execute('questStep', self.source, args, self.clock.monotonic()+10, lambda _: None)
+
+        for option in [dict(lookTowardGuildExit=True)]:
+            with self.assertRaisesRegex(route_tool.RouteError, 'no longer eligible'):
+                send(**option)
+
+        # Present a warning, then a solid bar in that exact same view.
+        original = fragments[0]
+        for replacement in [dict(x=1455, y=540, width=14, height=9, rectangularity=.2),
+                            dict(x=960, y=400, width=36, height=6, rectangularity=.9)]:
+            fragments[0] = replacement
+            self.save_frame(self.source)
+            with self.assertRaisesRegex(route_tool.RouteError, 'no longer eligible'):
+                send(lookAcrossGuildStreet=True)
+
+        if seam:
+            window = dict(session=self.source['session'], frameId=self.source['frameId'],
+                          capturedAt=hud['captureStamp']['capturedAt'],
+                          left=1424, top=452, width=57, height=49, orangePixels=2793)
+            window.update(material)
+            original = dict(x=1452, y=476, width=14, height=14, rectangularity=.1, guildRoof=window)
+            for field, value in window.items():
+                corrupt = dict(window)
+                corrupt[field] = value-1 if isinstance(value, int) else 'unrelated'
+                if field == 'orangePixels' and 'fringe' in material:
+                    corrupt[field] = 1390  # less than half the window
+                fragments[0] = dict(original, guildRoof=corrupt)
+                self.save_frame(self.source)
+                with self.assertRaisesRegex(route_tool.RouteError, 'no longer eligible'):
+                    send(lookAcrossGuildStreet=True)
+
+        fragments[0] = original
+        self.save_frame(self.source)
+        self.assertFalse(self.writes)
+        self.assertEqual(send(lookAcrossGuildStreet=True)['receipt']['status'], 'completed')
+        request, = [q for filename, q in self.writes if filename == 'request.json']
+        self.assertIs(request['lookAcrossGuildStreet'], True)
+
     def test_publish_return_camera_option_only_for_a_clear_return_walk(self):
         uid = '1' * 9
         target = dict(map='Teyvat', x=-1162, y=2195)
@@ -2592,6 +3088,75 @@ class GuardedPilotProtocolTests(unittest.TestCase):
         self.assertEqual(len(saved),2);self.assertIsNone(saved[-1]);self.assertIsNone(self.pilot.pending)
         self.assertFalse((self.root/'request.json').exists())
         self.assertFalse((self.root/'request.pending.json').exists())
+
+    def run_with_ack(self, enabled=True, reply=None, stop=False):
+        """Settle through the real polling and identity checks with two independently varied replies."""
+        self.pilot.settled_receipts = enabled
+        previous = self.terminal
+        ack = None
+
+        def terminal(request):
+            nonlocal ack
+            previous(request)
+            receipt = self.command.request_receipt_path(self.root, request['session'], request['id'])
+            receipt.write_text(json.dumps(dict(read_json(receipt), timestamp=self.clock.milliseconds())))
+            ack = request['id']
+            heartbeat = self.root / 'controller-status.json'
+            heartbeat.write_text(json.dumps(dict(read_json(heartbeat), settledRequestId=ack)))
+
+        def owner(*args):
+            native = self.owner(*args)
+            if ack is not None:
+                native = (native | dict(settledRequestId=ack)) | (reply or {})
+                if stop:
+                    self.stop.touch()
+            return native
+
+        start = self.clock.monotonic()
+        with mock.patch.object(self, 'terminal', side_effect=terminal), \
+                mock.patch.object(self.command, 'query_verified_service_status', side_effect=owner):
+            outcome = self.pilot.execute('observe', self.source, {}, start + 5, lambda _:None)
+
+        self.assertIsNone(self.pilot.pending)
+        self.assertEqual(outcome['receipt']['status'], 'completed')
+        return outcome.get('settlement'), self.clock.monotonic() - start
+
+    def test_authenticated_release_at_this_idle_frame_ends_wait(self):
+        """Neither the file nor the native reply alone confirms the release."""
+        settlement, elapsed = self.run_with_ack()
+        self.assertEqual(settlement, dict(nativeAck=True, waitMs=0))
+        self.assertEqual(elapsed, 0)
+
+    def test_ack_without_opt_in_keeps_existing_wait(self):
+        """Do not silently change baseline measurements."""
+        settlement, elapsed = self.run_with_ack(enabled=False)
+        self.assertIsNone(settlement)
+        self.assertGreaterEqual(elapsed, 0.05)
+
+    def test_foreign_ack_keeps_existing_wait(self):
+        """Fallback covers old hosts and an idle heartbeat from a different request."""
+        for native in (dict(settledRequestId=None), dict(settledRequestId='other'),
+                       dict(frameId=True), dict(frameId=400), dict(scriptError='fault'),
+                       dict(heartbeatAtUnixMs=self.clock.milliseconds() - 10)):
+            with self.subTest(reply=native):
+                settlement, elapsed = self.run_with_ack(reply=native)
+                self.assertFalse(settlement['nativeAck'])
+                self.assertGreaterEqual(elapsed, 0.05)
+                self.write_heartbeat('idle', self.source['frameId'])
+
+    def test_changed_lifetime_during_settlement_retains_pending_request(self):
+        """Keep the exact request and lease for inspection after an ambiguous handoff."""
+        with self.assertRaisesRegex(route_tool.RouteError, 'lifetime changed'):
+            self.run_with_ack(reply=dict(instanceNonce='b'*32))
+        self.assertIsNotNone(self.pilot.pending)
+        self.assertTrue(self.pilot.lock.exists())
+
+    def test_stop_during_pipe_read_cannot_accelerate_retirement(self):
+        """Observe cancellation even when it arrives during the status query."""
+        settlement, elapsed = self.run_with_ack(stop=True)
+        self.assertFalse(settlement['nativeAck'])
+        self.assertTrue(self.pilot.stopped())
+        self.assertGreaterEqual(elapsed, 0.05)
 
     def test_real_atomic_terminal_and_quiescence_retire_before_next_request(self):
         saved = []
@@ -2882,6 +3447,14 @@ class GuardedPilotProtocolTests(unittest.TestCase):
         self.assertIsNotNone(ready.returncode)
         self.assertIsNone(self.pilot.inspector)
 
+    def test_world_is_not_an_inventory_even_without_node(self):
+        from unittest.mock import patch
+        field = controller_scene()
+        field['timestamp'] = self.clock.milliseconds()
+        self.assertTrue(field['map'] and field['hud']['world'])
+        with patch.object(self.pilot.command.subprocess, 'run', side_effect=AssertionError('Unnecessary Node startup')):
+            self.assertFalse(self.pilot.inventory_ready(field))
+
     def test_real_installed_exploration_and_inventory_predicates(self):
         native = SCRIPT.parents[2] / 'BetterGenshinImpact/User/JsScript/ActOnePilot'
         for name in ('world-inventory.js', 'navigation-safety.js'):
@@ -3160,6 +3733,68 @@ class RouteFailureProtectionTests(unittest.TestCase):
         """A live field with an unapproved objective creates a normal passive waiting outcome."""
         return ParkingReplayPilot(self.clock, script, controller_scene(objective='Other quest'))
 
+    def delayed_pause(self, fault, pause_latency=.987):
+        """Reproduce the inventory capture that aged by 1.39 seconds during settlement."""
+        pilot = self.waiting([self.park()])
+        replay = pilot.execute
+        pilot.inventory_ready = lambda s: route_tool.inventory_capture(s, pilot.session, self.clock.milliseconds())
+
+        def execute(mission, source, fields, *args, **kw):
+            outcome = replay(mission, source, fields, *args, **kw)
+            if pilot.source['hud']['world']:
+                return outcome
+
+            self.clock.value += .45
+            published = self.clock.milliseconds()
+            pilot.source['timestamp'] = published
+            capture = dict(session=pilot.session, frameId=pilot.source['frameId'],
+                           capturedAt=published-399, source='game-capture-start')
+            can_close = not (fault == 'other screen' and mission == 'observe')
+            pilot.source['hud'].update(captureStamp=capture, inventoryCheck=dict(
+                capture, version=1, canClose=can_close))
+            if fault == 'missing account' and mission == 'observe':
+                pilot.source['ocr'].clear()
+            if fault != 'missing acknowledgment':
+                outcome['receipt']['timestamp'] = published + 20
+            lag = pause_latency if mission == 'questStep' or fault == 'late twice' else .08
+            self.clock.value += lag
+            outcome['observation'] = copy.deepcopy(pilot.source)
+            return outcome
+
+        pilot.execute = execute
+        report = self.run_route(pilot, deadline_ms=10000)
+        self.assertEqual(report['status'], 'waiting')
+        self.assertEqual(pilot.calls[2]['step'], 'worldInventory')
+        reads = [] if fault == 'missing acknowledgment' else ['observe']
+        self.assertEqual([r['mission'] for r in pilot.calls[3:]], reads)
+        check = report['exitProtection']
+        self.assertEqual(report['reason'], check['originalReason'])
+        self.assertEqual([r['id'] for r in pilot.calls[1:]], check['requestIds'])
+        self.assertIs(check['protectionVerified'], fault is None, check.get('reason'))
+        if not fault:
+            self.assertEqual(check['terminalFrameId'], pilot.source['frameId'])
+            self.assertEqual(check['pauseTerminalFrameId'], pilot.calls[3]['expectedFrameId'])
+            self.assertLessEqual(check['recheckedAt'] - check['startedAt'], 8000)
+
+    def test_reobserve_a_settled_pause(self):
+        self.delayed_pause(None)
+
+    def test_pause_is_still_open_when_publication_also_expires(self):
+        # On SIREN, receipt settlement outlasted both freshness clocks.
+        self.delayed_pause(None, pause_latency=1.439)
+
+    def test_stop_if_new_read_is_also_late(self):
+        self.delayed_pause('late twice')
+
+    def test_stop_if_account_missing_in_new_pause_view(self):
+        self.delayed_pause('missing account')
+
+    def test_stop_if_inventory_no_longer_open(self):
+        self.delayed_pause('other screen')
+
+    def test_only_recheck_an_acknowledged_pause(self):
+        self.delayed_pause('missing acknowledgment')
+
     def test_waiting_field_parks_once_and_keeps_original_outcome(self):
         pilot = self.waiting([self.park()])
         report = self.run_route(pilot, deadline_ms=10000)
@@ -3272,6 +3907,267 @@ class RouteFailureProtectionTests(unittest.TestCase):
         self.assertEqual(report['status'], 'arrived')
         self.assertNotIn('exitProtection', report)
         self.assertEqual([r['mission'] for r in pilot.calls], ['observe', 'navigation'])
+
+
+def replay_route_recording(test, recording, edit=None):
+    """Consume only recorded receipts, then report the first new command and its source."""
+    case = copy.deepcopy(recording)
+    records = case['records']
+    if edit:
+        edit(records)
+
+    class EndOfRecording(BaseException):
+        """Leave the controller at the input boundary, outside its error-recovery handler."""
+
+    pilot = ReplayPilot(ControllerClock())
+    pilot.session, pilot.source = case['session'], case['initial']
+    pilot.supports_continuous_navigation = lambda source: True
+    pilot.inventory_ready = lambda source: source['hud'].get('inventoryCheck', {}).get('canClose') is True
+    now = records[0]['request']['createdAt']
+
+    def execute(mission, source, fields, deadline, save_pending, **_):
+        """A replay diverges as soon as it asks for a different action, view or destination."""
+        nonlocal now
+        test.assertEqual(source, pilot.source)
+        q = records[0]['request'] if records else {}
+        if (q.get('mission') != mission or q.get('expectedFrameId') != source['frameId']
+                or any(q.get(k) != v for k, v in fields.items() if k != 'deadlineMs')):
+            pilot.stop = True
+            raise EndOfRecording(mission, fields.get('step'), source['frameId'])
+        row = records.pop(0)
+        now = q['createdAt']
+        save_pending(q)
+        now = row['receipt']['timestamp']
+        pilot.source = copy.deepcopy(row['observation'])
+        return row
+
+    pilot.execute = execute
+    next_command = None
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'progress.json'
+        try:
+            route_tool.run_controller(pilot, case['route'], path, '123450678', allow_field_combat=True,
+                                      continuous_ground='world', monotonic=lambda: now / 1000,
+                                      clock_ms=lambda: now, emit=lambda _: None)
+        except EndOfRecording as end:
+            next_command = end.args
+        state = json.loads(path.read_bytes())
+    return next_command, state
+
+
+class WaypointFlareTests(unittest.TestCase):
+    """A box above the tracker touched its top edge while the character stood still."""
+
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).with_name('fixtures') / 'quest-tracker-edge.json'
+        cls.scene = json.loads(path.read_text(encoding='utf8'))
+
+    def test_ask_for_another_observation_when_the_flare_persists(self):
+        recording = dict(self.scene, records=self.scene['records'][:-1])
+        command, _ = replay_route_recording(self, recording)
+        self.assertEqual(command, ('observe', None, 12))
+
+    def test_never_walk_from_the_recorded_menu_transition(self):
+        # Frame 13 has a blank tracker and no ground scan.
+        command, state = replay_route_recording(self, self.scene)
+        self.assertTrue(command is None or command[0] == 'observe', command)
+        self.assertNotIn('independentFrameId', state['explorationWaypointRelooks'][-1])
+
+    def complete_observation(self, edit=lambda rows: None):
+        """Model the reply if BetterGI had fully observed frame 13 in the field."""
+        def complete(rows):
+            obs = rows[-1]['observation']
+            obs['hud']['enemyBars'] = []
+            captured = obs['hud']['captureStamp']['capturedAt']
+            record_ground_scan(obs)
+            obs['hud']['enemyBarObservation']['capturedAt'] = captured
+            obs['hud']['captureStamp']['capturedAt'] = captured
+            edit(rows)
+        return replay_route_recording(self, self.scene, complete)
+
+    def test_walk_from_the_same_blank_view_with_a_complete_scan(self):
+        command, state = self.complete_observation()
+        self.assertEqual(command, ('navigation', None, 13))
+        self.assertEqual(state['explorationWaypointRelooks'][-1]['independentFrameId'], 13)
+
+    def test_stay_put_until_both_readings_clear(self):
+        def add_word(o):
+            o['ocr'].append(dict(text='Meet Amber', x=86, y=236, width=83, height=19))
+
+        for why, edit in {
+            'objective in crop': lambda o: o['hud'].update(objectives=['Meet Amber']),
+            'objective in full image': add_word,
+            'interaction': lambda o: o['hud'].update(interact=['Talk']),
+            'health loss': lambda o: o['hud']['health'].update(current=3200),
+            'enemy': lambda o: o['hud'].update(hostileDirectionArrow=True),
+            'stale capture': lambda o: o['hud']['captureStamp'].update(capturedAt=1),
+            'changed account': lambda o: o.update(ocr=[r for r in o['ocr'] if '123450678' not in r['text']]),
+            'movement': lambda o: o['map'].update(x=o['map']['x']-4),
+            'camera turned': lambda o: o['map'].update(cameraAngle=90),
+        }.items():
+            for record in (4, 5, 6):
+                with self.subTest(why=why, record=record):
+                    command, state = self.complete_observation(
+                        lambda rows: edit(rows[record]['observation']))
+                    self.assertTrue(command is None or command[0] == 'observe', command)
+                    self.assertNotIn('independentFrameId', state['explorationWaypointRelooks'][-1])
+
+    def test_keep_the_original_settling_deadline(self):
+        command, state = self.complete_observation(
+            lambda rows: rows[6]['receipt'].update(
+                timestamp=rows[4]['observation']['hud']['captureStamp']['capturedAt']+1500))
+        self.assertTrue(command is None or command[0] == 'observe', command)
+        self.assertNotIn('independentFrameId', state['explorationWaypointRelooks'][-1])
+
+
+class RecordedGateTests(unittest.TestCase):
+    """Replay the start of the sixth lap without contacting a controller."""
+
+    @classmethod
+    def setUpClass(cls):
+        scene = Path(__file__).with_name('fixtures') / 'teleporter-quest-tracker.json'
+        cls.gate = json.loads(scene.read_text(encoding='utf8'))
+
+    def replay(self, edit=None):
+        """Inspect the gate decision at the end of the original camera reset."""
+        next_command, state = replay_route_recording(self, self.gate, edit)
+        return next_command, state['explorationWaypointRelooks'][-1], state.get('reason')
+
+    def test_walk_only_after_the_next_empty_tracker(self):
+        command, look, _ = self.replay()
+        self.assertTrue(look['trackerReread']['confirmBlankTracker'])
+        self.assertEqual(look['trackerReread']['frameId'], 696)
+        self.assertEqual(look['independentFrameId'], 697)
+        self.assertEqual(command, ('navigation', None, 697))
+
+    def test_no_extra_observation_for_an_empty_tracker(self):
+        command, look, _ = self.replay(lambda rows: rows[4]['observation']['hud'].update(objectives=[]))
+        self.assertNotIn('trackerReread', look)
+        self.assertEqual(command, ('navigation', None, 696))
+
+    def test_do_not_walk_when_the_recheck_disagrees(self):
+        edits = {
+            'repeated glyph': lambda o: o['hud'].update(objectives=['\u5fc3']),
+            'actual quest': lambda o: o['hud'].update(objectives=['Talk to Amber']),
+            'full-frame text': lambda o: o['ocr'].append(dict(text='New quest', x=250, y=240, height=40)),
+            'health': lambda o: o['hud']['health'].update(current=4000),
+            'yaw': lambda o: o['map'].update(cameraAngle=27),
+        }
+        for name, edit in edits.items():
+            with self.subTest(name=name):
+                command, look, reason = self.replay(lambda rows: edit(rows[5]['observation']))
+                self.assertEqual(reason, 'Could not confirm a blank tracker at the gate')
+                self.assertNotIn('independentFrameId', look)
+                self.assertIsNone(command)
+
+    def test_no_motion_request_from_an_ambiguous_gate_view(self):
+        old, current = [r['observation'] for r in self.gate['records'][3:5]]
+        session, uid = self.gate['session'], '123450678'
+        target = self.gate['route']['waypoints'][0]
+        look = dict(resetAtGate=True, postScan='clear', postFrameId=old['frameId'], waypoint=target)
+        now = current['timestamp']
+        self.assertFalse(route_tool.clear_route_departure(current, session, uid, target, now))
+        self.assertTrue(route_tool.gate_crop_needs_confirmation(look, old, current, session, uid, now))
+
+        # Each mutation prevents even the optional passive recheck.
+        changes = [
+            ('session', 'other'), ('mapPositionInherited', True), ('fastSample', True),
+            ('hud.loading', True), ('hud.interact', True), ('hud.hostileDirectionArrow', True),
+            ('hud.groundControls', False), ('hud.health.current', 4014),
+            ('hud.captureStamp.source', 'other'), ('hud.enemyBarObservation.frameId', 1),
+            ('hud.enemyBarObservation.state', 'threat'), ('timings.duringMovement', True),
+            ('map.map', 'other'), ('map.x', -1110), ('map.cameraAngle', 20),
+            ('ocr', current['ocr'] + [dict(text='Objective', x=100, y=210, width=400, height=40)]),
+            ('hud.objectives', ['Talk to Amber']),
+        ]
+        for index in (0, 1):
+            for name, value in changes:
+                with self.subTest(image=index, change=name):
+                    views = copy.deepcopy([old, current])
+                    obj = views[index]
+                    *parents, field = name.split('.')
+                    for parent in parents:
+                        obj = obj[parent]
+                    obj[field] = value
+                    self.assertFalse(route_tool.gate_crop_needs_confirmation(look, *views, session, uid, now))
+        self.assertFalse(route_tool.gate_crop_needs_confirmation(look, old, current, session, uid, now+1100))
+
+
+class RecordedInventoryExitTests(unittest.TestCase):
+    """Replay the short interval when Kaeya is visible but the field controls are still hidden."""
+
+    @classmethod
+    def setUpClass(cls):
+        scene = Path(__file__).with_name('fixtures') / 'inventory-exit.json'
+        cls.recording = json.loads(scene.read_text(encoding='utf8'))
+
+    def test_wait_at_the_teleporter_until_the_hud_returns(self):
+        next_command, state = replay_route_recording(self, self.recording)
+        self.assertEqual([r['request'].get('step', r['request']['mission']) for r in state['records']],
+                         ['observe', 'worldInventoryClose', 'observe', 'observe'])
+        self.assertEqual(state['startupInventoryFade']['newFrameId'], 7)
+        self.assertEqual(next_command, ('questStep', 'explorationWaypointRelook', 7))
+
+    def test_skip_the_retry_when_the_first_view_is_ready(self):
+        def skip_fade(records):
+            """Use the clear HUD where the incomplete one first appeared."""
+            records[-1]['request']['expectedFrameId'] = records[-2]['request']['expectedFrameId']
+            del records[-2]
+
+        next_command, state = replay_route_recording(self, self.recording, skip_fade)
+        self.assertNotIn('startupInventoryFade', state)
+        self.assertEqual(len(state['records']), 3)
+        self.assertEqual(next_command, ('questStep', 'explorationWaypointRelook', 7))
+
+    def test_wait_if_escape_or_its_first_view_is_uncertain(self):
+        # If the controller spends a retry it will consume the fourth record.
+        # With these changes it must stop on the third, without sending a key.
+        edits = {
+            'world already visible': lambda details, image: details['result'].update(worldVisible=True),
+            'two keys': lambda details, image: details['inputEvents'].append(details['inputEvents'][-1]),
+            'key still down': lambda details, image: details['inputEvents'][-1].pop('finishedAt'),
+            'other account': lambda d, o: o['ocr'][0].update(text='UID: 999998888'),
+            'extra label': lambda d, o: o['ocr'].append(dict(text='Confirm', x=500, y=500)),
+            'enemy': lambda d, o: o['hud']['enemyBars'].append(dict(x=960, y=200)),
+            'uncertain scan': lambda d, o: o['hud']['enemyBarObservation'].update(state='ambiguous'),
+            'other menu': lambda d, o: o['hud'].update(bigMap=True),
+            'moving': lambda d, o: o['hud'].update(climbing=True),
+            'quest': lambda d, o: o['hud'].update(objectives=['Talk to Katheryne']),
+            'two exposures': lambda d, o: o['hud']['inventoryCheck'].update(frameId=5),
+        }
+        for name, edit in edits.items():
+            with self.subTest(name=name):
+                command, state = replay_route_recording(self, self.recording,
+                    lambda rows: edit(rows[1]['receipt']['details'], rows[2]['observation']))
+                self.assertIsNone(command)
+                self.assertEqual(len(state['records']), 3)
+                self.assertNotIn('startupInventoryFade', state)
+
+    def test_a_second_unusable_view_never_authorizes_a_turn_or_walk(self):
+        edits = {
+            'still no HUD': lambda o: o['hud'].update(world=False, health=None),
+            'unknown account': lambda o: o['ocr'].clear(),
+            'inherited position': lambda o: o.update(mapPositionInherited=True),
+            'quest text': lambda o: o['hud'].update(objectives=['Going Upon the Breeze']),
+            'enemy': lambda o: o['hud']['enemyBarObservation'].update(state='threat'),
+            'low health': lambda o: o['hud'].update(lowHealth=True),
+            'different session': lambda o: o.update(session='another'),
+            'old exposure': lambda o: o['hud']['captureStamp'].update(capturedAt=1),
+        }
+        for name, edit in edits.items():
+            with self.subTest(name=name):
+                command, state = replay_route_recording(self, self.recording,
+                    lambda rows: edit(rows[-1]['observation']))
+                if name == 'different session':
+                    self.assertEqual(state['reason'], 'Mission result does not join the original request and capture.')
+                    self.assertEqual(len(state['records']), 3)
+                else:
+                    self.assertEqual(len(state['records']), 4)
+                self.assertEqual(state['navigationRequests'], 0)
+                # On a positively recognized field the usual safety stop
+                # may park in inventory. It must never retry the close.
+                self.assertIn(command, (None, ('questStep', 'worldInventory', 7)))
 
 
 if __name__ == '__main__':

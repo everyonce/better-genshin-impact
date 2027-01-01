@@ -86,6 +86,22 @@ internal sealed class WgcCapturePump
     }
 
     /// <summary>
+    /// Queue a frame read without blocking the WinRT callback. The inbox
+    /// delivers read exceptions to its consumer. Retirement runs after
+    /// already queued reads and refuses any new ones.
+    /// </summary>
+    internal bool TryPostFrameRead(Action receive)
+    {
+        ArgumentNullException.ThrowIfNull(receive);
+        lock (_gate)
+        {
+            if (_faulted || _retiring) return false;
+            _actions.Add(receive);
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Queues final cleanup behind the running operation and closes admission.
     /// Repeated calls return the same completion, so stop does not enqueue retries.
     /// </summary>

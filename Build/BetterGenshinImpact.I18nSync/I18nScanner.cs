@@ -10,14 +10,9 @@ internal sealed record I18nScanResult(IReadOnlyList<string> Keys, int XamlFileCo
 
 internal static partial class I18nScanner
 {
-    [GeneratedRegex(@"\{i18n:T\s+(?<key>[^{}]+?)\}", RegexOptions.CultureInvariant)]
+    // XAML 的单引号用于包裹含逗号、等号或占位符的参数，不属于运行时的键。
+    [GeneratedRegex(@"\{i18n:T\s+(?:'(?:\{\})?(?<key>[^']+)'|(?<key>[^{}]+?)\s*\})", RegexOptions.CultureInvariant)]
     private static partial Regex I18nKeyRegex();
-
-    [GeneratedRegex(@"I18nService\.Instance\.Translate\(\s*""(?<key>[^""]+)""\s*\)", RegexOptions.CultureInvariant)]
-    private static partial Regex CodeTranslationKeyRegex();
-
-    [GeneratedRegex(@"new\s+(?:HotKeySettingModel|StatusItem)\(\s*""(?<key>[^""]+)""", RegexOptions.CultureInvariant)]
-    private static partial Regex CodeModelKeyRegex();
 
     public static I18nScanResult Scan(string projectDirectory)
     {
@@ -57,18 +52,24 @@ internal static partial class I18nScanner
             // Parse C# instead of stripping comments with regex (which corrupts URLs,
             // quoted strings and interpolated message templates).
             var root = CSharpSyntaxTree.ParseText(File.ReadAllText(filePath)).GetRoot();
-            var arguments = root.DescendantNodes().OfType<InvocationExpressionSyntax>()
-                .Where(call => call.Expression.ToString().EndsWith("I18nService.Instance.Translate", StringComparison.Ordinal))
-                .Select(call => call.ArgumentList.Arguments.FirstOrDefault()?.Expression)
-                .Concat(root.DescendantNodes().OfType<ObjectCreationExpressionSyntax>()
-                    .Where(creation => creation.Type.ToString() is "HotKeySettingModel" or "StatusItem")
-                    .Select(creation => creation.ArgumentList?.Arguments.FirstOrDefault()?.Expression));
-            foreach (var argument in arguments)
+            var shortNames = UsesTranslationHelpers(root);
+            foreach (var node in root.DescendantNodes())
             {
-                if (argument == null) continue;
-                foreach (var literal in argument.DescendantNodesAndSelf().OfType<LiteralExpressionSyntax>()
-                             .Where(literal => literal.IsKind(SyntaxKind.StringLiteralExpression)))
+                var argument = node switch
                 {
+                    InvocationExpressionSyntax call when IsTranslation(call.Expression, shortNames)
+                        => call.ArgumentList.Arguments.FirstOrDefault()?.Expression,
+                    ObjectCreationExpressionSyntax creation when ConstructorHasLabel(creation.Type)
+                        => creation.ArgumentList?.Arguments.FirstOrDefault()?.Expression,
+                    _ => null
+                };
+                if (argument is null) continue;
+
+                // Include both arms of a conditional label. ValueText gives
+                // the dictionary key after the compiler decodes escapes.
+                foreach (var literal in argument.DescendantNodesAndSelf().OfType<LiteralExpressionSyntax>())
+                {
+                    if (!literal.IsKind(SyntaxKind.StringLiteralExpression)) continue;
                     var key = literal.Token.ValueText;
                     if (key.Length > 0 && knownKeys.Add(key)) keys.Add(key);
                 }
@@ -78,53 +79,63 @@ internal static partial class I18nScanner
         return new I18nScanResult(keys, xamlFileCount, codeFileCount);
     }
 
-    private static void AddMatches(
-        MatchCollection matches,
-        ICollection<string> keys,
-        ISet<string> knownKeys,
-        bool normalizeCSharpEscapes = false)
+    /// <summary>Read the label parameter of an explicit model constructor.</summary>
+    private static bool ConstructorHasLabel(TypeSyntax type)
+    {
+        var name = type is QualifiedNameSyntax qualified ? qualified.Right : type as SimpleNameSyntax;
+        return name?.Identifier.ValueText is "HotKeySettingModel" or "KeyBindingSettingModel" or "StatusItem";
+    }
+
+    /// <summary>Recognize the service call even when its member access spans several lines.</summary>
+    private static bool IsTranslation(ExpressionSyntax expression, bool shortNames)
+    {
+        if (expression is MemberAccessExpressionSyntax call)
+        {
+            var service = call switch
+            {
+                { Name.Identifier.ValueText: "MarkKey" } => call.Expression,
+                { Name.Identifier.ValueText: "Translate",
+                  Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Instance" } instance }
+                    => instance.Expression,
+                _ => null
+            };
+            return service is IdentifierNameSyntax { Identifier.ValueText: "I18nService" }
+                or MemberAccessExpressionSyntax { Name.Identifier.ValueText: "I18nService" };
+        }
+
+        return shortNames && expression is IdentifierNameSyntax { Identifier.ValueText: "T" or "F" or "Format" };
+    }
+
+    // 文案较多的类用 T 简写翻译，插件页通过静态导入共享 T、F。
+    /// <summary>Check that an unqualified T or Format can refer to this project's translation helpers.</summary>
+    private static bool UsesTranslationHelpers(SyntaxNode root)
+    {
+        foreach (var node in root.DescendantNodes(descendIntoChildren: n =>
+                     n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax))
+        {
+            if (node is UsingDirectiveSyntax directive && directive.StaticKeyword.IsKind(SyntaxKind.StaticKeyword)
+                && directive.Name?.ToString() == "BetterGenshinImpact.ViewModel.Pages.Plugins.PluginText")
+                return true;
+
+            if (node is MethodDeclarationSyntax { Identifier.ValueText: "T" } method
+                && method.Modifiers.Any(token => token.IsKind(SyntaxKind.StaticKeyword))
+                && method.DescendantNodes().OfType<InvocationExpressionSyntax>()
+                    .Any(call => IsTranslation(call.Expression, shortNames: false)))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Keep significant spaces inside quoted XAML keys.</summary>
+    private static void AddMatches(MatchCollection matches, ICollection<string> keys, ISet<string> knownKeys)
     {
         foreach (Match match in matches)
         {
-            var key = match.Groups["key"].Value.Trim();
-            if (!normalizeCSharpEscapes && key.Length >= 2
-                && ((key[0] == '\'' && key[^1] == '\'') || (key[0] == '"' && key[^1] == '"')))
-                key = key[1..^1];
-            if (normalizeCSharpEscapes)
-            {
-                key = NormalizeCSharpEscapes(key);
-            }
-
-            if (key.Length > 0 && knownKeys.Add(key))
-            {
-                keys.Add(key);
-            }
+            var key = match.Groups["key"].Value;
+            // 保留引号内的首尾空格（例如 Run 片段），还原标记扩展转义的路径分隔符。
+            key = key.Replace(@"\\", @"\");
+            if (key.Length > 0 && knownKeys.Add(key)) keys.Add(key);
         }
-    }
-
-    private static string NormalizeCSharpEscapes(string key)
-    {
-        key = Regex.Replace(
-            key,
-            @"\\u(?<code>[0-9a-fA-F]{4})",
-            unicodeMatch => ((char)Convert.ToInt32(unicodeMatch.Groups["code"].Value, 16)).ToString(),
-            RegexOptions.CultureInvariant);
-
-        return key
-            .Replace("\\n", "\n", StringComparison.Ordinal)
-            .Replace("\\r", "\r", StringComparison.Ordinal)
-            .Replace("\\t", "\t", StringComparison.Ordinal)
-            .Replace("\\\"", "\"", StringComparison.Ordinal)
-            .Replace("\\\\", "\\", StringComparison.Ordinal);
-    }
-
-    private static string RemoveComments(string source)
-    {
-        return Regex.Replace(
-            source,
-            @"//.*?$|/\*.*?\*/",
-            string.Empty,
-            RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.CultureInvariant);
     }
 
     private static bool IsBuildOutput(string projectDirectory, string filePath)

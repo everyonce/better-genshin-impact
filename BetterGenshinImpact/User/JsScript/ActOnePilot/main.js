@@ -4,6 +4,8 @@ eval(file.readTextSync('bgi.js'));
 (async function () {
     var prior = null, adapter = null, runner = null, metrics = null, session = null, lastHeartbeat = 0, failure = null,
         safetyFault = null, safetyFaultAt = 0, wolfExposureArmed = false, internalWolfSequence = 0;
+    // Keep the bow trial disabled after a mismatch, even across adapter hot reloads.
+    var bowReadTrial = { candidates: 0, disabled: false };
     var gpuAdviserIdentity=null, gpuAdviserError=null, gpuConfigCheckedAt=-Infinity, gpuConfigAttempt=null;
     // The route launcher publishes this opt-in only after it knows the owned pilot session.
     function openGpuAdviser(now) {
@@ -23,12 +25,19 @@ eval(file.readTextSync('bgi.js'));
             gpuAdviserIdentity=c;
         } catch(error) { gpuAdviserError=String(error && error.message || error); }
     }
+    // Non-null only after a successful request and all post-request safety work.
+    var settledRequest = null;
+
     function heartbeat(force,override) {
         var now=Date.now();if(!force&&now-lastHeartbeat<1000)return;
         if (!override || override==='idle') openGpuAdviser(now);
         var state=runner?runner.getState():{state:'starting',frameId:0,activeRequestId:null};
         var value={version:1,continuousGroundNavigation:true,continuousGuildVisit:true,fieldCombatWorldEntry:true,fightOnContact:true,processId:Number(genshin.betterGiProcessId),windowsSessionId:Number(genshin.windowsSessionId),remoteDesktop:genshin.isRemoteDesktopSession===true,session:session,
             state:override||(safetyFault?'faulted':state.state),heartbeatAt:now,frameId:state.frameId,activeRequestId:state.activeRequestId,error:failure||safetyFault};
+        if (settledRequest && value.state === 'idle' && !value.error &&
+            !state.activeRequestId && state.frameId === settledRequest.frameId)
+            value.settledRequestId = settledRequest.id;
+
         value.gpuAdviserFrameStream=!!gpuAdviserIdentity;
         if(gpuAdviserError)value.gpuAdviserError=gpuAdviserError;
         if(!Number.isInteger(value.processId)||value.processId<=0)throw new Error('Updated BetterGI host with controller identity is required');
@@ -625,6 +634,8 @@ eval(file.readTextSync('bgi.js'));
             var raw = file.readTextSync('request.json');
             if (raw === prior) continue;
             prior = raw;
+            settledRequest = null;
+            var completedRequest = null;
             if (raw.length > 8192) { runner.report(null, 'rejected', { reason: 'request.json exceeds 8192 characters' }); continue; }
             try {
                 var request = JSON.parse(raw);
@@ -634,7 +645,7 @@ eval(file.readTextSync('bgi.js'));
                 // Between completed missions there are no held keys. Refresh only
                 // trusted package code, preserving the runner's session and nonce state.
                 eval(file.readTextSync('bgi.js'));
-                var refreshed = createActOneAdapter(genshin.windowsSessionId,{inventoryUiOnlyV1:inventoryUiOnly,gpuAdviserIdentity:gpuAdviserIdentity});
+                var refreshed = createActOneAdapter(genshin.windowsSessionId,{inventoryUiOnlyV1:inventoryUiOnly,gpuAdviserIdentity:gpuAdviserIdentity,bowReadTrial:bowReadTrial});
                 refreshed.setHeartbeat(heartbeat);
                 Object.keys(refreshed).forEach(function (key) { adapter[key] = refreshed[key]; });
                 eval(file.readTextSync('mission.js'));
@@ -650,7 +661,7 @@ eval(file.readTextSync('bgi.js'));
                     }
                     var resume=await resumeWolfBeforeAuthorizedStep(request);
                     if (!resume.applicable||resume.ready) {
-                        await runner.process(request, function () {
+                        var result = await runner.process(request, function () {
                             return {
                                 runNavigation: ActOneMission.runNavigation,
                                 pauseAtArrival: ActOneMission.pauseAtArrival,
@@ -662,6 +673,9 @@ eval(file.readTextSync('bgi.js'));
                                 recoverStatuePanel: ActOneRecovery.runStatuePanel
                             };
                         },resume.ready?resume.observation:undefined);
+                        if (result === 'completed') {
+                            completedRequest = { id: request.id, frameId: runner.getState().frameId };
+                        }
                         if(safetyFault&&request.mission==='questStep'&&request.step==='actTwoRecover'){
                             var recovered=readObservation(),recoveryReceipt=JSON.parse(file.readTextSync('receipts/'+session+'/'+request.id+'.json'));
                             if(recoveryReceipt.session===session&&recoveryReceipt.id===request.id&&recoveryReceipt.details&&recoveryReceipt.details.result&&
@@ -672,6 +686,7 @@ eval(file.readTextSync('bgi.js'));
                     }
                 }
             } catch (e) {
+                completedRequest = null;
                 if(e&&e.code==='PAUSE_PROTECTION_EXHAUSTED'){
                     // Keep the script task lease: ending it restores configured native
                     // Auto Skip/Pick triggers, which must not take over an unknown UI.
@@ -683,6 +698,13 @@ eval(file.readTextSync('bgi.js'));
                 log.info('Act One Pilot request failed: ' + String(e && e.message || e));
             }
             finally { if(!failure&&!inventoryUiOnly)try { await protectWolfIdleBoundary(request); } catch (e) { setWolfSafetyFault('automatic pause handling failed: '+String(e&&e.message||e)); } }
+            // process() has returned from release(), and protectWolfIdleBoundary()
+            // has settled. An internal pause or newer image requires the usual wait.
+            if (completedRequest && !safetyFault && !failure &&
+                runner.getState().frameId === completedRequest.frameId) {
+                settledRequest = completedRequest;
+                heartbeat(true);
+            }
         }
     } catch(e) {
         failure=String(e&&e.message||e);throw e;

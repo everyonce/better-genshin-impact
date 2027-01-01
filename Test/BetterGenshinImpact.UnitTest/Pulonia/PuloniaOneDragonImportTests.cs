@@ -1,12 +1,8 @@
-using BetterGenshinImpact.GameTask.Common.Resin;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.Common.Job;
-using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.Pulonia.Executors;
 using BetterGenshinImpact.Pulonia.Models;
 using BetterGenshinImpact.Pulonia.Services;
-using BetterGenshinImpact.ViewModel.Pages.Pulonia;
-using BetterGenshinImpact.ViewModel.Windows.Pulonia;
 using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.UnitTest.Pulonia;
@@ -16,28 +12,6 @@ public sealed class PuloniaOneDragonImportTests : IDisposable
 {
     /// <summary>本测试独占的临时来源目录。</summary>
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "bgi-" + BetterGenshinImpact.Helpers.ShortId.Create(null, 8));
-
-    /// <summary>
-    /// 一条龙自有字段使用的参数类型，按 SoloTaskJson 序列化的默认值必须通过按同一合同生成的 Schema 校验，
-    /// 显式值在参数 JSON 与强类型参数之间往返后保持不变。
-    /// </summary>
-    [Fact]
-    public void SoloParameters_ValidateAndKeepExplicitConfiguration()
-    {
-        foreach (var definition in PuloniaSoloTestDefinitions.OneDragonCandidates()
-                     .Where(item => item.TaskType is "solo.craft_condensed_resin" or "solo.claim_daily_rewards"
-                         or "solo.serenitea_pot_rewards" or "solo.claim_mail"))
-        {
-            PuloniaTaskValidator.ValidateParameterSchema(definition.ParameterSchema, definition.TaskType);
-            PuloniaTaskValidator.ValidateParameters(definition.DefaultParameters, definition.ParameterSchema, definition.TaskType);
-        }
-        var source = new CraftCondensedResinParam { Country = "璃月", MinResinToKeep = 40 };
-        var parameters = JObject.Parse(SoloTaskJson.Serialize(source));
-        source.Country = "后来修改";
-        var restored = SoloTaskJson.Deserialize<CraftCondensedResinParam>(parameters.ToString());
-        Assert.Equal("璃月", restored.Country);
-        Assert.Equal(40, restored.MinResinToKeep);
-    }
 
     /// <summary>
     /// 旧一条龙的顺序、重复名称和关闭状态保留；一条龙自有字段按新参数名写入独立任务节点。
@@ -53,7 +27,7 @@ public sealed class PuloniaOneDragonImportTests : IDisposable
         dragon.TaskOrder = ["first", "second", "third", "fourth", "fifth"];
         dragon.TaskDefinitions = new()
         {
-            ["first"] = "领取邮件", ["second"] = "合成树脂", ["third"] = "领取邮件",
+            ["first"] = "领取邮件", ["second"] = "合成树脂", ["third"] = "领取兑换码与邮件",
             ["fourth"] = "领取每日奖励", ["fifth"] = "领取尘歌壶奖励"
         };
         dragon.TaskEnabledList = new() { ["first"] = true, ["second"] = false, ["third"] = true, ["fourth"] = true, ["fifth"] = true };
@@ -65,11 +39,11 @@ public sealed class PuloniaOneDragonImportTests : IDisposable
         var result = await Importer().PrepareAsync([file], new AllConfig());
         var plan = Assert.Single(result.Plans);
         var nodes = plan.RootTask.Children;
-        Assert.Equal(new[] { "领取邮件", "合成树脂", "领取邮件", "领取每日奖励", "领取尘歌壶奖励" }, nodes.Select(n => n.Name));
+        Assert.Equal(new[] { "领取兑换码与邮件", "合成树脂", "领取兑换码与邮件", "领取每日奖励", "领取尘歌壶奖励" }, nodes.Select(n => n.Name));
         Assert.Equal(new[]
         {
-            PuloniaSoloTaskExecutor.ToTaskType(ClaimMailRewardsTask.TaskId), PuloniaSoloTaskExecutor.ToTaskType(GoToCraftingBenchTask.TaskId),
-            PuloniaSoloTaskExecutor.ToTaskType(ClaimMailRewardsTask.TaskId), PuloniaSoloTaskExecutor.ToTaskType(ClaimDailyRewardsTask.TaskId),
+            PuloniaSoloTaskExecutor.ToTaskType(ClaimRedeemCodeAndMailTask.TaskId), PuloniaSoloTaskExecutor.ToTaskType(GoToCraftingBenchTask.TaskId),
+            PuloniaSoloTaskExecutor.ToTaskType(ClaimRedeemCodeAndMailTask.TaskId), PuloniaSoloTaskExecutor.ToTaskType(ClaimDailyRewardsTask.TaskId),
             PuloniaSoloTaskExecutor.ToTaskType(GoToSereniteaPotTask.TaskId)
         }, nodes.Select(n => n.TaskType));
         Assert.False(nodes[1].IsEnabled);
@@ -81,9 +55,9 @@ public sealed class PuloniaOneDragonImportTests : IDisposable
         Assert.Equal("好感队", nodes[3].Parameters.Value<string>("party_name"));
         Assert.Equal("尘歌壶道具", nodes[4].Parameters.Value<string>("teleport_type"));
         Assert.Equal(new[] { "每天重复", "精锻用魔矿" }, nodes[4].Parameters["secret_treasure_objects"]!.Values<string>());
-        // 一条龙自有字段直接写入节点，不产生预设
-        Assert.Empty(result.Presets);
+        // 一条龙自有字段直接写入节点任务参数
         Assert.Contains(result.Differences, d => d.Contains("关机"));
+        Assert.Equal(new PuloniaPlanCompletion { Action = PuloniaCompletionAction.Shutdown, CheckRewards = true, Notify = true }, result.Plans[0].Completion);
         Assert.Contains(result.Differences, d => d.Contains("断点"));
         Assert.Contains(result.Differences, d => d.Contains("保留原粹树脂数"));
         Assert.Equal(json, await File.ReadAllTextAsync(file));
@@ -114,81 +88,32 @@ public sealed class PuloniaOneDragonImportTests : IDisposable
         Assert.Contains(result.Differences, d => d.Contains("Daily"));
     }
 
-    /// <summary>d-v3 未注册反射方法保留原始参数并禁用，不变成任意反射执行入口。</summary>
+    /// <summary>旧配置组设置导入为分组共享设置，只保留与默认值不同的项，运行准备可以直接使用。</summary>
     [Fact]
-    public async Task GearImport_PreservesUnsupportedReflectionAsDisabledData()
+    public async Task GroupImport_ConvertsGroupConfigToSharedSettings()
     {
-        var source = new JObject { ["name"] = "d-v3 计划", ["root_task"] = new JObject
+        var json = new JObject
         {
-            ["name"] = "根", ["task_type"] = "group", ["is_enabled"] = true, ["children"] = new JArray(new JObject
-            {
-                ["name"] = "旧反射", ["task_type"] = "csharpreflection", ["parameters"] = "{\"MethodPath\":\"Legacy.Run\",\"Args\":[false,0]}"
-            })
-        } };
-        var result = await Importer().PrepareAsync([await WriteAsync("gear.json", source.ToString())], new AllConfig());
-        var node = Assert.Single(Assert.Single(result.Plans).RootTask.Children);
-        Assert.False(node.IsEnabled);
-        Assert.Equal("legacy.unsupported", node.TaskType);
-        Assert.Equal(source["root_task"]!["children"]![0]!.ToString(), node.Parameters["legacy_data"]!.ToString());
-        Assert.Contains(result.Differences, d => d.Contains("反射"));
-    }
-
-    /// <summary>数字枚举在表单确认后仍是 JSON 整数，避免准备阶段拒绝配置。</summary>
-    [Fact]
-    public void IntegerChoice_RemainsIntegerAfterEditing()
-    {
-        var field = new PuloniaTaskParameterFieldViewModel("mode", new JObject { ["type"] = "integer", ["enum"] = new JArray(0, 1) }, new JValue(0), false, true)
-        { SelectedChoice = "1" };
-        Assert.Equal(JTokenType.Integer, field.BuildValue().Type);
-        Assert.Equal(1, field.BuildValue().Value<int>());
-    }
-
-    /// <summary>可选的空队伍能够保留继承，表单确认只写真正变化的次数。</summary>
-    [Fact]
-    public void ParameterEditor_KeepsOptionalDefaultsAndWritesOnlyChangedFields()
-    {
-        var definition = PuloniaSoloTestDefinitions.AutoBoss();
-        var task = new PuloniaTask { Name = "首领", TaskType = definition.TaskType };
-        var document = new PuloniaTaskPlanDocumentViewModel(new PuloniaTaskPlan
-            { Name = "参数表单", RootTask = new PuloniaTask { Children = [task] } }, [], new PuloniaTaskClipboardService(), false);
-        document.SetDefinitions([definition]);
-        document.SelectedNode = Assert.Single(document.RootNode.Children);
-        var node = document.SelectedNode!;
-        Assert.Equal("", document.GetOneDragonParameters(node).Value<string>("team_name"));
-        document.ReplaceOneDragonParameters(node, new JObject());
-        Assert.Empty(task.Parameters);
-        Assert.False(document.IsDirty);
-        document.ReplaceOneDragonParameters(node, new JObject { ["resin_usage"] = JObject.Parse(SoloTaskJson.Serialize(ResinUsageLegacyMapper.FromBoss(true, 3, false, false))) });
-        Assert.Single(task.Parameters);
-        Assert.Equal(3, task.Parameters["resin_usage"]!.Value<int>("run_count"));
-        Assert.True(document.IsDirty);
-    }
-
-    /// <summary>参数版本不兼容的预设不能混入卡片与配置预览；提示由打开的高级设置按需计算，切换选中节点不再刷新。</summary>
-    [Fact]
-    public void ParameterPreview_RejectsPresetWithDifferentSchemaVersion()
-    {
-        var definition = PuloniaSoloTestDefinitions.AutoBoss();
-        var preset = new PuloniaTaskPreset { Name = "旧格式", TaskType = definition.TaskType, SchemaVersion = 2,
-            Values = new JObject { ["team_name"] = "不兼容队伍" } };
-        var task = new PuloniaTask { Name = "首领", TaskType = definition.TaskType, PresetId = preset.Id };
-        var document = new PuloniaTaskPlanDocumentViewModel(new PuloniaTaskPlan
-            { Name = "预设格式", RootTask = new PuloniaTask { Children = [task] } }, [preset], new PuloniaTaskClipboardService(), false);
-        document.SetDefinitions([definition]);
-        document.SelectedNode = Assert.Single(document.RootNode.Children);
-        using var advanced = new PuloniaTaskNodeAdvancedSettingsViewModel(document, document.SelectedNode!, dialogs: null);
-        Assert.Contains("参数版本", advanced.Message);
-        Assert.Equal("", document.GetOneDragonParameters(document.SelectedNode!).Value<string>("team_name"));
+            ["name"] = "带设置的配置组",
+            ["config"] = new JObject { ["pathingConfig"] = new JObject { ["partyName"] = "采集队", ["autoPickEnabled"] = false } },
+            ["projects"] = new JArray(new JObject { ["index"] = 1, ["name"] = "echo import", ["type"] = "Shell", ["status"] = "Enabled", ["runNum"] = 1 })
+        }.ToString();
+        var result = await Importer().PrepareAsync([await WriteAsync("group-settings.json", json)], new AllConfig());
+        var plan = Assert.Single(result.Plans);
+        Assert.Equal("采集队", plan.RootTask.Settings.Value<string>("party.party_name"));
+        Assert.False(plan.RootTask.Settings.Value<bool>("pickup.auto_pick"));
+        Assert.Equal(2, plan.RootTask.Settings.Count);
+        PuloniaTaskValidator.ValidatePlan(plan);
     }
 
     /// <summary>
-    /// 使用资源类执行器的真实能力定义与测试用独立任务定义转换，资源失败路径也经过正式指纹服务。
+    /// 使用资源类执行器的真实能力定义与测试用独立任务定义转换，资源缺失时停用对应任务。
     /// 独立任务没有外部资源，导入时不读取它们的定义。
     /// </summary>
     private static PuloniaTaskLegacyImporter Importer() => new(
         [.. PuloniaSoloTestDefinitions.OneDragonCandidates(),
             .. new PuloniaJavaScriptTaskExecutor().Definitions, .. new PuloniaPathingTaskExecutor(new AllConfig()).Definitions,
-            .. new PuloniaKeyMouseTaskExecutor().Definitions, .. new PuloniaShellTaskExecutor().Definitions], new PuloniaTaskResourceCatalog());
+            .. new PuloniaKeyMouseTaskExecutor().Definitions, .. new PuloniaShellTaskExecutor().Definitions]);
 
     /// <summary>只写本测试的独占源文件。</summary>
     private async Task<string> WriteAsync(string name, string json)

@@ -196,7 +196,7 @@ function fixture(options={}){
   const request={mission:'questStep',step:options.step||'lionFieldCombat',session:'lion-adapter-test',id:'lion-adapter-1',expectedFrameId:options.expectedFrameId||options.initialFrame||1,
     createdAt:9000,objective:'Meet Lisa at the temple'};
   adapter.beginMission(request);
-  async function observe(){
+  async function observe(mode){
     observerCalls++;
     if(options.throwObserveCount&&observerCalls<=options.throwObserveCount)throw new Error('mock capture failure');
     if(options.throwAfterInventoryPauseCapture&&screen==='inventory'&&bDownCount>0&&!options.inventoryPauseCaptureThrown){options.inventoryPauseCaptureThrown=true;throw new Error('mock pause verification capture failure');}
@@ -204,7 +204,7 @@ function fixture(options={}){
     const session=foreign?'other-session':'lion-adapter-test';
     if(foreign)foreignCaptureCount++;
     const nonfresh=options.nonfreshObserve&&(typeof options.nonfreshObserve!=='number'||observerCalls<=options.nonfreshObserve);
-    const result=await adapter.observe(session,nonfresh?(typeof options.nonfreshObserve==='number'?1:frame-1):frame);
+    const result=await adapter.observe(session,nonfresh?(typeof options.nonfreshObserve==='number'?1:frame-1):frame,undefined,mode);
     if(nonfresh)invalidObservationCount++;
     if(options.staleObserve&&(typeof options.staleObserve!=='number'||observerCalls<=options.staleObserve)){result.timestamp=now-1501;invalidObservationCount++;}
     observations.push(result);

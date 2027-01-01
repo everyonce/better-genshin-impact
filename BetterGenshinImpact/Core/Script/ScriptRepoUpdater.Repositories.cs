@@ -1,3 +1,4 @@
+using BetterGenshinImpact.Infrastructure.Network;
 using System;
 using System.IO;
 using System.Linq;
@@ -20,9 +21,14 @@ public partial class ScriptRepoUpdater
     private async Task<(string, bool)> UpdateCenterRepoByGitCore(string repoUrl, CheckoutProgressHandler? onCheckoutProgress)
     {
         await ScriptRepositoryStore.Shared.EnsureOfficialRepositoryAsync().ConfigureAwait(false);
-        return await UpdateRepositoryAtPathCoreAsync(repoUrl, CenterRepoPath, "release", onCheckoutProgress, default)
+        var result = await UpdateRepositoryAtPathCoreAsync(repoUrl, CenterRepoPath, "release", onCheckoutProgress, default)
             .ConfigureAwait(false);
+        RepositoryContentChanged?.Invoke(this, EventArgs.Empty);
+        return result;
     }
+
+    /// <summary>仓库更新或重置完成后触发，在后台线程上调用；内容没有变化时也会触发。</summary>
+    public event EventHandler? RepositoryContentChanged;
 
     /// <summary>明确指定来源目录和分支的通用更新入口，复用进程内及跨实例更新互斥。</summary>
     public async Task<(string Directory, bool Updated)> UpdateRepositoryByGitAsync(string repoUrl, string directory,
@@ -35,7 +41,9 @@ public partial class ScriptRepoUpdater
         {
             // 来源锁只覆盖本次更新的目录，同步这个仓库时其他仓库仍可浏览和读取。
             using var sourceAccess = await ScriptRepositoryStore.Shared.EnterSourceAccessAsync(directory, ct).ConfigureAwait(false);
-            return await UpdateRepositoryAtPathCoreAsync(repoUrl.Trim(), directory, branch.Trim(), progress, ct).ConfigureAwait(false);
+            var result = await UpdateRepositoryAtPathCoreAsync(repoUrl.Trim(), directory, branch.Trim(), progress, ct).ConfigureAwait(false);
+            RepositoryContentChanged?.Invoke(this, EventArgs.Empty);
+            return result;
         }
         finally { _repoWriteLock.Release(); }
     }
@@ -54,6 +62,7 @@ public partial class ScriptRepoUpdater
                 VerifySourceDirectory(directory);
                 DirectoryHelper.DeleteReadOnlyDirectory(directory);
             }, ct).ConfigureAwait(false);
+            RepositoryContentChanged?.Invoke(this, EventArgs.Empty);
         }
         finally { _repoWriteLock.Release(); }
     }
@@ -121,7 +130,7 @@ public partial class ScriptRepoUpdater
                 {
                     // 版本和远端都一致时只查询分支 SHA，不重复下载同一内容。
                     var current = repository.Head.Tip?.Sha;
-                    var next = repository.Network.ListReferences(url, CreateCredentialsHandler())
+                    var next = repository.Network.ListReferences(url, CreateCredentialsHandler(), GitProxy.Create(AppProxy, url))
                         .FirstOrDefault(r => r.CanonicalName == "refs/heads/" + branch)?.TargetIdentifier;
                     ct.ThrowIfCancellationRequested();
                     if (next is null) throw new IOException("远端不存在分支：" + branch);
@@ -169,7 +178,6 @@ public partial class ScriptRepoUpdater
             }
             finally { TryDeleteUpdateDirectory(temporary); }
         }, ct).ConfigureAwait(false);
-        if (updated) ScriptRepositoryStore.Shared.NotifyUpdated(directory);
         return (directory, updated);
     }
 

@@ -1,4 +1,5 @@
 using BetterGenshinImpact.Helpers.DpiAwareness;
+using BetterGenshinImpact.View.Controls;
 using BetterGenshinImpact.ViewModel;
 using Microsoft.Extensions.Logging;
 using System;
@@ -6,19 +7,20 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Threading;
+using System.Windows.Media.Imaging;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.Helpers.Ui;
+using BetterGenshinImpact.View.Behavior;
 using Wpf.Ui;
 using Wpf.Ui.Abstractions;
 using Wpf.Ui.Controls;
-using Wpf.Ui.Tray.Controls;
 
 namespace BetterGenshinImpact.View;
 
 public partial class MainWindow : FluentWindow, INavigationWindow
 {
     private readonly ILogger<MainWindow> _logger = App.GetLogger<MainWindow>();
+    private TrayIcon? _trayIcon;
     private ScrollViewer? _currentScrollViewer;
     private double _targetOffset;
     private double _inputVelocity;
@@ -65,17 +67,26 @@ public partial class MainWindow : FluentWindow, INavigationWindow
         if (scrollViewer == null)
             return;
 
+        // 仅显式选择原生滚动的控件退出接管，保留库存表格虚拟化。
+        if (NativeScrolling.GetIsEnabled(scrollViewer))
+            return;
+
         e.Handled = true;
 
         if (_currentScrollViewer != scrollViewer)
         {
             _currentScrollViewer = scrollViewer;
+            // 其他页面沿用原有物理滚动，更新布局后再读取像素偏移。
             if (scrollViewer.CanContentScroll)
             {
                 scrollViewer.CanContentScroll = false;
                 scrollViewer.UpdateLayout();
             }
-
+            _targetOffset = scrollViewer.VerticalOffset;
+        }
+        else if (!_isRenderingSubscribed)
+        {
+            // 上次滚动已经结束：期间程序可能滚动过页面（例如跳转到设置项），从当前位置继续，避免弹回旧位置
             _targetOffset = scrollViewer.VerticalOffset;
         }
 
@@ -120,7 +131,7 @@ public partial class MainWindow : FluentWindow, INavigationWindow
                       ?? Mouse.DirectlyOver as DependencyObject;
         while (current != null)
         {
-            if (current is ScrollViewer scrollViewer && scrollViewer.ScrollableHeight > 0)
+            if (current is ScrollViewer scrollViewer && scrollViewer.ScrollableHeight > 0 && !ShouldScrollOuter(scrollViewer, e.Delta))
             {
                 return scrollViewer;
             }
@@ -140,6 +151,13 @@ public partial class MainWindow : FluentWindow, INavigationWindow
 
         return null;
     }
+
+    /// <summary>
+    /// 选择了 <see cref="ScrollChaining"/> 的区域已经滚到头，应当滚动外层页面
+    /// </summary>
+    private static bool ShouldScrollOuter(ScrollViewer scrollViewer, int delta)
+        => ScrollChaining.GetIsEnabled(scrollViewer)
+           && (delta > 0 ? scrollViewer.VerticalOffset <= 0 : scrollViewer.VerticalOffset >= scrollViewer.ScrollableHeight - 1);
 
     private static DependencyObject? GetParent(DependencyObject child)
     {
@@ -237,18 +255,21 @@ public partial class MainWindow : FluentWindow, INavigationWindow
     {
         base.OnSourceInitialized(e);
         WindowHelper.TryApplySystemBackdrop(this);
+        _trayIcon = new TrayIcon((ContextMenu)FindResource("TrayMenu"), OnNotifyIconLeftDoubleClick,
+            new BitmapImage(new Uri("pack://application:,,,/Resources/Images/logo.png")), "BetterGI");
     }
 
     protected override void OnClosed(EventArgs e)
     {
         _logger.LogDebug("主窗体退出");
+        _trayIcon?.Dispose();
+        _trayIcon = null;
         CompositionTarget.Rendering -= OnCompositionTargetRendering;
         RemoveHandler(PreviewMouseWheelEvent, new MouseWheelEventHandler(OnGlobalPreviewMouseWheel));
         base.OnClosed(e);
-        App.GetService<NotifyIconViewModel>()?.Exit();
     }
 
-    private void OnNotifyIconLeftDoubleClick(NotifyIcon sender, RoutedEventArgs e)
+    private void OnNotifyIconLeftDoubleClick()
     {
         App.GetService<NotifyIconViewModel>()?.ShowOrHide();
     }

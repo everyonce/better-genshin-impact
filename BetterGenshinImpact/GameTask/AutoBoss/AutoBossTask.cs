@@ -1,3 +1,4 @@
+using BetterGenshinImpact.GameTask.Common.Combat;
 using BetterGenshinImpact.GameTask.Common.Resin;
 using BetterGenshinImpact.GameTask.AutoFight.Strategy;
 using BetterGenshinImpact.Core.Input;
@@ -45,12 +46,15 @@ namespace BetterGenshinImpact.GameTask.AutoBoss;
 /// <summary>
 /// 自动首领讨伐独立任务，负责按配置前往 Boss、执行战斗策略、领取征讨之花奖励并处理重定位。
 /// </summary>
-[SoloTaskInfo(TaskId, "自动首领讨伐", Group = "树脂与战斗", Order = 220, OneDragonOrder = 4)]
+[SoloTaskInfo(TaskId, "自动首领讨伐", Group = "树脂与战斗", Order = 220)]
 [SoloTaskSettingsView(typeof(AutoBossSettingsView), typeof(AutoBossSettingsViewModel))]
 public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
 {
     /// <summary>本任务支持的树脂使用方式、种类、档位及默认设置。</summary>
     public static ResinUsageCapability ResinCapability => ResinCapabilities.Boss;
+
+    /// <summary>首领讨伐支持的战斗策略与打法。</summary>
+    public static CombatSetupCapability CombatCapability => CombatCapabilities.Boss;
 
     /// <summary>
     /// 任务稳定标识。
@@ -80,9 +84,9 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
     private AutoBossParam _taskParam = null!;
 
     /// <summary>
-    /// 解析后的实际战斗策略路径，在 <see cref="Initialize"/> 中赋值
+    /// 本次运行的队伍、策略和打法，在 <see cref="Initialize"/> 中赋值
     /// </summary>
-    private string _combatStrategyPath = string.Empty;
+    private CombatSetup _combat = new();
 
     /// <summary>
     /// TXT 战斗策略解析结果；使用 JSON/键鼠策略时为 null
@@ -109,8 +113,6 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
 
     private static readonly TimeSpan OriginalResinRecoveryInterval = TimeSpan.FromMinutes(8);
     private const int MaxQuickUseQuantity = 20;
-
-    private string PathingAssetFolder => Global.Absolute(@"GameTask\AutoBoss\Assets\Pathing");
 
     /// <summary>
     /// 本运行环境的素材缩放比例
@@ -196,7 +198,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
 
         if (_taskParam.TargetItems.Count > 0)
         {
-            _logger.LogInformation("{Name}：材料目标 {Targets}，达到后提前结束", TaskName,
+            _logger.LogInformation("{Name} will stop when you have collected {Targets}.", TaskName,
                 string.Join("，", _taskParam.TargetItems.Select(x => $"{x.ItemName}×{x.TargetCount}")));
         }
 
@@ -242,7 +244,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
     }
 
     /// <summary>
-    /// 按本次参数解析战斗策略：为空时按策略名称生成路径；不是已存在的路径时用 <see cref="CombatStrategyResolver"/> 解析。
+    /// 按本次参数确定战斗设置，用 <see cref="CombatStrategyResolver"/> 解析策略并选择战斗引擎。
     /// </summary>
     /// <param name="param">本次运行的任务参数。</param>
     /// <returns>策略不存在或不受支持时返回失败结果；成功返回 null。</returns>
@@ -251,25 +253,17 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
         _combatScriptBag = null;
         _entryCombatStrategyPath = null;
 
-        // 1. 未设置策略路径时按策略名称生成（与原构造函数行为一致）
-        if (string.IsNullOrWhiteSpace(param.CombatStrategyPath))
-        {
-            param.SetCombatStrategyPath(param.StrategyName);
-        }
+        // 1. 确定战斗设置并按任务能力校验（例如首领讨伐不支持自动连招）
+        _combat = param.ResolveCombat();
+        if (_combat.Validate(CombatCapability) is { } problem)
+            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, problem);
 
-        // 2. 不是已存在的路径（例如任务计划保存的是策略名）时先解析
-        var strategy = CombatStrategyResolver.Parse(param.CombatStrategyPath);
+        // 2. 解析策略：任务计划保存的是策略名，旧入口和 JS 传入的可能是路径
+        var strategy = CombatStrategyResolver.Parse(_combat.Strategy);
         if (!strategy.Exists)
-            return SoloTaskResult.Failed(SoloTaskReasons.StrategyNotFound, $"战斗策略不存在：{param.CombatStrategyPath}");
+            return SoloTaskResult.Failed(SoloTaskReasons.StrategyNotFound, $"战斗策略不存在：{_combat.Strategy}");
         var strategyPath = strategy.Path;
-
-        // 自动连招策略没有对应的文件，首领讨伐不支持
-        if (strategy.Kind == CombatStrategyKind.Combo)
-        {
-            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, "自动首领讨伐不支持自动连招策略。");
-        }
-
-        _combatStrategyPath = strategyPath;
+        _logger.LogInformation("{Name}：{Combat}", TaskName, CombatSetupText.Summary(_combat));
 
         // 3. 按策略类型选择战斗引擎：统一入口（JSON、键鼠）/ TXT
         if (strategy.Kind is not (CombatStrategyKind.Txt or CombatStrategyKind.AutoSelect))
@@ -304,7 +298,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
             if (!await EnsureResinBeforeRound())
             {
                 _stopReason = ResinStopReason.ResinExhausted;
-                _logger.LogInformation("{Name}：原粹树脂不足或补充失败，结束任务", TaskName);
+                _logger.LogInformation("{Name} stopped because there wasn’t enough Original Resin to continue.", TaskName);
                 break;
             }
             
@@ -325,7 +319,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
             var rewardSuccess = await TakeReward();
             if (!rewardSuccess)
             {
-                _logger.LogInformation("{Name}：原粹树脂不足或无法领取奖励，结束任务", TaskName);
+                _logger.LogInformation("{Name} stopped because the reward could not be claimed. Check your Original Resin.", TaskName);
                 break;
             }
 
@@ -337,8 +331,8 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
             
             if (_taskParam.ReturnToStatueAfterEachRound)
             {
-                _logger.LogInformation("{Name}：返回七天神像", TaskName);
-                await new TpTask(_runtime, _config, _ct).TpToStatueOfTheSeven();
+                _logger.LogInformation("{Name} is returning to the Statue of The Seven.", TaskName);
+                await Pluggable.Get<ITpTaskFactory>().Create(_runtime, _config, _ct).TpToStatueOfTheSeven();
                 await _runtime.Delay(3000, _ct);
                 shouldNavigateToBoss = true;
             }
@@ -376,7 +370,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                _logger.LogWarning("{Name}：战前原粹树脂预检失败，将继续通过领奖界面兜底，原因：{Reason}", TaskName, e.Message);
+                _logger.LogWarning("{Name} could not check Original Resin before the fight. It will check again on the rewards screen. {Reason}", TaskName, e.Message);
                 return true;
             }
 
@@ -389,7 +383,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
             // 耗尽和指定次数都允许战前补充，只由本次设置与能力决定。
             if (_selector.ReplenishKinds.Count == 0)
             {
-                _logger.LogInformation("{Name}：未开启可用的补充树脂，停止讨伐", TaskName);
+                _logger.LogInformation("{Name} stopped because no available Resin refill is enabled.", TaskName);
                 return false;
             }
 
@@ -398,7 +392,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
                 return true;
             }
 
-            _logger.LogInformation("{Name}：补充树脂未成功，停止讨伐", TaskName);
+            _logger.LogInformation("{Name} stopped because the Resin refill failed.", TaskName);
             return false;
         }
         finally
@@ -564,7 +558,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
             var targetQuantity = CalculateSupplementalResinTargetQuantity(currentResin);
             if (targetQuantity <= 0)
             {
-                _logger.LogInformation("{Name}：当前原粹树脂 {Count}/{Limit}，使用任意补充树脂都会超过上限，停止补充", TaskName, currentResin.Count, currentResin.Limit);
+                _logger.LogInformation("{Name} read {Count}/{Limit} Original Resin. Even the smallest refill would exceed the limit.", TaskName, currentResin.Count, currentResin.Limit);
                 return false;
             }
 
@@ -604,11 +598,11 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
-                    _logger.LogWarning("{Name}：补充后重新识别原粹树脂失败，停止讨伐，原因：{Reason}", TaskName, e.Message);
+                    _logger.LogWarning("{Name} stopped because it could not read the Resin count after the refill. {Reason}", TaskName, e.Message);
                     return false;
                 }
 
-                _logger.LogInformation("{Name}：补充后原粹树脂 {Count}/{Limit}", TaskName, currentResin.Count, currentResin.Limit);
+                _logger.LogInformation("{Name} read {Count}/{Limit} Original Resin after the refill.", TaskName, currentResin.Count, currentResin.Limit);
                 if (currentResin.Count >= 40)
                 {
                     return true;
@@ -619,7 +613,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
 
             if (!usedAnyResin)
             {
-                _logger.LogInformation("{Name}：未找到可用的须臾树脂或脆弱树脂", TaskName);
+                _logger.LogInformation("{Name} found no Transient Resin or Fragile Resin to use.", TaskName);
                 return false;
             }
         }
@@ -670,7 +664,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
         }
         catch (TimeoutException e)
         {
-            _logger.LogWarning("{Name}：未能打开补充原粹树脂面板，原因：{Reason}", TaskName, e.Message);
+            _logger.LogWarning("{Name} could not open the Original Resin refill panel. {Reason}", TaskName, e.Message);
             return false;
         }
     }
@@ -718,7 +712,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
             return 0;
         }
 
-        if (!await TryClickTextButton(page, "使用", ScaleRect(1163, 761, 61, 38), 3000))
+        if (!await TryClickTextButton(page, "使用", ScaleRect(1131, 732, 126, 96), 3000))
         {
             return 0;
         }
@@ -735,7 +729,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
             return 1;
         }
 
-        _logger.LogWarning("{Name}：点击{ResinName}使用后未识别到快捷使用或获得界面", TaskName, resin.Name);
+        _logger.LogWarning("{Name} selected {ResinName} but could not find a quantity selector or a confirmation.", TaskName, resin.Name);
         return 0;
     }
 
@@ -752,7 +746,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
         var targetQuickQuantity = Math.Min(Math.Min(targetQuantity, availableQuantity), MaxQuickUseQuantity);
         if (targetQuickQuantity <= 0)
         {
-            _logger.LogWarning("{Name}：快捷使用面板未识别到{ResinName}可用数量", TaskName, resin.Name);
+            _logger.LogWarning("{Name} could not read how much {ResinName} is available.", TaskName, resin.Name);
             return 0;
         }
 
@@ -763,7 +757,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
             return 0;
         }
 
-        if (!await TryClickTextButton(page, "使用", ScaleRect(1152, 740, 64, 35), 3000))
+        if (!await TryClickTextButton(page, "使用", ScaleRect(1121, 709, 126, 96), 3000))
         {
             return 0;
         }
@@ -870,7 +864,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
         var text = NormalizeSupplementText(RecognizeSortedOcrText(ScaleRect(915, 540, 93, 81)));
         if (!text.Contains("使用数量", StringComparison.Ordinal))
         {
-            _logger.LogDebug("{Name}：快捷使用数量 OCR 未包含使用数量：{Text}", TaskName, text);
+            _logger.LogDebug("{Name} expected a quantity but read “{Text}”.", TaskName, text);
             return null;
         }
 
@@ -883,7 +877,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
         var quantityText = match.Groups.Count > 1 && match.Groups[1].Success ? match.Groups[1].Value : match.Value;
         if (!match.Success || !int.TryParse(quantityText, NumberStyles.None, CultureInfo.InvariantCulture, out var quantity))
         {
-            _logger.LogDebug("{Name}：快捷使用数量 OCR 解析失败：{Text}", TaskName, text);
+            _logger.LogDebug("{Name} could not read “{Text}” as a number.", TaskName, text);
             return null;
         }
 
@@ -902,7 +896,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
         }
         catch (TimeoutException e)
         {
-            _logger.LogWarning("{Name}：未识别到补充树脂获得界面，原因：{Reason}", TaskName, e.Message);
+            _logger.LogWarning("{Name} could not confirm the Resin refill. {Reason}", TaskName, e.Message);
             return false;
         }
     }
@@ -977,7 +971,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
     /// </summary>
     private async Task RunAutoFight()
     {
-        _logger.LogInformation("{Name}：执行战斗策略", TaskName);
+        _logger.LogInformation("{Name} is running the combat script.", TaskName);
 
         if (_entryCombatStrategyPath != null)
         {
@@ -1007,7 +1001,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
             // 原来战斗任务的业务失败以异常形式中断首领讨伐，现在以结果返回，同样中断并携带子任务的失败原因
             if (fightResult is { Kind: SoloTaskResultKind.Failed })
             {
-                _logger.LogWarning("{Name}：战斗任务失败：{Msg}", TaskName, fightResult.Message);
+                _logger.LogWarning("{Name} could not finish the fight. {Msg}", TaskName, fightResult.Message);
                 throw new SoloTaskAbortException(new SoloTaskResult(fightResult.Kind, fightResult.Message, fightResult.ReasonCode));
             }
         }
@@ -1021,15 +1015,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
 
-        var jsonParam = new AutoFightParam
-        {
-            CombatStrategyPath = _entryCombatStrategyPath!,
-            FightFinishDetectEnabled = true,
-            ExpBasedPickupEnabled = false,
-            KazuhaPickupEnabled = false,
-            PickDropsAfterFightEnabled = false,
-            Timeout = _taskParam.Timeout,
-        };
+        var jsonParam = BuildAutoFightParamForBoss();
 
         var jsonTask = new AutoFightEntryTask(_runtime, _config);
 
@@ -1055,24 +1041,13 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
     }
 
     /// <summary>
-    /// 构造 AutoBoss 专用自动战斗参数：复用战斗检测配置，但不执行任何战后拾取。
+    /// 构造 AutoBoss 专用自动战斗参数：复用战斗检测配置，但不执行任何战后拾取；全部策略类型共用。
     /// </summary>
     private AutoFightParam BuildAutoFightParamForBoss()
     {
         // 参数显式提供战斗配置时使用它，否则沿用全局自动战斗配置
-        var taskParam = new AutoFightParam(_combatStrategyPath, _taskParam.FightConfig ?? _config.AutoFightConfig)
-        {
-            FightFinishDetectEnabled = true,
-            PickDropsAfterFightEnabled = false,
-            KazuhaPickupEnabled = false,
-            QinDoublePickUp = false,
-            ExpBasedPickupEnabled = false,
-            KazuhaPartyName = string.Empty,
-            BattleThresholdForLoot = -1,
-            OnlyPickEliteDropsMode = "DisableAutoPickupForNonElite",
-            Timeout = _taskParam.Timeout
-        };
-        return taskParam;
+        return AutoFightParamFactory.Create(_combat, _taskParam.FightConfig ?? _config.AutoFightConfig,
+            CombatFinishMode.SelfDetect, _taskParam.Timeout);
     }
 
     /// <summary>
@@ -1131,34 +1106,12 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
     /// <exception cref="FileNotFoundException">必需路线文件不存在时抛出。</exception>
     private void ValidateRouteFiles()
     {
-        foreach (var route in GetRequiredRouteFiles(_taskParam.BossName))
+        foreach (var route in AutoBossRouteCatalog.EnumerateRouteFiles(GetBossRouteEntry()))
         {
-            if (!File.Exists(BuildPathingAssetPath(route)))
+            if (!AutoBossAssets.Exists(route))
             {
-                throw new FileNotFoundException($"Boss route file not found: {route}", BuildPathingAssetPath(route));
+                throw new FileNotFoundException($"Boss route file not found: {route}", AutoBossAssets.ResolvePath(route));
             }
-        }
-    }
-
-    /// <summary>
-    /// 获取指定 Boss 启动任务前必须存在的路线文件名。
-    /// </summary>
-    /// <param name="bossName">Boss 名称。</param>
-    /// <returns>需要校验的路线文件名序列。</returns>
-    private static IEnumerable<string> GetRequiredRouteFiles(string bossName)
-    {
-        if (AutoBossData.IsNoPathingSupportBoss(bossName))
-        {
-            yield return $"{bossName}强制传送.json";
-            yield return $"{bossName}键鼠前往.json";
-            yield break;
-        }
-
-        yield return $"{bossName}前往.json";
-
-        if (AutoBossData.IsTalkToStartBoss(bossName))
-        {
-            yield return $"{bossName}战斗后快速前往.json";
         }
     }
 
@@ -1168,7 +1121,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
     /// <exception cref="Exception">游戏窗口不是 16:9 时抛出。</exception>
     private void LogScreenResolution()
     {
-        var gameScreenSize = SystemControl.GetGameScreenRect(_runtime.Window.Handle);
+        var gameScreenSize = _runtime.Window.Viewport;
         if (gameScreenSize.Width * 9 != gameScreenSize.Height * 16)
         {
             _logger.LogError("Game window resolution is not 16:9! Current resolution: {Width}x{Height}", gameScreenSize.Width, gameScreenSize.Height);
@@ -1189,44 +1142,70 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
     {
         await _returnMainUiTask.Start(_ct);
 
-        if (string.IsNullOrWhiteSpace(_taskParam.TeamName))
+        if (string.IsNullOrWhiteSpace(_combat.PartyName))
         {
             return;
         }
 
-        _logger.LogInformation("{Name}: switching to team {TeamName}", TaskName, _taskParam.TeamName);
+        _logger.LogInformation("{Name}: switching to team {TeamName}", TaskName, _combat.PartyName);
         _switchPartyTask ??= new SwitchPartyTask(_runtime);
-        var success = await _switchPartyTask.Start(_taskParam.TeamName, _ct);
+        var success = await _switchPartyTask.Start(_combat.PartyName, _ct);
         if (!success)
         {
-            throw new InvalidOperationException($"Failed to switch to team: {_taskParam.TeamName}");
+            throw new InvalidOperationException($"Could not switch to party {_combat.PartyName}.");
         }
     }
 
     /// <summary>
-    /// 按 Boss 类型执行前往路线，特殊 Boss 使用强制传送加键鼠宏路线。
+    /// 按清单声明的步骤序列前往 Boss，步骤类型由清单决定，代码不关心 Boss 属于哪种类型。
     /// </summary>
     private async Task NavigateToBoss()
     {
         _logger.LogInformation("{Name}: traveling to {Boss}", TaskName, _taskParam.BossName);
-        if (AutoBossData.IsNoPathingSupportBoss(_taskParam.BossName))
-        {
-            await RunPathingFile($"{_taskParam.BossName}强制传送.json");
-            await RunKeyMouseFile($"{_taskParam.BossName}键鼠前往.json");
-            return;
-        }
-
-        await RunPathingFile($"{_taskParam.BossName}前往.json");
+        await RunApproach(GetBossRouteEntry());
     }
 
     /// <summary>
-    /// 加载并执行 AutoBoss 资产目录中的寻路 JSON 文件。
+    /// 顺序执行清单中的前往步骤：地图追踪走寻路，键鼠步骤走宏回放。
     /// </summary>
-    /// <param name="fileName">路线文件名。</param>
-    private async Task RunPathingFile(string fileName)
+    /// <param name="entry">当前 Boss 的清单条目。</param>
+    private async Task RunApproach(AutoBossRouteEntry entry)
+    {
+        for (var i = 0; i < entry.Approach.Count; i++)
+        {
+            var step = entry.Approach[i];
+            if (AutoBossStepType.Pathing.Equals(step.Type, StringComparison.OrdinalIgnoreCase))
+            {
+                await RunPathingFile(step.File);
+            }
+            else if (AutoBossStepType.KeyMouse.Equals(step.Type, StringComparison.OrdinalIgnoreCase))
+            {
+                await RunKeyMouseFile(step.File);
+            }
+            else
+            {
+                throw new Exception($"Cannot reach {_taskParam.BossName}. Step {i + 1} has an unknown type ({step.Type}).");
+            }
+        }
+    }
+
+    /// <summary>
+    /// 取当前 Boss 的清单条目。
+    /// </summary>
+    /// <returns>当前 Boss 的清单条目。</returns>
+    private AutoBossRouteEntry GetBossRouteEntry()
+    {
+        return AutoBossRouteCatalog.Find(_taskParam.BossName)!;
+    }
+
+    /// <summary>
+    /// 加载并执行清单中的寻路路线。
+    /// </summary>
+    /// <param name="routePath">相对 AutoBoss 资源根目录的路线路径。</param>
+    private async Task RunPathingFile(string routePath)
     {
         await _returnMainUiTask.Start(_ct);
-        var task = PathingTask.BuildFromFilePath(BuildPathingAssetPath(fileName)) ?? throw new Exception($"Failed to parse pathing file: {fileName}");
+        var task = AutoBossAssets.LoadPathingTask(routePath) ?? throw new Exception($"Failed to parse pathing file: {routePath}");
         await RunPathingTask(task);
     }
 
@@ -1257,24 +1236,14 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
     }
 
     /// <summary>
-    /// 执行 AutoBoss 资产目录中的键鼠宏路线文件。
+    /// 执行清单中的键鼠宏路线文件。
     /// </summary>
-    /// <param name="fileName">键鼠宏文件名。</param>
-    private async Task RunKeyMouseFile(string fileName)
+    /// <param name="routePath">相对 AutoBoss 资源根目录的键鼠宏路径。</param>
+    private async Task RunKeyMouseFile(string routePath)
     {
         await _returnMainUiTask.Start(_ct);
-        var json = await File.ReadAllTextAsync(BuildPathingAssetPath(fileName), _ct);
+        var json = AutoBossAssets.ReadText(routePath);
         await KeyMouseMacroPlayer.PlayMacro(_runtime, json, _ct, false);
-    }
-
-    /// <summary>
-    /// 拼接 AutoBoss 路线资产的绝对路径。
-    /// </summary>
-    /// <param name="fileName">路线或键鼠宏文件名。</param>
-    /// <returns>资源文件绝对路径。</returns>
-    private string BuildPathingAssetPath(string fileName)
-    {
-        return Path.Combine(PathingAssetFolder, fileName);
     }
 
     /// <summary>
@@ -1286,7 +1255,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
         using var navigationCts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
         var page = new BvPage(_runtime, navigationCts.Token);
 
-        _logger.LogInformation("{Name}：开始寻找征讨之花", TaskName);
+        _logger.LogInformation("{Name} is looking for the Trounce Blossom.", TaskName);
 
         var navigationStopwatch = Stopwatch.StartNew();
         var navigationTimeout = TimeSpan.FromSeconds(20);
@@ -1309,7 +1278,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
                 if (completedTask == monitorRewardPromptTask)
                 {
                     await monitorRewardPromptTask;
-                    _logger.LogInformation("{Name}：已进入征讨之花领奖界面", TaskName);
+                    _logger.LogInformation("{Name} opened the Trounce Blossom rewards.", TaskName);
                     return;
                 }
 
@@ -1396,7 +1365,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
             var boxRegions = page.Locator(LoadRecognitionObject("RewardBox")).FindAll();
             if (boxRegions.Count < 1)
             {
-                _logger.LogWarning("{Name}：未找到征讨之花图标，调整视角重试", TaskName);
+                _logger.LogWarning("{Name} could not find the Trounce Blossom. Looking again from a different angle.", TaskName);
                 InputHub.Foreground.Mouse.MoveMouseBy(ScaleX(200), 0);
                 await _runtime.Delay(250, ct);
                 continue;
@@ -1442,7 +1411,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
                         isMovingForward = false;
                     }
 
-                    _logger.LogInformation("{Name}：检测到攀爬状态，尝试脱离", TaskName);
+                    _logger.LogInformation("{Name} detected that the character was climbing and is trying to let go.", TaskName);
                     InputHub.Foreground.SimulateAction(GIActions.Drop);
                     await _runtime.Delay(1000, ct);
                     InputHub.Foreground.SimulateAction(GIActions.MoveLeft, KeyType.KeyDown);
@@ -1511,12 +1480,12 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
         {
             if (!await WaitForRewardResultReady(page))
             {
-                _logger.LogWarning("{Name}：奖励结果页未检测到“点击空白区域继续”，已跳过本轮奖励识别", TaskName);
+                _logger.LogWarning("{Name} could not confirm the rewards screen. Skipping the item count for this fight.", TaskName);
                 return;
             }
 
             // 使用多页识别（自动检测是否需要翻页）
-            _logger.LogInformation("{Name}：开始奖励识别", TaskName);
+            _logger.LogInformation("{Name} is reading the rewards.", TaskName);
             var rewards = RewardResultRecognizer.Instance.RecognizeMultiPage(_runtime);
 
             if (rewards.Count == 0)
@@ -1533,17 +1502,17 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
             {
                 if (!TargetItemCatalog.Instance.TryGetBossProfile(_taskParam.BossName, out _))
                 {
-                    _logger.LogWarning("{Name}：当前首领没有奖励数据，跳过材料目标进度计算", TaskName);
+                    _logger.LogWarning("{Name} has no item data for this boss. Skipping the material count.", TaskName);
                     return;
                 }
 
                 var progress = TargetItemCatalog.Instance.CalculateBoss(_taskParam.TargetItems, _rewardSummary);
                 _itemStopReached = progress.AllSatisfied;
-                LogTargetProgress("材料目标", progress);
+                LogTargetProgress("Material targets", progress);
 
                 if (_itemStopReached)
                 {
-                    _logger.LogInformation("{Name}：材料目标已全部达成", TaskName);
+                    _logger.LogInformation("{Name} collected all the requested materials.", TaskName);
                 }
             }
         }
@@ -1558,7 +1527,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
     /// </summary>
     private void LogTargetProgress(string label, TargetProgress progress)
     {
-        _logger.LogInformation("{Name}：{Label}进度 {Targets}", TaskName, label,
+        _logger.LogInformation("{Name} · {Label} · {Targets}", TaskName, label,
             string.Join("，", progress.Targets.Select(x => $"{x.ItemName} {x.CountedCount}/{x.TargetCount}")));
     }
 
@@ -1602,12 +1571,12 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
             if (supplementRegions.Count > 0)
             {
                 _stopReason = ResinStopReason.ResinExhausted;
-                _logger.LogInformation("{Name}：领奖界面提示补充原粹树脂，当前原粹树脂不足", TaskName);
+                _logger.LogInformation("{Name} found a refill prompt on the rewards screen. There isn’t enough Original Resin.", TaskName);
             }
             else
             {
                 _stopReason = ResinStopReason.NoUsableOption;
-                _logger.LogWarning("{Name}：未能在世界 Boss 领奖界面点击“使用原粹树脂”，原因：{Reason}", TaskName, e.Message);
+                _logger.LogWarning("{Name} could not select Original Resin to claim the boss reward. {Reason}", TaskName, e.Message);
             }
 
             return false;
@@ -1683,30 +1652,31 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
     /// </summary>
     private async Task RepositionAfterFight()
     {
-        if (AutoBossData.IsTalkToStartBoss(_taskParam.BossName))
+        var entry = GetBossRouteEntry();
+        var reposition = entry.Reposition;
+        if (AutoBossReposition.Route.Equals(reposition, StringComparison.OrdinalIgnoreCase))
         {
-            _logger.LogInformation("{Name}：战后重新靠近交互点", TaskName);
-            await RunPathingFile($"{_taskParam.BossName}战斗后快速前往.json");
+            _logger.LogInformation("{Name} is approaching the interaction point again after the fight.", TaskName);
+            await RunPathingFile(entry.RepositionRoute);
             return;
         }
 
-        if (AutoBossData.IsNoPathingSupportBoss(_taskParam.BossName))
+        if (AutoBossReposition.ReplayApproach.Equals(reposition, StringComparison.OrdinalIgnoreCase))
         {
-            _logger.LogInformation("{Name}：重新执行特殊路线靠近首领", TaskName);
-            await NavigateToBoss();
+            _logger.LogInformation("Repeating the route to {Name}.", TaskName);
+            await RunApproach(entry);
             return;
         }
 
-        if (AutoBossData.ShouldRerunRoute(_taskParam.BossName))
+        if (!AutoBossReposition.LastPoint.Equals(reposition, StringComparison.OrdinalIgnoreCase))
         {
-            _logger.LogInformation("{Name}：重新执行完整路线靠近首领", TaskName);
-            await RunPathingFile($"{_taskParam.BossName}前往.json");
-            return;
+            throw new Exception($"Cannot reposition after defeating {_taskParam.BossName}. Unknown strategy ({reposition}).");
         }
 
-        _logger.LogInformation("{Name}：重新靠近首领位置并等待 4 秒", TaskName);
-        var routePath = BuildPathingAssetPath($"{_taskParam.BossName}前往.json");
-        var originalTask = PathingTask.BuildFromFilePath(routePath) ?? throw new Exception($"Failed to parse pathing file: {routePath}");
+        _logger.LogInformation("{Name} is returning to the boss and waiting four seconds.", TaskName);
+        var normalRoute = entry.LastPathingFile();
+        var originalTask = AutoBossAssets.LoadPathingTask(normalRoute)
+                           ?? throw new Exception($"Could not read the route in {normalRoute}.");
         var lastPosition = originalTask.Positions.LastOrDefault() ?? throw new Exception("Route file is missing path points");
         var repositionTask = new PathingTask
         {

@@ -7,7 +7,9 @@ using OpenCvSharp;
 using System;
 using System.Diagnostics;
 using System.Linq;
+using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace BetterGenshinImpact.Core.Script.Dependence;
 
@@ -31,6 +33,50 @@ public sealed class WalkingFrame : IDisposable
 
     /// <summary>True once the owned image has been released.</summary>
     private bool _disposed;
+
+    /// <summary>Lossless screenshot from before OCR or any later edits through Image.SrcMat.</summary>
+    private byte[]? _png;
+
+    /// <summary>Immutable bytes for the native evidence writer. Never exposed to script.</summary>
+    internal byte[]? OriginalPng => Volatile.Read(ref _png);
+
+    /// <summary>Milliseconds spent encoding the screenshot alongside HUD recognition.</summary>
+    public double EncodeMs { get; private set; }
+
+    /// <summary>Milliseconds the reader still had to wait for that PNG after recognizing the HUD.</summary>
+    public double EncodeWaitMs { get; private set; }
+
+    /// <summary>Read the HUD and prepare evidence within the reader's single outstanding operation.</summary>
+    internal void PrepareEvidence(string root, CancellationToken token, Action inspect, Func<Mat, byte[]>? encode = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (OriginalPng != null) throw new InvalidOperationException("Screenshot already prepared.");
+        token.ThrowIfCancellationRequested();
+        CaptureStorageBudget.Check(Path.Combine(root, "observations"), CaptureStorageBudget.FrameReserveBytes);
+
+        using var snapshot = Image.SrcMat.Clone();
+        var worker = Task.Run(() =>
+        {
+            var start = Stopwatch.GetTimestamp();
+            var png = encode == null ? CaptureImageWriter.Encode(root, snapshot, null) : encode(snapshot);
+            EncodeMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            return png;
+        }, token);
+
+        // Join even on cancellation or failed OCR. The worker must finish before
+        // we dispose its pixels or admit the next walking frame.
+        byte[] prepared;
+        try { inspect(); }
+        finally
+        {
+            var start = Stopwatch.GetTimestamp();
+            prepared = worker.GetAwaiter().GetResult();
+            EncodeWaitMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }
+
+        token.ThrowIfCancellationRequested();
+        Volatile.Write(ref _png, prepared);
+    }
 
     /// <summary>Take ownership of the captured region.</summary>
     internal WalkingFrame(ImageRegion image, long capturedAt, Guid epoch, long source)
@@ -86,13 +132,13 @@ public sealed class WalkingFrame : IDisposable
     }
 
     /// <summary>Background experiment that also reads the text regions before offering the image.</summary>
-    internal static WalkingFrame? Read(GameRuntime runtime, int pid, CancellationToken token)
+    internal static WalkingFrame? Read(GameRuntime runtime, int pid, CancellationToken token, string root)
     {
         var result = Capture(runtime, pid, token);
         if (result == null) return null;
         try
         {
-            result.ReadHud(token);
+            result.PrepareEvidence(root, token, () => result.ReadHud(token));
             token.ThrowIfCancellationRequested();
             if (Available(runtime, pid)) return result;
             result.Dispose();
@@ -137,6 +183,7 @@ public sealed class WalkingFrame : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        Interlocked.Exchange(ref _png, null);
         Image.Dispose();
     }
 }

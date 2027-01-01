@@ -43,7 +43,7 @@ public sealed class PuloniaLegacyHistoryRecord
     /// <summary>Original display name, without reading a current plan.</summary>
     public string PlanName => _document.Value<string>("plan_name")!;
     /// <summary>The historical recorded status, not a new outcome judgment.</summary>
-    public PuloniaTaskRunStatus Status { get; }
+    public PuloniaLegacyRunStatus Status { get; }
     /// <summary>Original submission timestamp for ordering read-only results.</summary>
     public DateTimeOffset SubmittedAt { get; }
     /// <summary>Original snapshot string; no model, cache, account or resource is loaded from it.</summary>
@@ -67,7 +67,7 @@ public sealed class PuloniaLegacyHistoryRecord
 
     /// <summary>Freeze validated facts and original bytes without creating a current model.</summary>
     internal PuloniaLegacyHistoryRecord(byte[] originalBytes, JObject document, string planId,
-        Guid requestId, Guid runId, Guid? resumedFrom, PuloniaTaskRunStatus status,
+        Guid requestId, Guid runId, Guid? resumedFrom, PuloniaLegacyRunStatus status,
         DateTimeOffset submittedAt, bool unresolved, string[] reasons)
     {
         _originalBytes = (byte[])originalBytes.Clone();

@@ -46,14 +46,14 @@ public static class PuloniaLegacyHistoryReader
         Text(root, "plan_name");
         Text(root, "message");
         foreach (var key in new[] { "verified_uid", "current_task_address", "resume_from_task_address" }) OptionalText(root, key);
-        var status = (PuloniaTaskRunStatus)Integer(root, "status", 0, 9);
+        var status = (PuloniaLegacyRunStatus)Integer(root, "status", 0, 9);
         var submitted = Date(root, "submitted_at");
         OptionalDate(root, "started_at");
         OptionalDate(root, "finished_at");
         var snapshot = Text(root, "snapshot_json");
         ValidateSnapshot(snapshot, planId);
-        var unresolved = status is PuloniaTaskRunStatus.Queued or PuloniaTaskRunStatus.Running
-            or PuloniaTaskRunStatus.Cancelling or PuloniaTaskRunStatus.Interrupted or PuloniaTaskRunStatus.NeedsAttention;
+        var unresolved = status is PuloniaLegacyRunStatus.Queued or PuloniaLegacyRunStatus.Running
+            or PuloniaLegacyRunStatus.Cancelling or PuloniaLegacyRunStatus.Interrupted or PuloniaLegacyRunStatus.NeedsAttention;
         foreach (var token in OptionalArray(root, "node_results"))
             unresolved |= ValidateNode(AsObject(token, "node_result"));
         foreach (var token in OptionalArray(root, "completed_task_addresses")) StringValue(token, "completed_task_address");

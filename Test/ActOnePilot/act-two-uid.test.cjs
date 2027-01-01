@@ -1,5 +1,62 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs');
 const bgi=require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js');
+
+test('a camera command can recover its own missing ID from the same field image',()=>{
+    const request={mission:'questStep',step:'explorationWaypointRelook'};
+    const pos={map:'Teyvat',x:-938.2,y:2226.7};
+    const field=[{text:'Leave city',x:80,y:210,width:122,height:30}];
+    let calls=0;
+    // Dimensions from the enlarged crop on the image where the patrol stopped.
+    const id={text:'UID:314159265',x:6,y:37,width:532,height:63};
+    const read=(...area)=>{
+        assert.deepEqual(area,[1680,1040,240,40]);
+        calls++;
+        return [id,{text:'Q',x:371,y:0,width:75,height:24}];
+    };
+    const result=bgi.observeAccount(request,field,false,pos,true,read);
+    assert.equal(calls,1);
+    assert.deepEqual(result,[...field,{
+        text:id.text,x:1682,y:1040+37/3,width:532/3,height:21
+    }]);
+    assert.equal(field.length,1);
+
+    const other={...result[1],text:'UID:112223334'};
+    const fail=()=>assert.fail('unexpected OCR call');
+    const existing=[other];
+    assert.equal(bgi.observeAccount(request,existing,false,pos,true,fail),existing);
+    assert.equal(bgi.observeAccount(request,field,true,null,false,fail),field);
+    assert.equal(bgi.observeAccount(request,field,false,pos,false,fail),field);
+    assert.equal(bgi.observeAccount(null,field,false,pos,true,fail),field);
+
+    const numbers=bgi.observeAccount(request,field,false,pos,true,()=>[
+        id,{...id,text:other.text},{...id,text:'12345678'}
+    ]);
+    assert.deepEqual(numbers.map(r=>r.text),[field[0].text,id.text,other.text]);
+});
+test('only the crop loses the I in the UID label while fighting the tower guards',()=>{
+ const vm=require('node:vm'),ctx=vm.createContext({});
+ vm.runInContext(fs.readFileSync(require.resolve('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js'),'utf8'),ctx);
+    const pairs=[
+        [{"x":1722,"y":1048,"width":147,"height":29,"text":":600000000"},{"text":"UD:600000000","x":5,"y":37,"width":537,"height":38}],
+        [{"x":1732,"y":1052,"width":129,"height":23,"text":"600000000"},{"text":"UD:600000000","x":5,"y":37,"width":537,"height":38}],
+        [{"x":1730,"y":1048,"width":133,"height":29,"text":"600000000"},{"text":"UD:600000000","x":5,"y":37,"width":537,"height":38}],
+        [{"x":1730,"y":1048,"width":133,"height":29,"text":"600000000"},{"text":"UD:600000000","x":5,"y":37,"width":536,"height":38}]
+    ];
+    const merge=(full,crop)=>Array.from(ctx.actOneMergeControlCropRows(full,crop,1680,1040));
+    for(const [digits,crop] of pairs){
+        assert.deepEqual(merge([digits],[crop]),[digits]);
+
+        const conflicting={...crop,text:crop.text.replace('600','601')};
+        assert.equal(merge([digits],[conflicting]).length,2);
+        assert.equal(merge([digits],[{...crop,width:crop.width-30}]).length,2);
+        const alone=merge([],[crop]);
+        assert.equal(alone[0].text,crop.text);
+        const onFullScreen=[digits,...alone];
+        assert.equal(ctx.actOneCanonicalUidRows(onFullScreen,onFullScreen).length,2);
+        assert.equal(ctx.actOneCanonicalUidRows(onFullScreen).length,2);
+    }
+});
+
 test('a cropped reread confirms guild glare only when both boxes and all digits agree', () => {
     const digits = '314159265';
     const rows = [{text:'JID: '+digits, x:1690, y:1048, width:173, height:27}];
@@ -51,13 +108,22 @@ test('guild frame 6 full-screen digits and scaled UID form one native OCR row',(
  const original=pair=>pair.map(r=>({...r,text:r.text.replace('123456789',historical)}));
  assert.equal(bgi.originalAccount(original(merged)),true);
  assert.deepEqual(Array.from(ctx.actOneCanonicalUidRows([named,bare])),[named]);
- // On leaving the guild, the full-screen read kept the colon while the crop kept the entire label.
- const digits='000000001',tail={text:':'+digits,x:1722,y:1052,width:139,height:23};
- const label={text:'UID:'+digits,x:5,y:37,width:537,height:38};
- const read=row=>ctx.actOneMergeControlCropRows([row],[label],1680,1040);
- assert.deepEqual(Array.from(read(tail),r=>r.text),[label.text]);
- for(const change of [{x:1712},{width:123},{text:':000000002'},{text:'::'+digits}])
-    assert.equal(read({...tail,...change}).length,2);
+ // On two departures from Katheryne the full-screen label lost "UID".
+ // Reproduce both bounding boxes and the original 3× crop measurements.
+ const digits='000000001';
+ for(const [tail,crop] of [
+    [{text:':'+digits,x:1722,y:1052,width:139,height:23},{x:5,width:537}],
+    [{text:': '+digits,x:1724,y:1048,width:139,height:29},{x:3,width:541}],
+ ]) {
+    const label={text:'UID:'+digits,y:37,height:38,...crop};
+    const read=(...rows)=>Array.from(ctx.actOneMergeControlCropRows(rows,[label],1680,1040));
+    assert.deepEqual(read(tail).map(r=>r.text),[label.text]);
+    assert.equal(read(tail,{...tail}).length,3);
+    for(const change of [{x:1712},{width:123},{y:1039},
+        ...[':000000002',': 000000002','::'+digits,':  '+digits,': 0'+digits,'A: '+digits].map(text=>({text}))]){
+        assert.equal(read({...tail,...change}).length,2,JSON.stringify(change));
+    }
+ }
  const alt=rows.map(r=>({...r,text:r.text.replace('123456789','1234567890')}));
  assert.deepEqual(Array.from(ctx.actOneCanonicalUidRows(alt)),[alt[1]]);
  for(const pair of [[bare,{...named,text:'UID:123456780'}],[bare,{...named,x:named.x+12}],

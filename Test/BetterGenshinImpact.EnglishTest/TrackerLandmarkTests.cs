@@ -1,0 +1,240 @@
+using System.IO;
+using BetterGenshinImpact.Core.Recognition;
+using BetterGenshinImpact.GameTask.Model.Area;
+using Microsoft.ClearScript;
+using Microsoft.ClearScript.V8;
+using OpenCvSharp;
+using Xunit;
+
+namespace BetterGenshinImpact.EnglishTest;
+
+/// <summary>
+/// Exercises BetterGI’s native matcher on the recorded tracker crops.
+/// The first two show a teleporter misread as “C”. The third is real
+/// quest text. The last two show the Guild emblem misread as “4” and “a”.
+/// </summary>
+public sealed class TrackerLandmarkTests : IDisposable
+{
+    /// <summary>Native-scale crops from the two stops, followed by a real quest label.</summary>
+    private readonly Mat _views;
+    /// <summary>Use BetterGI's own JS, vision bindings and matcher.</summary>
+    private readonly V8ScriptEngine _engine = new(V8ScriptEngineFlags.UseCaseInsensitiveMemberBinding);
+
+    /// <summary>Order of the original crops in the embedded photograph strip.</summary>
+    private enum View
+    {
+        /// <summary>First patrol at the teleporter.</summary>
+        GateOne,
+        /// <summary>Second patrol at the teleporter.</summary>
+        GateTwo,
+        /// <summary>Quest title and distance in the tracker.</summary>
+        Quest,
+        /// <summary>Guild emblem misread as a digit.</summary>
+        Digit,
+        /// <summary>Guild emblem misread as a letter.</summary>
+        Letter,
+        /// <summary>Stationary gate view that read as U on the ninth walk.</summary>
+        IdleGate
+    }
+
+    /// <summary>Load the shipped script and template, without a game window.</summary>
+    public TrackerLandmarkTests()
+    {
+        using var stream = GetType().Assembly.GetManifestResourceStream("TrackerLandmarkViews.png");
+        _views = Mat.FromStream(stream!, ImreadModes.Color);
+        var pilot = Path.Combine(AppContext.BaseDirectory, "User/JsScript/ActOnePilot");
+        foreach (var asset in new[] { "gate-teleporter-ring.png", "guild-emblem.png", "journal-icon.png" })
+        {
+            Assert.True(File.Exists(Path.Combine(pilot, "assets", asset)), $"Missing task image {asset}.");
+        }
+        _engine.AddHostObject("OpenCvSharp", new HostTypeCollection(typeof(Mat).Assembly));
+        _engine.AddHostType("RecognitionObject", typeof(RecognitionObject));
+        _engine.AddHostObject("readAsset", new Func<string, Mat>(name => Cv2.ImRead(Path.Combine(pilot, name))));
+        _engine.Execute("var file = { readImageMatSync: name => readAsset(name) };");
+        _engine.Execute(File.ReadAllText(Path.Combine(pilot, "mission.js")));
+        _engine.Execute(File.ReadAllText(Path.Combine(pilot, "bgi.js")));
+    }
+
+    /// <summary>Release the native script engine and image buffer.</summary>
+    public void Dispose()
+    {
+        _engine.Dispose();
+        _views.Dispose();
+    }
+
+    /// <summary>Restore a recorded crop to its original coordinates.</summary>
+    private Mat Screen(View row)
+    {
+        var image = new Mat(1080, 1920, MatType.CV_8UC3, Scalar.Black);
+        // The earlier captures start at (50, 190). The last also includes the journal above the tracker.
+        var bounds = row == View.IdleGate ? new Rect(40, 175, 655, 180) : new Rect(50, 190, 645, 165);
+        using var crop = _views.SubMat(new Rect(0, (int)row * 165, bounds.Width, bounds.Height));
+        using var region = image.SubMat(bounds);
+        crop.CopyTo(region);
+        return image;
+    }
+
+    /// <summary>Test the published HUD, including the original OCR box and native frame stamp.</summary>
+    private bool Removed(Mat screen, string mutation = "", bool atGuild = false)
+    {
+        using var image = new ImageRegion(screen.Clone(), 0, 0);
+        _engine.AddHostObject("image", image);
+        return (bool)_engine.Evaluate("""
+            (() => {
+                const pos = {map:'Teyvat', x:-1119.26, y:2191.03, cameraAngle:355};
+                const request = {mission:'observe'};
+                const hud = {world:true, groundControls:true, healthPct:1, enemyBarObservation:{state:'clear'},
+                    captureStamp:{session:'gate', frameId:3, capturedAt:342}, objectives:['C']};
+                const rows = [{text:'C', x:65, y:230, width:143, height:85}];
+                const full = [{text:'Kaeya', x:1720, y:480, width:80, height:18}];
+
+            """ + "\nconst guild = " + (atGuild ? "true" : "false") + ";\n" + """
+                if (guild) {
+                    Object.assign(pos, {x:-938.28, y:2226.87, cameraAngle:225});
+                    Object.assign(rows[0], {text:'4', x:217, y:247, width:29, height:33});
+                    hud.objectives = ['4'];
+                }
+            """ + "\n" + mutation + ";\n" + """
+                checkTrackerLandmarks(image, request, hud, pos, rows, full, v => v?.dispose?.());
+                if (hud.objectives.length) return false;
+                const match = guild ? hud.guildTrackerEmblem : hud.gateTrackerCrystal;
+                if (match?.frameId !== 3 || match.capturedAt !== 342 || !(match.score >= (guild ? .95 : .86)) ||
+                    hud.groundObjectiveIgnored !== rows) throw Error("Missing evidence for this image");
+                return true;
+            })()
+            """);
+    }
+
+    /// <summary>The same emblem produced two different native OCR results on successive patrols.</summary>
+    [Fact]
+    public void GuildEmblemIsRecognizedWithBothReadings()
+    {
+        using var digit = Screen(View.Digit);
+        Assert.True(Removed(digit, atGuild: true));
+
+        using var letter = Screen(View.Letter);
+        Assert.True(Removed(letter, """
+            Object.assign(rows[0], {text:'a', x:216, width:30, height:34});
+            hud.objectives = ['a'];
+            """, atGuild: true));
+    }
+
+    /// <summary>Do not ignore a quest, hazard, missing scan or change of position.</summary>
+    [Theory]
+    [InlineData("pos.x += 2")]
+    [InlineData("pos.cameraAngle += 3")]
+    [InlineData("hud.interact = true")]
+    [InlineData("hud.enemyBarObservation = null")]
+    [InlineData("hud.hostileDirectionArrow = {}")]
+    [InlineData("full.length = 0")]
+    [InlineData("full.push({text:'Speak to Katheryne', x:230, y:250, width:160, height:24})")]
+    [InlineData("rows.push(rows[0])")]
+    [InlineData("rows[0].text = '4/4'")]
+    [InlineData("rows[0].x = NaN")]
+    [InlineData("rows[0].width = 70")]
+    [InlineData("rows[0].y += 8")]
+    [InlineData("hud.objectives = ['a']")]
+    [InlineData("hud.objectives = ['4','Speak to Katheryne']")]
+    public void KeepUncertainGuildReadings(string change)
+    {
+        using var view = Screen(View.Digit);
+        Assert.False(Removed(view, change, atGuild: true));
+    }
+
+    /// <summary>A bright mark inside the icon box but off its curved shape may be text.</summary>
+    [Fact]
+    public void AWhitePixelOffTheEmblemVetoesRemoval()
+    {
+        using var photo = Screen(View.Digit);
+        photo.At<Vec3b>(271, 217) = new Vec3b(255, 255, 255);
+        Assert.False(Removed(photo, atGuild: true));
+    }
+
+    /// <summary>Treat the crystal as scenery only in the measured scene and field state.</summary>
+    [Fact]
+    public void OriginalRingIsRecognizedInBothPatrols()
+    {
+        foreach (var row in new[] { View.GateOne, View.GateTwo })
+        {
+            using var scene = Screen(row);
+            Assert.True(Removed(scene), $"Crop {row}");
+        }
+
+        using var screen = Screen(View.GateOne);
+        foreach (var change in new[]
+        {
+            "pos.x += 2", "pos.cameraAngle = 350", "rows[0].width = 22", "rows[0].text = 'D'",
+            "rows.push({text:'Go'})", "full[0].x = 70; full[0].y = 240", "full[0].height = NaN",
+            "hud.interact = true", "hud.healthPct = .8", "hud.hostileDirectionArrow = true",
+            "hud.enemyBarObservation.state = 'ambiguous'", "hud.world = false", "hud.climbing = true",
+            "request.mission = 'combat'", "full.length = 0"
+        }) Assert.False(Removed(screen, change), change);
+
+        screen.SetTo(Scalar.Black);
+        Assert.False(Removed(screen));
+    }
+
+    /// <summary>
+    /// The idle waypoint animation in this gate recording alternated between C and U.
+    /// A one-pixel clip at the left edge of the tracker left a 138-pixel-wide OCR box.
+    /// </summary>
+    [Fact]
+    public void IdleGateAnimationStillRequiresAnOtherwiseEmptyTracker()
+    {
+        using var scene = Screen(View.IdleGate);
+        foreach (var letter in new[] { "C", "U" })
+        {
+            var crop = $"hud.objectives[0] = rows[0].text = '{letter}'; rows[0].width = 138;";
+            Assert.True(Removed(scene, crop), letter);
+            Assert.False(Removed(scene, crop + "rows[0].width = 137"));
+            Assert.False(Removed(scene, crop + "hud.objectives[0] = rows[0].text = 'Use the waypoint'"));
+            const string button = "full.push({text:'B', x:26, y:162, width:71, height:74});";
+            var overlap = crop + button;
+            Assert.True(Removed(scene, overlap), letter);
+            Assert.False(Removed(scene, overlap + "full[1].x += 20"));
+            Assert.False(Removed(scene, overlap + "full[1].text = 'Explore'"));
+            Assert.False(Removed(scene, overlap + button));
+            Assert.False(Removed(scene, overlap + "full.push({text:'Go', x:65, y:232, width:30, height:18})"));
+
+            // Identical OCR boxes with the journal itself missing.
+            using var covered = scene.Clone();
+            Cv2.Rectangle(covered, new Rect(46, 182, 20, 45), Scalar.Black, -1);
+            Assert.False(Removed(covered, overlap));
+        }
+
+        // The final whole-screen observation before the patrol held at the gate.
+        Assert.True(Removed(scene, "hud.objectives[0] = 'U'; Object.assign(rows[0], {text:'U', x:67, width:139, height:82})"));
+    }
+
+    /// <summary>Keep the objective when its lettering and the crystal overlap, even if OCR missed the words.</summary>
+    [Fact]
+    public void ActualQuestTextVetoesRemoval()
+    {
+        foreach (var landmark in new[] { View.GateOne, View.IdleGate, View.Digit })
+        {
+            using var quest = Screen(View.Quest);
+            Assert.False(Removed(quest));
+
+            foreach (var gold in new[] { true, false })
+            {
+                using var mask = quest.InRange(gold ? new Scalar(0, 155, 212) : new Scalar(225, 225, 225),
+                    gold ? new Scalar(110, 255, 255) : Scalar.White);
+                Assert.True(mask.CountNonZero() > 100);
+                using var scene = Screen(landmark);
+                quest.CopyTo(scene, mask);
+                Assert.False(Removed(scene, atGuild: landmark == View.Digit));
+
+                // Keep an intact landmark and place a single pixel of the
+                // title or distance at the other end of the tracker crop.
+                using var edge = Screen(landmark);
+                Cv2.MinMaxLoc(mask, out _, out _, out _, out var point);
+                edge.Set(314, 680, quest.At<Vec3b>(point.Y, point.X));
+                var cropReading = landmark == View.IdleGate
+                    ? "hud.objectives[0] = rows[0].text = 'U'; rows[0].width = 138;" +
+                      "full.push({text:'B', x:26, y:162, width:71, height:74})"
+                    : "";
+                Assert.False(Removed(edge, cropReading, atGuild: landmark == View.Digit));
+            }
+        }
+    }
+}

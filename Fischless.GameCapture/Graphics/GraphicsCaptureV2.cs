@@ -31,6 +31,10 @@ public partial class GraphicsCaptureV2(bool captureHdr = false) : IGameCapture, 
     private Direct3D11CaptureFramePool? _captureFramePool;
     /// <summary>Cached instance delegate for the bounded selector; reads the current pool under _lock.</summary>
     private Func<Direct3D11CaptureFrame?>? _takeNextFrame;
+    /// <summary>Arrival-driven delivery for this pool. Null on the direct-pull comparison path.</summary>
+    private WgcFrameInbox<Direct3D11CaptureFrame>? _inbox;
+    /// <summary>The same buffer count must be used at creation and resize.</summary>
+    private int _poolSize;
     private GraphicsCaptureItem? _captureItem;
     private GraphicsCaptureSession? _captureSession;
     private IDirect3DDevice? _d3dDevice;
@@ -72,7 +76,7 @@ public partial class GraphicsCaptureV2(bool captureHdr = false) : IGameCapture, 
     // 在途捕获数（正持锁外 Map/读回）。Stop 与尺寸 Recreate 销毁 staging 前必须等其归零；仅锁内访问
     private int _activeCaptures;
 
-    // 无新帧跳过读回：消费时 TryGetNextFrame 为空（池已排空，无新内容），克隆缓存直接返回，
+    // 没有新图像时，直接克隆缓存，
     // 避免对旧内容重复 GPU/PCIe 回读空转。缓存常建：每次消费新帧时写入缓存 + 克隆给消费者
     private Mat? _cachedBgr;
     private long _cachedFrameTs;         // 缓存内容对应的帧时间戳
@@ -231,11 +235,13 @@ public partial class GraphicsCaptureV2(bool captureHdr = false) : IGameCapture, 
         // Validate before touching the old lifetime; omitted settings always choose blocking.
         var readbackMode = WgcReadbackSlot.ReadMode(settings);
         var sourceRetention = ParseSourceRetention(settings);
+        var latest = WgcFrameInbox<Direct3D11CaptureFrame>.UseLatest(settings);
         if (!StopCore())
             throw new InvalidOperationException("The previous WGC session is still retiring; retry after its native operation finishes.");
         try
         {
             var generation = new WgcCaptureGeneration();
+            _poolSize = latest ? WgcFrameInbox<Direct3D11CaptureFrame>.PoolSize : 2;
             _generation = generation;
             _sourceRetentionEnabled = sourceRetention;
             _sourceRetentionFaulted = false;
@@ -319,7 +325,7 @@ public partial class GraphicsCaptureV2(bool captureHdr = false) : IGameCapture, 
                 _d3dDevice = Direct3D11Helper.CreateDevice();
 
                 // CreateFreeThreaded 契约：帧池对象可跨线程访问，不依赖 DispatcherQueue/消息泵；
-                // TryGetNextFrame 由消费线程调用（FFmpeg gfxcapture 同款需求驱动模型），
+                // 普通模式由泵线程读取，按需对照模式才在消费时从池里取帧。
                 // Recreate/销毁则必须回到本泵线程执行
                 try
                 {
@@ -332,7 +338,7 @@ public partial class GraphicsCaptureV2(bool captureHdr = false) : IGameCapture, 
                     _captureFramePool = Direct3D11CaptureFramePool.CreateFreeThreaded(
                         _d3dDevice,
                         _pixelFormat,
-                        2,
+                        _poolSize,
                         _captureItem.Size);
                 }
                 catch (Exception)
@@ -341,13 +347,25 @@ public partial class GraphicsCaptureV2(bool captureHdr = false) : IGameCapture, 
                     _captureFramePool = Direct3D11CaptureFramePool.CreateFreeThreaded(
                         _d3dDevice,
                         _pixelFormat,
-                        2,
+                        _poolSize,
                         _captureItem.Size);
                     _isHdrEnabled = false;
                 }
 
                 _captureClosedHandler = (_, _) => CaptureItemOnClosed(generation);
-                _frameArrivedHandler = (_, _) => generation.SignalArrival();
+                if (latest)
+                {
+                    var pool = _captureFramePool;
+                    var inbox = new WgcFrameInbox<Direct3D11CaptureFrame>(_wgcPump!, generation,
+                        pool.TryGetNextFrame, static frame => frame.SystemRelativeTime.Ticks,
+                        static frame => frame.ContentSize);
+                    _inbox = inbox;
+                    _frameArrivedHandler = (_, _) => inbox.SignalArrival();
+                }
+                else
+                {
+                    _frameArrivedHandler = (_, _) => generation.SignalArrival();
+                }
                 _captureItem.Closed += _captureClosedHandler;
                 _captureFramePool.FrameArrived += _frameArrivedHandler;
 
@@ -549,29 +567,31 @@ public partial class GraphicsCaptureV2(bool captureHdr = false) : IGameCapture, 
     // no device calls and no _lock acquisition on the WinRT callback thread.
 
     /// <summary>
-    /// 主动从双缓冲池中最多取出两帧，选择最新有效帧并绘制到广播纹理（消费线程调用，必须持 <see cref="_lock"/>）。
+    /// 从收帧队列或按需读取的双缓冲池里选择最新有效帧并绘制到广播纹理（消费线程调用，必须持 <see cref="_lock"/>）。
     /// 返回 false 表示无新帧或本帧被跳过（缓存帧仍有效）；true 表示已绘制并更新 <see cref="_gpuFrameTs"/>。
     /// </summary>
     private bool TryRenderNewFrameLocked(GameCaptureCallTiming? timing)
     {
-        // The same bounded selector serves ordinary/diagnostic capture; only its chosen frame
-        // reaches geometry/render work. Discarded sources still advance the generation high-water.
+        // The renderer owns the chosen frame under both delivery modes. Selection and
+        // readback are independent, so the same path serves ordinary and timed capture.
         EnsureSourceRetentionCanRender();
         Direct3D11CaptureFrame? acquiredFrame;
         GameCaptureSourceInfo? sourceInfo = null;
         var contentSize = _capSize;
         try
         {
-            acquiredFrame = WgcFrameSelection.TakeNewest(_takeNextFrame ??= TakeNextFrame,
-                static frame => frame.SystemRelativeTime.Ticks, static frame => frame.ContentSize,
-                _generation, _capSize, out sourceInfo, out contentSize, timing);
+            acquiredFrame = _inbox is { } inbox
+                ? inbox.Take(out sourceInfo, out contentSize, timing)
+                : WgcFrameSelection.TakeNewest(_takeNextFrame ??= TakeNextFrame,
+                    static frame => frame.SystemRelativeTime.Ticks, static frame => frame.ContentSize,
+                    _generation, _capSize, out sourceInfo, out contentSize, timing);
         }
         catch
         {
             // A newer geometry may already be known when superseded-frame disposal fails.
             // Preserve the iconic exception, but never return old-bounds pixels after such failure.
-            if (sourceInfo is not null &&
-                (contentSize.Width != _capSize.Width || contentSize.Height != _capSize.Height) &&
+            if ((_inbox is not null || (sourceInfo is not null &&
+                    (contentSize.Width != _capSize.Width || contentSize.Height != _capSize.Height))) &&
                 !User32.IsIconic(_hWnd))
                 InvalidatePublishedFrames();
             throw;
@@ -614,7 +634,11 @@ public partial class GraphicsCaptureV2(bool captureHdr = false) : IGameCapture, 
                 var framePool = _captureFramePool!;
                 try
                 {
-                    RunOnWgcThread(() => framePool.Recreate(_d3dDevice, _pixelFormat, 2, contentSize));
+                    RunOnWgcThread(() =>
+                    {
+                        _inbox?.Clear();
+                        framePool.Recreate(_d3dDevice, _pixelFormat, _poolSize, contentSize);
+                    });
                     _recreateFailures = 0;
                 }
                 catch (Exception e)
@@ -856,7 +880,7 @@ public partial class GraphicsCaptureV2(bool captureHdr = false) : IGameCapture, 
                 }
 
                 retentionGeneration = _generation;
-                // 阶段0（需求驱动）：消费线程主动取帧并绘制，回调线程只做信号计数。
+                // 阶段0：在消费线程绘制选中的帧；回调只发信号，不执行 D3D 操作。
                 // 任何异常都不允许逃出 Capture——触发器线程会因此整个停摆
                 try
                 {
@@ -1012,7 +1036,7 @@ public partial class GraphicsCaptureV2(bool captureHdr = false) : IGameCapture, 
                             if (timing is not null) { timing.LastStage = "cpu_copy"; timing.CpuCopyStartedAtTicks = ts3; }
                             using var bgra = Mat.FromPixelData(stagingDesc.Height, stagingDesc.Width, MatType.CV_8UC4, dataBox.DataPointer, dataBox.RowPitch);
                             EnsureCache(stagingDesc.Width, stagingDesc.Height);
-                            Cv2.CvtColor(bgra, _cachedBgr!, ColorConversionCodes.BGRA2BGR);
+                            BgraToBgrConverter.Convert(bgra, _cachedBgr!);
                             _cachedFrameTs = frameTs;
                             _cachedSourceInfo = sourceInfo;
                             _sumCvtMs += (Stopwatch.GetTimestamp() - ts3) * 1000.0 / Stopwatch.Frequency;
@@ -1296,6 +1320,9 @@ public partial class GraphicsCaptureV2(bool captureHdr = false) : IGameCapture, 
         catch (Exception error) { errors.Add(error); }
         _captureClosedHandler = null;
         _frameArrivedHandler = null;
+        try { _inbox?.Clear(); }
+        catch (Exception error) { errors.Add(error); }
+        _inbox = null;
         DisposeOwned(ref _captureSession, errors);
         // Teardown attempts retained owners before pool disposal, without asserting GPU completion.
         try { ReleaseSourceRetention("session_teardown"); }

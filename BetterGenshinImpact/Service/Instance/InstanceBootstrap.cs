@@ -1,9 +1,8 @@
 using System;
-using System.Collections.Generic;
+using BetterGenshinImpact.Core.Config;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
-using System.Linq;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Threading;
@@ -13,25 +12,61 @@ using BetterGenshinImpact.Service.Instance.MessageHandlers;
 
 namespace BetterGenshinImpact.Service.Instance;
 
+/// <summary>
+/// 启动时决定当前进程的角色：带 <c>--instance</c> 的是主程序启动的后台进程；
+/// 其余由最先启动的成为主程序，再次启动的把命令行转交给它后退出。
+/// </summary>
 public sealed class InstanceBootstrap : IDisposable
 {
-    private NamedPipeServerStream? _firstServer;
-    private InitialRootConnection? _firstRootConnection;
+    /// <summary>
+    /// 等待主程序响应或旧进程退出的上限。
+    /// </summary>
+    private static readonly TimeSpan RestartTimeout = TimeSpan.FromSeconds(15);
 
-    private InstanceBootstrap(
-        InstanceContext context,
-        NamedPipeServerStream? firstServer,
-        InitialRootConnection? firstRootConnection)
+    /// <summary>
+    /// 连接主程序的重试间隔：主程序可能正在启动或退出。
+    /// </summary>
+    private static readonly TimeSpan[] ForwardRetryDelays =
+        [TimeSpan.Zero, TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(500)];
+
+    /// <summary>
+    /// 后台进程的互斥体，进程存活期间一直持有，进程退出时由系统释放。
+    /// 静态字段防止被 GC 回收；由启动线程（UI 线程）获取，线程一直存活
+    /// </summary>
+    private static Mutex? _backgroundProcessMutex;
+
+    /// <summary>
+    /// 主程序独占的首个命名管道，由通信服务取走。
+    /// </summary>
+    private NamedPipeServerStream? _firstServer;
+
+    /// <summary>
+    /// 记录当前进程的角色。
+    /// </summary>
+    private InstanceBootstrap(InstanceContext context, NamedPipeServerStream? firstServer)
     {
         Context = context;
         _firstServer = firstServer;
-        _firstRootConnection = firstRootConnection;
     }
 
+    /// <summary>
+    /// 当前进程的启动结果。
+    /// </summary>
     public static InstanceBootstrap Current { get; private set; } = null!;
 
+    /// <summary>
+    /// 是否为没有界面的后台进程；还没有确定角色时（单元测试）为 false。
+    /// </summary>
+    public static bool IsBackgroundProcess => Current is { Context.IsRoot: false };
+
+    /// <summary>
+    /// 当前进程的角色。
+    /// </summary>
     public InstanceContext Context { get; }
 
+    /// <summary>
+    /// 决定当前进程的角色；命令行已经转交给主程序时直接退出进程。
+    /// </summary>
     internal static void Initialize()
     {
         if (Current is not null)
@@ -40,184 +75,104 @@ public sealed class InstanceBootstrap : IDisposable
         }
 
         var options = CommandLineOptions.Instance;
-        var rootPipeName = InstancePipeNames.ForCurrentUser();
-        var currentSessionId = Process.GetCurrentProcess().SessionId;
-
+        var pipeName = InstancePipeNames.ForCurrentUser();
         if (options.HasExplicitInstanceType)
         {
-            // A replacement child must not initialize triggers or game resources until
-            // the old child has exited. The outer Desktop Clone host remains alive.
-            if (options.InstanceType == BetterGiInstanceType.ChildSession)
-            {
-                WaitForRestartSource(options.RestartFromProcessId);
-            }
-            var instanceName = options.InstanceType == BetterGiInstanceType.WebView
-                ? AcquireWebViewInstanceName(options)
-                : null;
-
-            var initialConnection = TryOpenRootConnectionAsync(
-                    rootPipeName,
-                    options.InstanceType,
-                    instanceName,
-                    options.RestartFromProcessId,
-                    Environment.GetCommandLineArgs(),
-                    [TimeSpan.Zero],
-                    TimeSpan.FromMilliseconds(200),
-                    CancellationToken.None)
-                .GetAwaiter()
-                .GetResult();
-            if (initialConnection?.Response.Disposition
-                == ConnectionOpenDisposition.ActivationForwarded)
-            {
-                initialConnection.Client.Dispose();
-                Environment.Exit(0);
-                throw new InvalidOperationException("This instance has forwarded the startup request to the existing BetterGI instance.");
-            }
-
             Current = new InstanceBootstrap(
-                new InstanceContext(
-                    initialConnection?.Response.AssignedType ?? options.InstanceType,
-                    rootPipeName,
-                    initialConnection?.Response.RootSessionId,
-                    instanceName),
-                firstServer: null,
-                initialConnection);
+                new InstanceContext(options.InstanceType, pipeName, rootSessionId: null, AcquireAccount(options)), firstServer: null);
+            if (options.RestartFromProcessId is not null)
+            {
+                // A newer worker must find its account before ConfigService
+                // is constructed. Never accept a profile path from arguments.
+                using var timeout = new CancellationTokenSource(RestartTimeout);
+                var (primary, directory) = PrimaryPipe.ConnectAsync(pipeName, timeout.Token, Current.Context).GetAwaiter().GetResult();
+                primary.Dispose();
+                Global.UsePrimaryProfile(directory);
+            }
             return;
         }
 
         WaitForRestartSource(options.RestartFromProcessId);
         try
         {
-            var firstServer = InstancePipeFactory.CreateServer(
-                rootPipeName,
-                firstPipeInstance: true);
+            var firstServer = InstancePipeFactory.CreateServer(pipeName, firstPipeInstance: true);
+            using var process = Process.GetCurrentProcess();
             Current = new InstanceBootstrap(
-                new InstanceContext(
-                    BetterGiInstanceType.Primary,
-                    rootPipeName,
-                    currentSessionId),
-                firstServer,
-                firstRootConnection: null);
+                new InstanceContext(BetterGiInstanceType.Primary, pipeName, process.SessionId), firstServer);
         }
-        catch (Exception exception) when (exception is IOException
-                                          or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            var initialConnection = TryOpenRootConnectionAsync(
-                    rootPipeName,
-                    BetterGiInstanceType.Primary,
-                    instanceName: null,
-                    options.RestartFromProcessId,
-                    Environment.GetCommandLineArgs(),
-                    [
-                        TimeSpan.Zero,
-                        TimeSpan.FromMilliseconds(200),
-                        TimeSpan.FromMilliseconds(500)
-                    ],
-                    TimeSpan.FromSeconds(2),
-                    CancellationToken.None)
-                .GetAwaiter()
-                .GetResult();
-            if (initialConnection is null)
-            {
-                Trace.TraceError(
-                    "Could not connect to the current user's BetterGI root pipe: {0}",
-                    rootPipeName);
-                Environment.Exit(0xFFFF);
-                throw new InvalidOperationException("Could not connect to the current user's BetterGI root instance.");
-            }
-
-            if (initialConnection.Response.Disposition
-                == ConnectionOpenDisposition.ActivationForwarded)
-            {
-                initialConnection.Client.Dispose();
-                Environment.Exit(0);
-                throw new InvalidOperationException("This instance has forwarded the startup request to the existing BetterGI instance.");
-            }
-
-            Current = new InstanceBootstrap(
-                new InstanceContext(
-                    initialConnection.Response.AssignedType,
-                    rootPipeName,
-                    initialConnection.Response.RootSessionId),
-                firstServer: null,
-                initialConnection);
+            // 主程序已经在运行，包括从桌面分身里再次双击程序
+            var isForwarded = ForwardToRootAsync(pipeName).GetAwaiter().GetResult();
+            Environment.Exit(isForwarded ? 0 : 0xFFFF);
+            throw new InvalidOperationException("启动请求已经交给正在运行的 BetterGI。");
         }
     }
 
     /// <summary>
-    /// 网页版实例的实例名互斥体，进程存活期间一直持有，进程退出时由系统释放。
-    /// 静态字段防止被 GC 回收；由启动线程（UI 线程）获取，线程一直存活
+    /// 取得后台进程所属的账号，并确认同一个账号没有重复启动。没有账号或重复启动时退出进程：
+    /// 后台进程只由主程序启动，这里不提示用户。
     /// </summary>
-    private static Mutex? _webViewInstanceMutex;
-
-    /// <summary>
-    /// 校验网页版实例名并获取实例名互斥体。名称缺失或不合法、同名实例已在运行时提示并退出进程。
-    /// 此时 WPF 尚未启动，提示使用 WinForms MessageBox（与 App 启动失败的兜底方式一致）
-    /// </summary>
-    private static string AcquireWebViewInstanceName(CommandLineOptions options)
+    private static string AcquireAccount(CommandLineOptions options)
     {
-        if (!WebViewInstanceStore.TryNormalizeName(options.InstanceName, out var name, out var error))
+        if (options.InstanceAccountId is not { Length: > 0 } accountId)
         {
-            ShowStartupMessage(
-                    $"A valid web instance name must be provided with {CommandLineOptions.InstanceNameArgument}: {error}",
-                System.Windows.Forms.MessageBoxIcon.Error);
+            Trace.TraceError("后台进程缺少参数 {0}", CommandLineOptions.InstanceAccountArgument);
             Environment.Exit(0xFFFF);
-            throw new InvalidOperationException(error);
+            throw new InvalidOperationException("后台进程没有说明所属的账号。");
         }
 
-        var mutex = new Mutex(initiallyOwned: false, WebViewInstanceStore.MutexName(name));
-        bool acquired;
+        var mutex = new Mutex(initiallyOwned: false, GetMutexName(options.InstanceType, accountId));
+        bool isAcquired;
         try
         {
-            // 应用内重启时旧进程还没退出，最多等它 15 秒（与 WaitForRestartSource 一致）
-            acquired = mutex.WaitOne(options.RestartFromProcessId is null ? 0 : 15_000);
+            isAcquired = mutex.WaitOne(options.RestartFromProcessId is null ? TimeSpan.Zero : RestartTimeout);
         }
         catch (AbandonedMutexException)
         {
-            // 旧进程未释放就退出了，互斥体已归当前线程所有
-            acquired = true;
+            // 旧进程没有释放就退出了，互斥体已归当前线程所有
+            isAcquired = true;
         }
 
-        if (!acquired)
+        if (!isAcquired)
         {
-            mutex.Dispose();
-            ShowStartupMessage($"Web instance '{name}' is already running.", System.Windows.Forms.MessageBoxIcon.Information);
+            Trace.TraceWarning("账号 {0} 的后台进程已在运行", accountId);
             Environment.Exit(0);
-            throw new InvalidOperationException($"Web instance '{name}' is already running.");
+            throw new InvalidOperationException("这个账号的后台进程已在运行。");
         }
 
-        _webViewInstanceMutex = mutex;
-        return name;
+        _backgroundProcessMutex = mutex;
+        return accountId;
     }
 
-    private static void ShowStartupMessage(string message, System.Windows.Forms.MessageBoxIcon icon)
-    {
-        try
-        {
-            System.Windows.Forms.MessageBox.Show(message, "BetterGI", System.Windows.Forms.MessageBoxButtons.OK, icon);
-        }
-        catch (Exception exception)
-        {
-            Trace.TraceError("Failed to display the startup message: {0}. Original message: {1}", exception.Message, message);
-        }
-    }
+    /// <summary>
+    /// 后台进程的互斥体名称。Local 命名空间只在同一个 Windows 会话内有效：
+    /// 云原神进程与主程序在同一个会话；桌面分身的会话里只有一个后台进程，与账号无关。
+    /// </summary>
+    /// <param name="instanceType">后台进程的种类</param>
+    /// <param name="accountId">所属账号</param>
+    internal static string GetMutexName(BetterGiInstanceType instanceType, string accountId)
+        => instanceType == BetterGiInstanceType.ChildSession
+            ? @"Local\BetterGI.ChildSession"
+            : $@"Local\BetterGI.WebView.{accountId}";
 
+    /// <summary>
+    /// 主程序取走首个命名管道。
+    /// </summary>
     internal NamedPipeServerStream? TakeFirstServer()
     {
         return Interlocked.Exchange(ref _firstServer, null);
     }
 
-    internal InitialRootConnection? TakeFirstRootConnection()
-    {
-        return Interlocked.Exchange(ref _firstRootConnection, null);
-    }
-
+    /// <inheritdoc />
     public void Dispose()
     {
         Interlocked.Exchange(ref _firstServer, null)?.Dispose();
-        Interlocked.Exchange(ref _firstRootConnection, null)?.Client.Dispose();
     }
 
+    /// <summary>
+    /// 应用内重启时等待旧进程退出。
+    /// </summary>
     private static void WaitForRestartSource(int? restartFromProcessId)
     {
         if (restartFromProcessId is null || restartFromProcessId == Environment.ProcessId)
@@ -228,10 +183,10 @@ public sealed class InstanceBootstrap : IDisposable
         try
         {
             using var process = Process.GetProcessById(restartFromProcessId.Value);
-            if (!process.WaitForExit(milliseconds: 15_000))
+            if (!process.WaitForExit(RestartTimeout))
             {
                 throw new TimeoutException(
-                    $"Timed out waiting for the old BetterGI process {restartFromProcessId.Value} to exit.");
+                    $"等待旧 BetterGI 进程 {restartFromProcessId.Value} 退出超时。");
             }
         }
         catch (ArgumentException)
@@ -240,116 +195,48 @@ public sealed class InstanceBootstrap : IDisposable
         }
     }
 
-    private static async Task<InitialRootConnection?> TryOpenRootConnectionAsync(
-        string pipeName,
-        BetterGiInstanceType requestedType,
-        string? instanceName,
-        int? restartFromProcessId,
-        string[] args,
-        IReadOnlyList<TimeSpan> retryDelays,
-        TimeSpan connectTimeout,
-        CancellationToken cancellationToken)
+    /// <summary>
+    /// 把当前命令行转交给正在运行的主程序。
+    /// </summary>
+    /// <param name="pipeName">主程序的管道名</param>
+    /// <returns>是否已经转交</returns>
+    private static async Task<bool> ForwardToRootAsync(string pipeName)
     {
-        var request = InstanceIpcEnvelope.Request(
-            InstanceOperations.ConnectionOpen,
-            new ConnectionOpenRequest
-            {
-                RequestedType = requestedType,
-                InstanceName = instanceName,
-                RestartFromProcessId = restartFromProcessId,
-                Arguments = args
-            });
-
-        foreach (var retryDelay in retryDelays)
+        var request = InstanceIpcEnvelope.Request(InstanceOperations.Hello, new HelloRequest
         {
-            if (retryDelay > TimeSpan.Zero)
-            {
-                await Task.Delay(retryDelay, cancellationToken).ConfigureAwait(false);
-            }
-
+            InstanceType = BetterGiInstanceType.Primary,
+            Arguments = Environment.GetCommandLineArgs()
+        });
+        foreach (var retryDelay in ForwardRetryDelays)
+        {
+            await Task.Delay(retryDelay).ConfigureAwait(false);
             try
             {
-                var client = new NamedPipeClientStream(
-                    ".",
-                    pipeName,
-                    PipeDirection.InOut,
-                    PipeOptions.Asynchronous | PipeOptions.WriteThrough);
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeout.CancelAfter(connectTimeout);
-                try
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                var (stream, _) = await PrimaryPipe.ConnectAsync(pipeName, timeout.Token).ConfigureAwait(false);
+                await using var client = stream;
+                await InstanceIpcProtocol.WriteJsonAsync(client, request, timeout.Token).ConfigureAwait(false);
+                if (await InstanceIpcProtocol.ReadFrameAsync(client, timeout.Token).ConfigureAwait(false) is { } frame
+                    && InstanceIpcProtocol.ReadJson(frame) is { Success: true } response
+                    && response.RequestId == request.RequestId)
                 {
-                    await client.ConnectAsync(timeout.Token).ConfigureAwait(false);
-                    await InstanceIpcProtocol.WriteJsonAsync(
-                        client,
-                        request,
-                        timeout.Token).ConfigureAwait(false);
-                    var frame = await InstanceIpcProtocol.ReadFrameAsync(
-                        client,
-                        timeout.Token).ConfigureAwait(false);
-                    if (frame is null)
-                    {
-                        client.Dispose();
-                        continue;
-                    }
-
-                    var response = InstanceIpcProtocol.ReadJson(frame.Value);
-                    if (response.Operation != InstanceOperations.Response
-                        || response.RequestId != request.RequestId)
-                    {
-                        client.Dispose();
-                        continue;
-                    }
-                    if (response.Success != true)
-                    {
-                        client.Dispose();
-                        throw new InvalidOperationException(
-                            response.ErrorMessage ?? response.ErrorCode ?? "The root instance rejected the connection.");
-                    }
-
-                    var openResponse =
-                        response.Data?.ToObject<ConnectionOpenResponse>(
-                            InstanceIpcProtocol.Serializer)
-                        ?? throw new InvalidDataException("The root instance connection response is missing data.");
-                    return new InitialRootConnection(client, openResponse);
-                }
-                catch
-                {
-                    client.Dispose();
-                    throw;
+                    return true;
                 }
             }
-            catch (Exception exception) when (exception is IOException
-                                              or UnauthorizedAccessException
-                                              or TimeoutException
-                                              or OperationCanceledException)
+            catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException
+                                                  or TimeoutException or OperationCanceledException)
             {
-                Debug.WriteLine(exception);
-                Trace.TraceWarning(
-                    "Failed to connect to the BetterGI root pipe. Named pipe: {0}. Reason: {1}",
-                    pipeName,
-                    exception.GetBaseException().Message);
-            }
-            catch (Exception exception) when (exception is InvalidOperationException
-                                              or InvalidDataException)
-            {
-                Debug.WriteLine(exception);
-                Trace.TraceError(
-                    "Failed to initialize the BetterGI instance connection. Named pipe: {0}. Reason: {1}",
-                    pipeName,
-                    exception.GetBaseException().Message);
-                Environment.Exit(0xFFFF);
-                return null;
+                Trace.TraceWarning("连接 BetterGI 主程序失败，命名管道：{0}，原因：{1}", pipeName, exception.GetBaseException().Message);
             }
         }
 
-        return null;
+        return false;
     }
 }
 
-internal sealed record InitialRootConnection(
-    NamedPipeClientStream Client,
-    ConnectionOpenResponse Response);
-
+/// <summary>
+/// 创建只允许当前用户连接的命名管道。
+/// </summary>
 internal static class InstancePipeFactory
 {
     internal static NamedPipeServerStream CreateServer(string pipeName, bool firstPipeInstance)

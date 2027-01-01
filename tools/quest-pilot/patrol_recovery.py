@@ -68,6 +68,39 @@ def refused_look(row, uid, route):
             and [e['type'] for e in r['details']['inputEvents']] == ['controllerRevision'])
 
 
+def pause_confirmed(cli, leg, session, uid):
+    """Match the settled pause, including a fresh read if the inventory frame aged out."""
+    check = leg['exitProtection']
+    tail = leg['records'][check['originalRecordCount']:]
+    again = 'pauseTerminalFrameId' in check
+    if (len(tail) != (3 if again else 2)
+            or check['requestIds'] != [r['request']['id'] for r in tail]
+            or len(set(check['requestIds'])) != len(tail)):
+        return False
+    observed, parked = tail[:2]
+    pause, receipt = parked['request'], parked['receipt']
+    result = receipt['details']['result']
+    if not (observed['request']['mission'] == 'observe' and pause['mission'] == 'questStep'
+            and pause['step'] == result['step'] == 'worldInventory' and result['pausedInventory'] is True
+            and observed['receipt']['frameId'] == pause['expectedFrameId'] == check['sourceFrameId']
+            < result['frameId'] < receipt['frameId']
+            and tail[-1]['receipt']['frameId'] == check['terminalFrameId']
+            and on_route(cli, session, uid, leg['route'], observed['observation'])):
+        return False
+    if not again:
+        return 'recheckedAt' not in check
+
+    read, read_ack, image = (tail[-1][k] for k in ('request', 'receipt', 'observation'))
+    at, verified = receipt['timestamp'], check['recheckedAt']
+    return (read['mission'] == 'observe' and type(at) is int and type(verified) is int
+            and receipt['frameId'] == read['expectedFrameId'] == check['pauseTerminalFrameId']
+            and check['startedAt'] <= at <= read['createdAt'] < image['hud']['captureStamp']['capturedAt']
+            <= image['timestamp'] <= read_ack['timestamp'] <= verified <= check['finishedAt']
+            and verified - check['startedAt'] <= check['maximumMilliseconds'] <= 8000
+            and cli.source_account_matches(parked['observation'], uid) and cli.source_account_matches(image, uid)
+            and cli.inventory_capture(parked['observation'], session, at) and cli.inventory_capture(image, session, verified))
+
+
 def obstructed_walk(cli, leg, session, uid):
     """All walk attempts stopped on visual obstructions and the route parked after a fresh field check."""
     exit_check, rows = leg['exitProtection'], leg['records']
@@ -82,14 +115,14 @@ def obstructed_walk(cli, leg, session, uid):
             and exit_check['originalReason'] == leg['reason'] in known_causes
             and exit_check['kind'] == 'route-failure-inventory-protection-v1'
             and exit_check['status'] == 'protected' and exit_check['protectionVerified'] is True
-            and exit_check['originalRecordCount'] == len(rows)-2
+            and type(exit_check['originalRecordCount']) is int and 0 < exit_check['originalRecordCount'] < len(rows)
             and exit_check['originalStatus'] == leg['status'] in ('stopped','waiting')):
         return False
 
-    observed, parked = rows[-2:]
+    stopped_on = rows[exit_check['originalRecordCount']-1]
     walks = [r for r in rows if r['request']['mission'] == 'navigation']
     causes = ('Ground enemy scan did not establish clear ground', 'Travel view obscured before first step')
-    refused = refused_look(rows[-3], uid, route) if len(rows)>=3 else False
+    refused = refused_look(stopped_on, uid, route)
     if (not walks and not refused) or leg['navigationRequests'] != len(walks):
         return False
     for r in rows:
@@ -105,15 +138,8 @@ def obstructed_walk(cli, leg, session, uid):
                 return False
             if not settled(r, session, q['mission']):
                 return False
-            if r['receipt']['status'] != 'completed' and not (refused and r is rows[-3]):
+            if r['receipt']['status'] != 'completed' and not (refused and r is stopped_on):
                 return False
 
-    pause, result = parked['request'], parked['receipt']['details']['result']
-    return (exit_check['requestIds'] == [observed['request']['id'], pause['id']]
-            and observed['request']['mission'] == 'observe'
-            and pause['mission'] == 'questStep' and pause['step'] == result['step'] == 'worldInventory'
-            and result['pausedInventory'] is True
-            and all(a['receipt']['frameId'] <= b['request']['expectedFrameId'] for a,b in zip(rows,rows[1:]))
-            and observed['receipt']['frameId'] == pause['expectedFrameId'] == exit_check['sourceFrameId']
-            < result['frameId'] < parked['receipt']['frameId'] == exit_check['terminalFrameId']
-            and on_route(cli, session, uid, route, observed['observation']))
+    return (all(a['receipt']['frameId'] <= b['request']['expectedFrameId'] for a,b in zip(rows,rows[1:]))
+            and pause_confirmed(cli, leg, session, uid))

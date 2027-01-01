@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 import child_runner as runner
 
@@ -19,9 +20,11 @@ class NativeRunnerTests(unittest.TestCase):
     """Verify literal argv and ownership of descendants under the real Windows API."""
     def _execute(self, arguments, timeout=5):
         """Use only this interpreter and headless, bounded test programs."""
-        identity = {'windowsSessionId': 91, 'remoteDesktop': True,
+        # The suspended child is checked against its real Windows session before it can execute.
+        session = runner.process_identity(os.getpid())['windowsSessionId']
+        identity = {'windowsSessionId': session, 'remoteDesktop': True,
                     'elevated': False, 'integrityRid': 0x2000}
-        job = {'windowsSessionId': 91, 'argv': [sys.executable, *arguments],
+        job = {'windowsSessionId': session, 'argv': [sys.executable, *arguments],
                'workingDirectory': str(Path(__file__).resolve().parent),
                'timeoutSeconds': timeout, 'maxOutputBytes': 1024}
         return runner.execute(job, identity_reader=lambda: identity)
@@ -42,6 +45,35 @@ class NativeRunnerTests(unittest.TestCase):
             self.assertEqual(kernel.WaitForSingleObject(handle, 5000), 0)
         finally:
             kernel.CloseHandle(handle)
+
+    def test_wrong_session_retires_the_suspended_command_and_closes_both_pipes(self):
+        """Reject a real suspended process whose session differs from what the caller pinned."""
+        original = runner.process_identity
+        launched = []
+        create = runner.subprocess.Popen
+
+        def remember(*args, **kwargs):
+            process = create(*args, **kwargs)
+            launched.append(process)
+            return process
+
+        def wrong_job_session(pid):
+            identity = original(pid)
+            if pid == os.getpid():
+                return {**identity, 'windowsSessionId': identity['windowsSessionId'] + 1}
+            return identity
+
+        with patch.object(runner.subprocess, 'Popen', remember), \
+                patch.object(runner, 'process_identity', wrong_job_session), \
+                patch.object(runner.CommandJob, 'assign_and_resume') as resume:
+            with self.assertRaisesRegex(RuntimeError, 'suspended command identity differs'):
+                self._execute(['-c', 'raise SystemExit("must stay suspended")'])
+            resume.assert_not_called()
+
+        process, = launched
+        self._assert_process_exited(process.pid)
+        self.assertTrue(process.stdout.closed)
+        self.assertTrue(process.stderr.closed)
 
     def test_literal_argv_survives_real_windows_process_creation(self):
         arguments = ['', 'a b', 'a"b', 'trailing\\', '\\"',

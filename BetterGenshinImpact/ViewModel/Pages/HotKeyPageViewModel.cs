@@ -1,3 +1,4 @@
+using BetterGenshinImpact.ViewModel.Games;
 using System;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Recognition.OCR;
@@ -36,12 +37,16 @@ using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.Extensions;
 using BetterGenshinImpact.Model;
 using BetterGenshinImpact.Service;
+using BetterGenshinImpact.Service.Guide;
+using BetterGenshinImpact.Service.GameHosting;
 using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.View;
 using BetterGenshinImpact.View.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
+using Fischless.HotkeyCapture;
+using System.Linq;
 using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.Messaging;
 using CommunityToolkit.Mvvm.Messaging.Messages;
@@ -90,9 +95,30 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
     private long _lastNoRuntimeToastTick = -NoRuntimeToastIntervalMs;
 
     /// <summary>
-    /// 把热键产生的外部停止信号转发给当前运行。
+    /// 启动停止、停止任务和暂停任务，作用于眼前的游戏。
     /// </summary>
-    private readonly TaskStopService _taskStopService;
+    private readonly GameHotkeys _gameHotkeys;
+
+    /// <summary>
+    /// 悬浮小窗服务，“悬浮小窗”分组的快捷键调用它
+    /// </summary>
+    private readonly IGuideWindowService _guideWindowService;
+
+    /// <summary>
+    /// “快速查找”窗口，“快速查找”快捷键调用它
+    /// </summary>
+    private readonly ICommandPaletteService _commandPalette;
+
+    /// <summary>
+    /// 在桌面分身中与主程序通信；主程序中始终没有连接
+    /// </summary>
+    private readonly RootProcessClient _rootProcess;
+
+    /// <summary>
+    /// “悬浮小窗”分组，悬浮小窗设置页直接绑定其中的快捷键对象，与快捷键页共用同一份注册
+    /// </summary>
+    public HotKeySettingModel GuideHotKeyDirectory { get; private set; } = null!;
+
     private readonly Dictionary<string, HotKey> _acceptedHotKeys = [];
     private readonly HashSet<string> _rollingBackHotKeyProperties = [];
     public AllConfig Config { get; set; }
@@ -101,9 +127,21 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
     private ObservableCollection<HotKeySettingModel> _hotKeySettingModels = [];
 
     /// <summary>
-    /// 网页版实例不响应任何热键（全局热键与键鼠监听都不注册）：
-    /// 同一 Windows Session 中全局热键只能被先启动的实例注册，键鼠监听也会与 Primary 重复响应。
-    /// 网页版实例虽然显示主界面，但热键页只展示共享配置，不应在当前进程重复注册。
+    /// 快捷键页的筛选关键字，按功能名称或分组名称匹配，忽略大小写；为空时显示全部
+    /// </summary>
+    [ObservableProperty]
+    private string _filterText = string.Empty;
+
+    /// <summary>
+    /// 当前筛选关键字没有匹配任何功能，页面据此显示空结果提示
+    /// </summary>
+    [ObservableProperty]
+    private bool _isFilterResultEmpty;
+
+    /// <summary>
+    /// 云原神的后台进程不响应任何热键（全局热键与键鼠监听都不注册），由主程序处理：
+    /// 同一 Windows Session 中全局热键只能被先启动的进程注册，键鼠监听也会与主程序重复响应。
+    /// 桌面分身是独立的 Windows Session，它的后台进程自己注册
     /// </summary>
     public bool IsHotKeyEnabled { get; } = !InstanceBootstrap.Current.Context.IsWebView;
 
@@ -114,16 +152,22 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
         RecognitionTemplateEditorService recognitionTemplateEditorService,
         GameRuntimeService runtimeService,
         GameScreenshotService screenshots,
-        TaskStopService taskStopService)
+        GameHotkeys gameHotkeys,
+        IGuideWindowService guideWindowService,
+        ICommandPaletteService commandPalette,
+        RootProcessClient rootProcess)
     {
+        _rootProcess = rootProcess;
         _logger = logger;
+        _commandPalette = commandPalette;
+        _guideWindowService = guideWindowService;
         _taskSettingsPageViewModel = taskSettingsPageViewModel;
         _recognitionTemplateEditorService = recognitionTemplateEditorService;
         _runtimeService = runtimeService;
         _screenshots = screenshots;
-        _taskStopService = taskStopService;
-        // 获取配置
-        Config = configService.Get();
+        _gameHotkeys = gameHotkeys;
+        // 快捷键切换的是正在运行的触发器，所以使用运行中的配置，而不是界面选中的账号
+        Config = configService.Runtime;
 
         // 构建快捷键配置列表
         BuildHotKeySettingModelList();
@@ -225,6 +269,16 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
         });
     }
 
+    /// <summary>
+    /// 快捷键与原神键位冲突的说明行，没有冲突时返回空列表。按键宏编辑页与快捷键页共用这条规则
+    /// </summary>
+    /// <param name="hotKey">快捷键</param>
+    /// <param name="keyBindings">原神键位配置</param>
+    internal static List<string> GetGameKeyBindingConflictLines(HotKey hotKey, KeyBindingsConfig keyBindings)
+    {
+        return TryConvertToGameKeyId(hotKey, out var hotKeyId) ? GetGameKeyBindingConflictLines(keyBindings, hotKeyId) : [];
+    }
+
     private static bool TryConvertToGameKeyId(HotKey hotKey, out KeyId keyId)
     {
         keyId = KeyId.Unknown;
@@ -251,6 +305,11 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
 
     private List<string> GetGameKeyBindingConflictLines(KeyId hotKeyId)
     {
+        return GetGameKeyBindingConflictLines(Config.KeyBindingsConfig, hotKeyId);
+    }
+
+    private static List<string> GetGameKeyBindingConflictLines(KeyBindingsConfig keyBindings, KeyId hotKeyId)
+    {
         var lines = new List<string>();
         foreach (var pi in typeof(KeyBindingsConfig).GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
@@ -259,7 +318,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
                 continue;
             }
 
-            if (pi.GetValue(Config.KeyBindingsConfig) is KeyId gameKeyId && gameKeyId == hotKeyId)
+            if (pi.GetValue(keyBindings) is KeyId gameKeyId && gameKeyId == hotKeyId)
             {
                 lines.Add($"- {GetGameKeyBindingActionName(pi.Name)}（{gameKeyId.ToName()}）");
             }
@@ -357,6 +416,70 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
         }
     }
 
+    /// <summary>
+    /// 筛选关键字变化时重新计算各行的显示状态
+    /// </summary>
+    partial void OnFilterTextChanged(string value)
+    {
+        ApplyFilter(value);
+    }
+
+    /// <summary>
+    /// 按关键字设置每个节点的显示状态：分组名称匹配时显示整组，功能名称匹配时显示该项及其所在分组。
+    /// 只修改显示状态，不增删集合，热键注册和悬浮小窗设置页都不受影响。
+    /// 切换界面语言后不会自动重新筛选，修改关键字时按新语言重新计算
+    /// </summary>
+    /// <param name="keyword">用户输入的关键字</param>
+    private void ApplyFilter(string? keyword)
+    {
+        var trimmedKeyword = keyword?.Trim() ?? string.Empty;
+        var anyVisible = false;
+        foreach (var model in HotKeySettingModels)
+        {
+            // 用 | 而不是 ||，保证每个顶层节点都会被计算
+            anyVisible |= ApplyFilter(model, trimmedKeyword, false);
+        }
+
+        IsFilterResultEmpty = !anyVisible;
+    }
+
+    /// <summary>
+    /// 递归计算节点及其子节点的显示状态
+    /// </summary>
+    /// <param name="model">当前节点</param>
+    /// <param name="keyword">已去除首尾空白的关键字，空字符串表示不筛选</param>
+    /// <param name="ancestorMatched">上级分组名称已匹配，此时整组显示</param>
+    /// <returns>当前节点是否显示</returns>
+    private static bool ApplyFilter(HotKeySettingModel model, string keyword, bool ancestorMatched)
+    {
+        var matched = ancestorMatched || keyword.Length == 0 || IsFilterMatch(model, keyword);
+        var anyChildVisible = false;
+        foreach (var child in model.Children)
+        {
+            anyChildVisible |= ApplyFilter(child, keyword, matched);
+        }
+
+        var visible = matched || anyChildVisible;
+        model.IsFilterVisible = visible;
+
+        // 有关键字时展开含显示项的分组，避免匹配项藏在用户折叠的分组里；清空关键字时保留当前的展开状态
+        if (keyword.Length > 0 && visible && model.IsDirectory)
+        {
+            model.IsExpanded = true;
+        }
+
+        return visible;
+    }
+
+    /// <summary>
+    /// 当前界面语言的名称或中文原名包含关键字即为匹配，忽略大小写
+    /// </summary>
+    private static bool IsFilterMatch(HotKeySettingModel model, string keyword)
+    {
+        return model.LocalizedFunctionName.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+               || model.FunctionName.Contains(keyword, StringComparison.OrdinalIgnoreCase);
+    }
+
     public static List<HotKeySettingModel> GetAllNonDirectoryHotkey(IEnumerable<HotKeySettingModel> modelList)
     {
         var list = new List<HotKeySettingModel>();
@@ -404,7 +527,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
             nameof(Config.HotKeyConfig.BgiEnabledHotkey),
             Config.HotKeyConfig.BgiEnabledHotkey,
             Config.HotKeyConfig.BgiEnabledHotkeyType,
-            (_, _) => { WeakReferenceMessenger.Default.Send(new PropertyChangedMessage<object>(this, "SwitchTriggerStatus", "", "")); }
+            (_, _) => _gameHotkeys.Toggle()
         );
         HotKeySettingModels.Add(bgiEnabledHotKeySettingModel);
 
@@ -428,6 +551,13 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
         );
         HotKeySettingModels.Add(macroDirectory);
 
+        var guideDirectory = new HotKeySettingModel(
+            "悬浮小窗"
+        );
+        HotKeySettingModels.Add(guideDirectory);
+        GuideHotKeyDirectory = guideDirectory;
+        BuildGuideHotKeys(guideDirectory);
+
         var devDirectory = new HotKeySettingModel(
             "开发者"
         );
@@ -442,7 +572,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
             (_, _) =>
             {
                 _logger.LogInformation("Configured stop hotkey {Key} was pressed; stopping the current task", Config.HotKeyConfig.CancelTaskHotkey);
-                _taskStopService.StopAll(TaskStopReason.UserRequested);
+                _gameHotkeys.StopActivity();
             }
         ));
         systemDirectory.Children.Add(new HotKeySettingModel(
@@ -450,7 +580,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
             nameof(Config.HotKeyConfig.SuspendHotkey),
             Config.HotKeyConfig.SuspendHotkey,
             Config.HotKeyConfig.SuspendHotkeyType,
-            (_, _) => { RunnerContext.Instance.IsSuspend = !RunnerContext.Instance.IsSuspend; }
+            (_, _) => _gameHotkeys.TogglePause()
         ));
         var takeScreenshotHotKeySettingModel = new HotKeySettingModel(
             "游戏截图",
@@ -473,16 +603,19 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
         systemDirectory.Children.Add(takeScreenshotHotKeySettingModel);
 
         systemDirectory.Children.Add(new HotKeySettingModel(
+            "快速查找",
+            nameof(Config.HotKeyConfig.CommandPaletteHotkey),
+            Config.HotKeyConfig.CommandPaletteHotkey,
+            Config.HotKeyConfig.CommandPaletteHotkeyType,
+            (_, _) => _commandPalette.Open()
+        ));
+
+        systemDirectory.Children.Add(new HotKeySettingModel(
             "日志与状态窗口展示开关",
             nameof(Config.HotKeyConfig.LogBoxDisplayHotkey),
             Config.HotKeyConfig.LogBoxDisplayHotkey,
             Config.HotKeyConfig.LogBoxDisplayHotkeyType,
-            (_, _) =>
-            {
-                Config.MaskWindowConfig.ShowLogBox = !Config.MaskWindowConfig.ShowLogBox;
-                // 与状态窗口同步
-                Config.MaskWindowConfig.ShowStatus = Config.MaskWindowConfig.ShowLogBox;
-            }
+            (_, _) => ToggleSetting(nameof(Config.HotKeyConfig.LogBoxDisplayHotkey))
         ));
 
         systemDirectory.Children.Add(new HotKeySettingModel(
@@ -490,10 +623,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
             nameof(Config.HotKeyConfig.OverlayMetricsDisplayHotkey),
             Config.HotKeyConfig.OverlayMetricsDisplayHotkey,
             Config.HotKeyConfig.OverlayMetricsDisplayHotkeyType,
-            (_, _) =>
-            {
-                Config.MaskWindowConfig.ShowOverlayMetrics = !Config.MaskWindowConfig.ShowOverlayMetrics;
-            }
+            (_, _) => ToggleSetting(nameof(Config.HotKeyConfig.OverlayMetricsDisplayHotkey))
         ));
 
         var autoPickEnabledHotKeySettingModel = new HotKeySettingModel(
@@ -501,11 +631,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
             nameof(Config.HotKeyConfig.AutoPickEnabledHotkey),
             Config.HotKeyConfig.AutoPickEnabledHotkey,
             Config.HotKeyConfig.AutoPickEnabledHotkeyType,
-            (_, _) =>
-            {
-                Config.AutoPickConfig.Enabled = !Config.AutoPickConfig.Enabled;
-                _logger.LogInformation("切换{Name}状态为[{Enabled}]", "自动拾取", Config.AutoPickConfig.Enabled.ToChinese());
-            }
+            (_, _) => ToggleSetting(nameof(Config.HotKeyConfig.AutoPickEnabledHotkey))
         );
         timerDirectory.Children.Add(autoPickEnabledHotKeySettingModel);
 
@@ -514,11 +640,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
             nameof(Config.HotKeyConfig.AutoSkipEnabledHotkey),
             Config.HotKeyConfig.AutoSkipEnabledHotkey,
             Config.HotKeyConfig.AutoSkipEnabledHotkeyType,
-            (_, _) =>
-            {
-                Config.AutoSkipConfig.Enabled = !Config.AutoSkipConfig.Enabled;
-                _logger.LogInformation("切换{Name}状态为[{Enabled}]", "自动剧情", Config.AutoSkipConfig.Enabled.ToChinese());
-            }
+            (_, _) => ToggleSetting(nameof(Config.HotKeyConfig.AutoSkipEnabledHotkey))
         );
         timerDirectory.Children.Add(autoSkipEnabledHotKeySettingModel);
 
@@ -527,11 +649,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
             nameof(Config.HotKeyConfig.AutoSkipHangoutEnabledHotkey),
             Config.HotKeyConfig.AutoSkipHangoutEnabledHotkey,
             Config.HotKeyConfig.AutoSkipHangoutEnabledHotkeyType,
-            (_, _) =>
-            {
-                Config.AutoSkipConfig.AutoHangoutEventEnabled = !Config.AutoSkipConfig.AutoHangoutEventEnabled;
-                _logger.LogInformation("切换{Name}状态为[{Enabled}]", "自动邀约", Config.AutoSkipConfig.AutoHangoutEventEnabled.ToChinese());
-            }
+            (_, _) => ToggleSetting(nameof(Config.HotKeyConfig.AutoSkipHangoutEnabledHotkey))
         ));
 
         var autoFishingEnabledHotKeySettingModel = new HotKeySettingModel(
@@ -539,11 +657,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
             nameof(Config.HotKeyConfig.AutoFishingEnabledHotkey),
             Config.HotKeyConfig.AutoFishingEnabledHotkey,
             Config.HotKeyConfig.AutoFishingEnabledHotkeyType,
-            (_, _) =>
-            {
-                Config.AutoFishingConfig.Enabled = !Config.AutoFishingConfig.Enabled;
-                _logger.LogInformation("切换{Name}状态为[{Enabled}]", "自动钓鱼", Config.AutoFishingConfig.Enabled.ToChinese());
-            }
+            (_, _) => ToggleSetting(nameof(Config.HotKeyConfig.AutoFishingEnabledHotkey))
         );
         timerDirectory.Children.Add(autoFishingEnabledHotKeySettingModel);
 
@@ -552,11 +666,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
             nameof(Config.HotKeyConfig.QuickTeleportEnabledHotkey),
             Config.HotKeyConfig.QuickTeleportEnabledHotkey,
             Config.HotKeyConfig.QuickTeleportEnabledHotkeyType,
-            (_, _) =>
-            {
-                Config.QuickTeleportConfig.Enabled = !Config.QuickTeleportConfig.Enabled;
-                _logger.LogInformation("切换{Name}状态为[{Enabled}]", "快速传送", Config.QuickTeleportConfig.Enabled.ToChinese());
-            }
+            (_, _) => ToggleSetting(nameof(Config.HotKeyConfig.QuickTeleportEnabledHotkey))
         );
         timerDirectory.Children.Add(quickTeleportEnabledHotKeySettingModel);
         
@@ -565,11 +675,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
             nameof(Config.HotKeyConfig.SkillCdEnabledHotkey),
             Config.HotKeyConfig.SkillCdEnabledHotkey,
             Config.HotKeyConfig.SkillCdEnabledHotkeyType,
-            (_, _) =>
-            {
-                Config.SkillCdConfig.Enabled = !Config.SkillCdConfig.Enabled;
-                _logger.LogInformation("切换{Name}状态为[{Enabled}]", "冷却提示", Config.SkillCdConfig.Enabled.ToChinese());
-            }
+            (_, _) => ToggleSetting(nameof(Config.HotKeyConfig.SkillCdEnabledHotkey))
         );
         timerDirectory.Children.Add(skillCdEnabledHotKeySettingModel);
 
@@ -588,11 +694,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
             nameof(Config.HotKeyConfig.MapMaskEnabledHotkey),
             Config.HotKeyConfig.MapMaskEnabledHotkey,
             Config.HotKeyConfig.MapMaskEnabledHotkeyType,
-            (_, _) =>
-            {
-                Config.MapMaskConfig.Enabled = !Config.MapMaskConfig.Enabled;
-                _logger.LogInformation("切换{Name}状态为[{Enabled}]", "地图遮罩", Config.MapMaskConfig.Enabled.ToChinese());
-            }
+            (_, _) => ToggleSetting(nameof(Config.HotKeyConfig.MapMaskEnabledHotkey))
         );
         timerDirectory.Children.Add(mapMaskEnabledHotKeySettingModel);
 
@@ -841,7 +943,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
 
                 try
                 {
-                    var p = new TpTask(runtime, Config, runtime.Stopping).GetPositionFromBigMap(MapTypes.Teyvat.ToString());
+                    var p = Pluggable.Get<ITpTaskFactory>().Create(runtime, Config, runtime.Stopping).GetPositionFromBigMap(MapTypes.Teyvat.ToString());
                     _logger.LogInformation("World map position: {Position}", p);
                 }
                 catch (Exception e)
@@ -948,7 +1050,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
                     {
                         try
                         {
-                            await new TpTask(runtime, Config, runtime.Stopping).Tp(7001.6416, -569.6846, nameof(MapTypes.Teyvat));
+                            await Pluggable.Get<ITpTaskFactory>().Create(runtime, Config, runtime.Stopping).Tp(4500.6, 3630.7, nameof(MapTypes.Teyvat)); // 枫丹廷
                         }
                         catch (Exception e)
                         {
@@ -997,6 +1099,107 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
     }
 
     /// <summary>
+    /// “悬浮小窗”分组的默认快捷键（见 Docs/design/guide-window.md 8.1 节）。
+    /// 新配置直接使用这些值，用户清空后也可从设置页一键恢复
+    /// </summary>
+    private static readonly (string Property, HotKey DefaultHotKey, HotKeyTypeEnum Type)[] GuideDefaultHotKeys =
+    [
+        (nameof(HotKeyConfig.GuideToggleHotkey), new HotKey(Key.Down, ModifierKeys.None), HotKeyTypeEnum.KeyboardMonitor),
+        (nameof(HotKeyConfig.GuidePlayPauseHotkey), new HotKey(Key.Up, ModifierKeys.None), HotKeyTypeEnum.KeyboardMonitor),
+        (nameof(HotKeyConfig.GuideSeekBackwardHotkey), new HotKey(Key.Left, ModifierKeys.None), HotKeyTypeEnum.KeyboardMonitor),
+        (nameof(HotKeyConfig.GuideSeekForwardHotkey), new HotKey(Key.Right, ModifierKeys.None), HotKeyTypeEnum.KeyboardMonitor),
+    ];
+
+    /// <summary>
+    /// 构建“悬浮小窗”分组。开关类快捷键禁止按住时系统重复触发；快进和倍速允许按住连续调整
+    /// </summary>
+    private void BuildGuideHotKeys(HotKeySettingModel directory)
+    {
+        var guide = _guideWindowService;
+
+        void Add(string functionName, string property, Action<object?, KeyPressedEventArgs> action, bool suppressRepeat)
+        {
+            var value = (string)typeof(HotKeyConfig).GetProperty(property)!.GetValue(Config.HotKeyConfig)!;
+            var type = (string)typeof(HotKeyConfig).GetProperty(property + "Type")!.GetValue(Config.HotKeyConfig)!;
+            directory.Children.Add(new HotKeySettingModel(functionName, property, value, type, action)
+            {
+                SuppressRepeat = suppressRepeat,
+            });
+        }
+
+        Add("显示/隐藏小窗", nameof(HotKeyConfig.GuideToggleHotkey), (_, _) => guide.ToggleVisible(), true);
+        Add("播放/暂停", nameof(HotKeyConfig.GuidePlayPauseHotkey), (_, _) => guide.TogglePlay(), true);
+        Add("快退", nameof(HotKeyConfig.GuideSeekBackwardHotkey), (_, _) => guide.SeekBy(-1), false);
+        Add("快进", nameof(HotKeyConfig.GuideSeekForwardHotkey), (_, _) => guide.SeekBy(1), false);
+        Add("倍速增加", nameof(HotKeyConfig.GuideSpeedUpHotkey), (_, _) => guide.ChangeRate(1), false);
+        Add("倍速降低", nameof(HotKeyConfig.GuideSpeedDownHotkey), (_, _) => guide.ChangeRate(-1), false);
+        Add("倍速重置为 1x", nameof(HotKeyConfig.GuideSpeedResetHotkey), (_, _) => guide.SetRate(1), true);
+
+        // 按住临时加速需要松开事件，只能使用键鼠监听（单键或鼠标侧键）
+        directory.Children.Add(new HotKeySettingModel(
+            "按住临时加速",
+            nameof(HotKeyConfig.GuideBoostHotkey),
+            Config.HotKeyConfig.GuideBoostHotkey,
+            Config.HotKeyConfig.GuideBoostHotkeyType,
+            null,
+            true)
+        {
+            OnKeyDownAction = (_, _) => guide.BeginBoost(),
+            OnKeyUpAction = (_, _) => guide.EndBoost(),
+        });
+
+        Add("不透明度增加", nameof(HotKeyConfig.GuideOpacityUpHotkey), (_, _) => guide.ChangeOpacity(1), false);
+        Add("不透明度降低", nameof(HotKeyConfig.GuideOpacityDownHotkey), (_, _) => guide.ChangeOpacity(-1), false);
+        Add("鼠标穿透开关", nameof(HotKeyConfig.GuideClickThroughHotkey), (_, _) => guide.ToggleClickThrough(), true);
+        Add("字幕浮窗开关", nameof(HotKeyConfig.GuideSubtitleHotkey), (_, _) => guide.ToggleSubtitle(), true);
+        Add("视频跟跑开关", nameof(HotKeyConfig.GuideRouteHotkey), (_, _) => guide.ToggleRoute(), true);
+    }
+
+    /// <summary>
+    /// 一键填入“悬浮小窗”分组的四项默认快捷键：只填当前为空的项，不清除用户已有的绑定
+    /// </summary>
+    /// <returns>填入的数量、因冲突或注册失败跳过的数量</returns>
+    public (int Filled, int Skipped) ApplyGuideDefaultHotKeys()
+    {
+        var filled = 0;
+        var skipped = 0;
+        var all = GetAllNonDirectoryHotkey(HotKeySettingModels);
+        foreach (var (property, defaultHotKey, expectedType) in GuideDefaultHotKeys)
+        {
+            var model = GuideHotKeyDirectory.Children.FirstOrDefault(child => child.ConfigPropertyName == property);
+            if (model is null || !model.HotKey.IsEmpty)
+            {
+                continue;
+            }
+
+            // 四个默认方向键都使用键鼠监听；已被其他功能占用时跳过，不清除原绑定
+            if (all.Any(other => !ReferenceEquals(other, model)
+                                 && HotKeySettingModel.AreConflicting(other.HotKey, other.HotKeyType, defaultHotKey, expectedType)))
+            {
+                skipped++;
+                continue;
+            }
+
+            if (model.HotKeyType != expectedType)
+            {
+                model.OnSwitchHotKeyType();
+            }
+
+            model.HotKey = defaultHotKey;
+            if (model.HotKey.IsEmpty)
+            {
+                // 注册失败后模型会清空快捷键，保留跳过计数供界面提示
+                skipped++;
+                continue;
+            }
+
+            filled++;
+        }
+
+        return (filled, skipped);
+    }
+
+    /// <summary>
     /// 读取当前运行环境。截图器未启动时提示用户并返回 false，热键直接放弃本次执行。
     /// 运行环境只在本次热键回调内使用，不缓存
     /// </summary>
@@ -1016,7 +1219,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
         {
             Interlocked.Exchange(ref _lastNoRuntimeToastTick, now);
             // 长按类热键在后台线程回调，提示统一切回 UI 线程
-            UIDispatcherHelper.BeginInvoke(() => Toast.Warning("请先启动"));
+            UIDispatcherHelper.BeginInvoke(() => Toast.Warning(I18nService.Instance.Translate("请先启动")));
         }
 
         return false;
@@ -1036,8 +1239,17 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
         });
     }
 
-    private static string ToEnabledState(bool enabled)
+    /// <summary>
+    /// 切换一项设置；在桌面分身中按下时，请主程序同样切换并保存
+    /// </summary>
+    /// <param name="hotkeyName">快捷键设置的属性名</param>
+    private void ToggleSetting(string hotkeyName)
     {
-        return enabled ? "Enabled" : "Disabled";
+        var (name, isEnabled) = SettingHotkeys.Toggle(Config, hotkeyName);
+        _logger.LogInformation("{Name} is now {Enabled}", name, isEnabled ? "Enabled" : "Disabled");
+        if (_rootProcess.IsConnected)
+        {
+            _rootProcess.SendHotkeyAsync(hotkeyName, isEnabled).SafeForget();
+        }
     }
 }

@@ -1,4 +1,5 @@
-﻿using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Service.I18n;
+using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.View.Windows;

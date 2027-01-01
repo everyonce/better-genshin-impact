@@ -1,3 +1,4 @@
+using BetterGenshinImpact.Service.I18n;
 using System;
 using System.IO;
 using System.ComponentModel;
@@ -10,10 +11,11 @@ using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.Pulonia.Executors;
 using BetterGenshinImpact.Pulonia.Models;
 using BetterGenshinImpact.Pulonia.Services;
+using BetterGenshinImpact.Service.ChildSession;
 using BetterGenshinImpact.Service;
-using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.View.Windows;
 using BetterGenshinImpact.View.Windows.Pulonia;
+using BetterGenshinImpact.ViewModel.Combat;
 using BetterGenshinImpact.ViewModel.Pages.Pulonia;
 using BetterGenshinImpact.ViewModel.SoloTaskSettings;
 using BetterGenshinImpact.ViewModel.Windows.Pulonia;
@@ -27,7 +29,10 @@ using BetterGenshinImpact.View.Controls;
 using GongSolutions.Wpf.DragDrop;
 namespace BetterGenshinImpact.ViewModel.Pages;
 
-/// <summary>沿用老一条龙布局的计划包装；保存和执行仍由共用的 Pulonia 编辑会话与任务服务负责。</summary>
+/// <summary>
+/// 新一条龙页：顶部选择配置与运行方式，左侧为任务清单和“完成后”，右侧为选中项的设置。
+/// 保存和执行仍由共用的 Pulonia 编辑会话与任务服务负责。
+/// </summary>
 public partial class PuloniaOneDragonViewModel : ViewModel, IDropTarget
 {
     /// <summary>与任务计划入口共享的编辑会话。</summary>
@@ -42,6 +47,8 @@ public partial class PuloniaOneDragonViewModel : ViewModel, IDropTarget
     private readonly SoloTaskRegistry _registry;
     /// <summary>调度宿主，为触发设置窗口提供运行反馈；测试直接构造时为空。</summary>
     private readonly PuloniaTaskTriggerHost? _triggerHost;
+    /// <summary>共享设置、方案与路线 CD 窗口入口；测试直接构造时为空。</summary>
+    private readonly IPuloniaTaskSettingsDialogs? _settingsDialogs;
     /// <summary>首次进入页面的加载任务；导航与 Loaded 并发进入时复用同一次加载，失败后下次进入重试。</summary>
     private Task? _pageLoad;
     /// <summary>合并高频进度查询，查询期间收到新事件后再读取一次。</summary>
@@ -54,36 +61,44 @@ public partial class PuloniaOneDragonViewModel : ViewModel, IDropTarget
     public ObservableCollection<PuloniaTaskPlanDocumentViewModel> Configurations => Session.OneDragonDocuments;
     /// <summary>当前配置的平面根清单，引用和分组均作为一行。</summary>
     public ObservableCollection<PuloniaTaskNodeViewModel> TaskList => SelectedConfiguration?.RootNode.Children ?? _emptyTasks;
-    /// <summary>“添加任务”菜单：“独立任务”子菜单加上资源类与其他任务类型。</summary>
+    /// <summary>“添加任务”菜单：独立任务直接列出，资源类与其他任务类型收拢到子菜单。</summary>
     public IReadOnlyList<PuloniaTaskMenuItemViewModel> AddTaskMenu { get; }
     /// <summary>当前配置，与普通任务计划菜单的选择互不影响。</summary>
     [ObservableProperty] private PuloniaTaskPlanDocumentViewModel? _selectedConfiguration;
     /// <summary>左侧选中的任务。</summary>
     [ObservableProperty] private PuloniaTaskNodeViewModel? _selectedTask;
-    /// <summary>上次导入报告路径。</summary>
-    [ObservableProperty] private string? _importReportPath;
-    /// <summary>当前配置的活动运行 ID，独立于历史选择。</summary>
-    private string? _activeRunId;
+    /// <summary>清单末尾选中的“完成后”；选中任务时为 null，两者只选其一。</summary>
+    [ObservableProperty] private PuloniaPlanCompletionViewModel? _selectedCompletion;
+    /// <summary>配置的“完成后”设置，与任务计划页共用同一组件。</summary>
+    public PuloniaPlanCompletionViewModel Completion { get; } = new();
+    /// <summary>固定在清单末尾的一行，沿用清单的列表样式显示。</summary>
+    public IReadOnlyList<PuloniaPlanCompletionViewModel> CompletionItems { get; }
+    /// <summary>上次导入报告路径；没有导入过时为空，菜单项禁用。</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ShowImportReportCommand))]
+    private string? _importReportPath;
+    /// <summary>当前配置正在进行、可以停止的运行，独立于历史选择。</summary>
+    private PuloniaTaskRunView? _activeRun;
     /// <summary>页面是否正在接收运行事件。</summary>
     private bool _isListening;
     /// <summary>当前配置运行摘要。</summary>
     [ObservableProperty] private string _executionStatusText = "尚未执行";
+    /// <summary>运行摘要的着色分类：running、success、failed、attention 或 neutral，颜色由视图按主题资源决定。</summary>
+    [ObservableProperty] private string _executionStatusKind = "neutral";
     /// <summary>是否有可停止的请求。</summary>
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(StopCurrentRunCommand))]
     private bool _hasActiveRun;
-    /// <summary>子实例中的状态提示：子实例不运行 Pulonia 计划，由主实例派发。</summary>
-    private const string ChildInstanceHint = "子实例中不能直接运行，请在主实例的新一条龙页面选择本实例运行。";
-    /// <summary>多实例服务，用于列出在线子实例；测试直接构造时为空，只提供主实例。</summary>
-    private readonly InstanceService? _instances;
-    /// <summary>运行实例选项：主实例加在线子实例。</summary>
-    public ObservableCollection<PuloniaOneDragonTargetOption> ExecutionTargets { get; } = [PuloniaOneDragonTargetOption.Primary];
-    /// <summary>选中的运行实例；运行记录与账本仍由主实例保存。</summary>
-    [ObservableProperty] private PuloniaOneDragonTargetOption? _selectedExecutionTarget = PuloniaOneDragonTargetOption.Primary;
-    /// <summary>是否有子实例可选；只有主实例时隐藏下拉。</summary>
-    [ObservableProperty] private bool _hasExecutionTargetChoice;
-    /// <summary>当前实例能否提交运行：子实例只能由主实例派发。</summary>
-    public bool CanRunOnThisInstance => _instances?.Context.IsRoot ?? true;
+    /// <summary>配置的默认战斗队伍选择，与任务计划页共用同一组件。</summary>
+    public PuloniaDefaultCombatTeamViewModel DefaultCombatTeam { get; }
+    /// <summary>战斗队伍目录与窗口入口；测试直接构造时为空。</summary>
+    private readonly ICombatTeamService? _combatTeams;
+    /// <summary>各账号的运行：最近状态与清单各行节点状态从合并后的运行读取，包括在桌面分身和云原神中的运行。</summary>
+    private readonly PuloniaRunOverview _runOverview;
+    /// <summary>执行记录、账号与触发设置窗口的入口；测试直接构造时为空。</summary>
+    private readonly IPuloniaWindowService? _windows;
+    /// <summary>桌面分身，设置定时时提醒能否自动登录；测试直接构造时为空。</summary>
+    private readonly ChildSessionService? _desktop;
 
     /// <summary>注入共用编辑会话，界面只维护选择和右侧设置区，设置修改即时写入计划。</summary>
     /// <param name="session">与任务计划入口共享的编辑会话</param>
@@ -91,40 +106,54 @@ public partial class PuloniaOneDragonViewModel : ViewModel, IDropTarget
     /// <param name="catalog">资源目录</param>
     /// <param name="store">计划存储</param>
     /// <param name="registry">独立任务注册表</param>
-    /// <param name="instances">多实例服务，提供运行实例选项</param>
     /// <param name="triggerHost">调度宿主，为触发设置窗口提供运行反馈</param>
+    /// <param name="settingsDialogs">共享设置、方案与路线 CD 窗口入口；测试直接构造时为空</param>
+    /// <param name="windows">执行记录、账号与触发设置窗口的入口；测试直接构造时为空</param>
+    /// <param name="runOverview">跨实例运行视图；为空时按本实例建立（测试用）</param>
+    /// <param name="combatTeams">战斗队伍目录与窗口入口；测试直接构造时为空</param>
+    /// <param name="desktop">桌面分身，设置定时时提醒能否自动登录；测试直接构造时为空</param>
     public PuloniaOneDragonViewModel(PuloniaPlanEditingSession session, IPuloniaTaskService service,
         PuloniaTaskResourceCatalog catalog, PuloniaTaskStore store, SoloTaskRegistry registry,
-        InstanceService? instances = null, PuloniaTaskTriggerHost? triggerHost = null)
+        PuloniaTaskTriggerHost? triggerHost = null,
+        IPuloniaTaskSettingsDialogs? settingsDialogs = null, IPuloniaWindowService? windows = null,
+        PuloniaRunOverview? runOverview = null,
+        ICombatTeamService? combatTeams = null, ChildSessionService? desktop = null)
     {
+        _desktop = desktop;
         Session = session; _service = service; _catalog = catalog; _store = store; _registry = registry;
-        _instances = instances; _triggerHost = triggerHost;
-        AddTaskMenu = PuloniaTaskMenuBuilder.Build(service.Definitions);
+        _triggerHost = triggerHost; _settingsDialogs = settingsDialogs; _windows = windows;
+        _combatTeams = combatTeams;
+        DefaultCombatTeam = new PuloniaDefaultCombatTeamViewModel(combatTeams);
+        _runOverview = runOverview ?? new PuloniaRunOverview(service, store, session.AccountService.CurrentInstanceKey);
+        AddTaskMenu = PuloniaTaskMenuBuilder.BuildOneDragonMenu(service.Definitions);
+        CompletionItems = [Completion];
+        StartOptions = new PuloniaPlanStartViewModel(session, RunForAccountsAsync);
         _statusRefresh = new PuloniaCoalescedRefresh(async () =>
         {
             if (_isListening) await RefreshExecutionStatusAsync();
         });
-        if (!CanRunOnThisInstance) ExecutionStatusText = ChildInstanceHint;
     }
 
-    /// <summary>进入页面：接收运行事件并开始资源检查；首次进入时加载共用文档，并为一条龙建立默认配置。</summary>
+    /// <summary>进入页面：接收运行事件；首次进入时加载共用文档，并为一条龙建立默认配置。</summary>
     public override async Task OnNavigatedToAsync()
     {
         if (!_isListening)
         {
             _isListening = true; _service.RunChanged += OnRunChanged;
-            if (_instances is not null) _instances.ConnectedInstancesChanged += OnConnectedInstancesChanged;
-            RefreshExecutionTargets();
+            Session.OpenPlanRequested += OnOpenPlanRequested;
+            Session.AccountService.AccountsChanged += OnAccountsChanged;
+            Session.AccountService.CurrentAccountChanged += OnAccountsChanged;
+            if (Session.Games is { } games) games.Changed += QueueStatusRefresh;
         }
-        var ct = Session.StartResourceMonitor(this);
+        // 首领讨伐的累计次数与“查看路线 CD”使用同一个账号：先确保会话已读取账号目录与本实例最近一次运行的账号
+        await Session.EnsureCooldownAccountsAsync();
         await EnsurePageLoadedAsync();
+        // “管理账号”窗口请求打开的配置：加载完成后选中；本页显示期间收到新的请求时立即选中
+        OnOpenPlanRequested(this, EventArgs.Empty);
         if (!_isListening || !IsReady) return;
+        // 每次进入都重新读取账号列表；本页显示期间随“管理账号”窗口的保存更新
+        await StartOptions.RefreshAsync();
         await RefreshExecutionStatusAsync();
-        try { await Session.RefreshResourceVersionsAsync(ct); }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            // 离开页面时取消版本检查，不弹出错误。
-        }
     }
 
     /// <summary>复用首次加载任务；加载失败（会话未初始化）后允许下次进入重新加载。</summary>
@@ -135,43 +164,31 @@ public partial class PuloniaOneDragonViewModel : ViewModel, IDropTarget
         return _pageLoad ??= LoadPageCoreAsync();
     }
 
-    /// <summary>等待会话加载，然后补默认配置、选中首个配置并读取账号目录。</summary>
+    /// <summary>等待会话加载，然后补默认配置、选中上次使用的配置；账号目录在每次进入页面时读取。</summary>
     private async Task LoadPageCoreAsync()
     {
         await Session.InitializeAsync();
         if (!Session.IsInitialized) return;
-        if (Configurations.Count == 0) NewConfiguration();
-        SelectedConfiguration ??= Configurations.FirstOrDefault();
-        try { await RefreshGenshinAccountsAsync(); }
-        catch (Exception ex) { AccountMessage = "账号目录读取失败，运行前请修复：" + ex.Message; }
+        if (Configurations.Count == 0) SelectedConfiguration = Session.CreateOneDragonConfiguration(GetNewConfigurationName());
+        SelectedConfiguration ??= Configurations.FirstOrDefault(document => document.Id == Session.SelectedOneDragonId)
+                                  ?? Configurations.FirstOrDefault();
         IsReady = true;
     }
 
-    /// <summary>离开后解除页面事件并停止本页的资源检查，服务继续管理已经提交的运行。</summary>
+    /// <summary>离开后解除页面事件，服务继续管理已经提交的运行。</summary>
     public override Task OnNavigatedFromAsync()
     {
         _isListening = false; _service.RunChanged -= OnRunChanged;
-        if (_instances is not null) _instances.ConnectedInstancesChanged -= OnConnectedInstancesChanged;
-        Session.StopResourceMonitor(this);
+        Session.OpenPlanRequested -= OnOpenPlanRequested;
+        Session.AccountService.AccountsChanged -= OnAccountsChanged;
+        Session.AccountService.CurrentAccountChanged -= OnAccountsChanged;
+        if (Session.Games is { } games) games.Changed -= QueueStatusRefresh;
         return base.OnNavigatedFromAsync();
     }
-    /// <summary>子实例上线或下线时切回 UI 线程刷新运行实例选项。</summary>
-    private void OnConnectedInstancesChanged(object? sender, EventArgs e)
-        => Application.Current?.Dispatcher.BeginInvoke(new Action(RefreshExecutionTargets));
-    /// <summary>按在线子实例重建运行实例选项，并保留原来的选择；所选实例下线时回到主实例。</summary>
-    private void RefreshExecutionTargets()
+    /// <summary>选中其他界面请求打开的配置；请求的是普通计划时保留给任务计划页。</summary>
+    private void OnOpenPlanRequested(object? sender, EventArgs e)
     {
-        var options = new List<PuloniaOneDragonTargetOption> { PuloniaOneDragonTargetOption.Primary };
-        if (_instances is { Context.IsRoot: true } instances)
-            options.AddRange(instances.GetConnectedChildInstances()
-                .Select(PuloniaOneDragonTargetOption.FromEndpoint).OfType<PuloniaOneDragonTargetOption>());
-        HasExecutionTargetChoice = options.Count > 1;
-        // 实例集合没变时不重建，避免下拉闪动或选择被清空
-        if (ExecutionTargets.Select(item => item.LaneKey).SequenceEqual(options.Select(item => item.LaneKey))) return;
-        var selectedLane = SelectedExecutionTarget?.LaneKey ?? PuloniaTaskExecutionTarget.PrimaryLaneKey;
-        ExecutionTargets.Clear();
-        foreach (var option in options) ExecutionTargets.Add(option);
-        SelectedExecutionTarget = options.FirstOrDefault(item => item.LaneKey == selectedLane) ?? PuloniaOneDragonTargetOption.Primary;
+        if (Session.TakeOpenPlanRequest(Configurations) is { } requested) SelectedConfiguration = requested;
     }
     /// <summary>页面 Loaded 是唯一的进入入口，通过 Behaviors 接入。</summary>
     [RelayCommand] private Task OpenPageAsync() => OnNavigatedToAsync();
@@ -185,22 +202,27 @@ public partial class PuloniaOneDragonViewModel : ViewModel, IDropTarget
         {
             oldValue.PropertyChanged -= OnConfigurationPropertyChanged;
             oldValue.ContentChanged -= OnConfigurationContentChanged;
+            oldValue.CombatTeamsChanged -= OnConfigurationCombatTeamsChanged;
         }
         if (value is not null)
         {
             value.PropertyChanged += OnConfigurationPropertyChanged;
             // 高级设置、公共设置或撤销改写参数后，右侧设置区按最新有效值重建
             value.ContentChanged += OnConfigurationContentChanged;
+            value.CombatTeamsChanged += OnConfigurationCombatTeamsChanged;
         }
+        DefaultCombatTeam.SetDocument(value);
+        Completion.SetDocument(value);
+        if (value is not null) Session.RememberOneDragonSelection(value.Id);
         OnPropertyChanged(nameof(TaskList));
-        IsAccountPreparationSelected = false;
-        NotifyAccountBindingChanged();
+        SelectedCompletion = null;
         SelectedTask = value?.SelectedNode is { IsRoot: false } node && ReferenceEquals(node.Parent, value.RootNode)
             ? node : TaskList.FirstOrDefault();
         // 切换时立即撤销旧请求的停止目标，异步查询返回前不能停止上一份配置。
-        _activeRunId = null;
+        _activeRun = null;
         HasActiveRun = false;
         ExecutionStatusText = value is null ? "尚未选择配置" : "正在读取运行状态…";
+        ExecutionStatusKind = "neutral";
         QueueStatusRefresh();
     }
     /// <summary>撤销或重新载入重建节点时同步平面清单，避免持有已脱离文档的节点。</summary>
@@ -209,38 +231,50 @@ public partial class PuloniaOneDragonViewModel : ViewModel, IDropTarget
         if (e.PropertyName == nameof(PuloniaTaskPlanDocumentViewModel.RootNode))
         {
             OnPropertyChanged(nameof(TaskList));
-            NotifyAccountBindingChanged();
             QueueStatusRefresh();
         }
         else if (e.PropertyName == nameof(PuloniaTaskPlanDocumentViewModel.SelectedNode))
         {
             var node = SelectedConfiguration?.SelectedNode;
+            // 正在查看“完成后”时没有选中的任务；撤销等操作会改选根节点，不能因此跳到第一个任务
+            if (SelectedCompletion is not null && node is null or { IsRoot: true }) return;
             SelectedTask = node is not null && TaskList.Contains(node) ? node : TaskList.FirstOrDefault();
         }
     }
     /// <summary>选中行后按该任务的当前有效参数重建右侧设置区；固定任务使用专属视图，其余走通用卡片。</summary>
     partial void OnSelectedTaskChanged(PuloniaTaskNodeViewModel? value)
     {
-        if (value is not null) IsAccountPreparationSelected = false;
+        if (value is not null) SelectedCompletion = null;
         if (SelectedConfiguration is { } document) document.SelectedNode = value;
         if (value is null) ClearSettingsSurfaces();
         else RefreshSettingsSurfaces(value);
         SettingsMessage = "";
     }
-    /// <summary>以配置为单位创建独立计划和注册表声明的默认任务。</summary>
+    /// <summary>选中“完成后”时取消任务的选择，右侧改为显示它的设置。</summary>
+    partial void OnSelectedCompletionChanged(PuloniaPlanCompletionViewModel? value)
+    {
+        if (value is not null) SelectedTask = null;
+    }
+    /// <summary>询问名称后，以配置为单位创建独立计划和注册表声明的默认任务。</summary>
     [RelayCommand]
     private void NewConfiguration()
     {
-        var name = "新一条龙配置"; var suffix = 1;
-        while (Configurations.Any(d => d.Name == name)) name = "新一条龙配置 " + ++suffix;
-        SelectedConfiguration = Session.CreateOneDragonConfiguration(name);
+        var name = PromptDialog.Prompt(I18nService.Instance.Translate("请输入配置名称。"), I18nService.Instance.Translate("新建一条龙配置"), GetNewConfigurationName()).Trim();
+        if (!string.IsNullOrWhiteSpace(name)) SelectedConfiguration = Session.CreateOneDragonConfiguration(name);
+    }
+    /// <summary>生成不与现有配置重名的默认名称。</summary>
+    private string GetNewConfigurationName()
+    {
+        var name = "一条龙"; var suffix = 1;
+        while (Configurations.Any(d => d.Name == name)) name = "一条龙 " + ++suffix;
+        return name;
     }
     /// <summary>重命名当前配置，保持计划与任务身份。</summary>
     [RelayCommand]
     private void RenameConfiguration()
     {
         if (SelectedConfiguration is not { } document) return;
-        var name = PromptDialog.Prompt("请输入配置名称。", "重命名一条龙配置", document.Name).Trim();
+        var name = PromptDialog.Prompt(I18nService.Instance.Translate("请输入配置名称。"), I18nService.Instance.Translate("重命名一条龙配置"), document.Name).Trim();
         if (!string.IsNullOrWhiteSpace(name)) document.Name = name;
     }
     /// <summary>复用会话的串行删除和引用检查，成功后选中剩余配置。</summary>
@@ -254,7 +288,7 @@ public partial class PuloniaOneDragonViewModel : ViewModel, IDropTarget
     }
     /// <summary>从能力创建窗口添加任务，允许同一类型与资源重复出现。</summary>
     [RelayCommand]
-    private void AddTask(string taskType)
+    private async Task AddTask(string taskType)
     {
         if (SelectedConfiguration is not { } document) return;
         try
@@ -275,10 +309,15 @@ public partial class PuloniaOneDragonViewModel : ViewModel, IDropTarget
                 return;
             }
             var dialog = new PuloniaOneDragonCreationDialog(_service.Definitions, _catalog, taskType) { Owner = Application.Current.MainWindow };
-            if (dialog.ShowDialog() == true && dialog.ViewModel.Result is { } result)
-            { Session.InsertOneDragonTask(document, SelectedTask, result.Task); SelectedTask = document.SelectedNode; }
+            if (dialog.ShowDialog() != true || dialog.ViewModel.Result is not { } result) return;
+            // 基础表单已内嵌在添加弹窗中；声明了 HTML 设置页的 JS 项目在插入前打开设置页面
+            var resourceBaseDirectory = _service.Definitions.FirstOrDefault(d => d.TaskType == taskType)?.ResourceBaseDirectory;
+            if (!await PuloniaJavaScriptTaskCreationSettings.EditAsync(result, resourceBaseDirectory,
+                    basicFormEdited: true, Application.Current.MainWindow)) return;
+            Session.InsertOneDragonTask(document, SelectedTask, result.Task);
+            SelectedTask = document.SelectedNode;
         }
-        catch (Exception ex) { ThemedMessageBox.Error("无法添加任务：" + ex.Message, "一条龙"); }
+        catch (Exception ex) { ThemedMessageBox.Error(I18nService.Instance.Translate("无法添加任务：") + ex.Message, I18nService.Instance.Translate("一条龙")); }
     }
 
     /// <summary>
@@ -291,7 +330,7 @@ public partial class PuloniaOneDragonViewModel : ViewModel, IDropTarget
         PuloniaTaskDefinition definition)
         => new(definition, _registry,
             document.PreviewEffectiveParameters(new PuloniaTask { TaskType = definition.TaskType }, document.RootNode),
-            canEditName: false);
+            canEditName: false, planTeamId: document.CombatTeamId);
 
     /// <summary>已有普通计划作为清单的一行引用，重复添加不改变目标归属；之后修改该计划会同步生效。</summary>
     [RelayCommand]
@@ -307,7 +346,7 @@ public partial class PuloniaOneDragonViewModel : ViewModel, IDropTarget
             // 保存目标期间用户可能切换配置；只更新仍在显示的来源配置，不能把它的节点选到另一份计划。
             if (ReferenceEquals(SelectedConfiguration, document)) SelectedTask = document.SelectedNode;
         }
-        catch (Exception ex) { await ThemedMessageBox.ErrorAsync(ex.Message, "无法引用任务计划"); }
+        catch (Exception ex) { await ThemedMessageBox.ErrorAsync(ex.Message, I18nService.Instance.Translate("无法引用任务计划")); }
     }
     /// <summary>删除当前行，原文档负责撤销与自动保存。</summary>
     [RelayCommand]
@@ -317,18 +356,36 @@ public partial class PuloniaOneDragonViewModel : ViewModel, IDropTarget
         node.Document.RemoveNode(node);
         SelectedTask = TaskList.FirstOrDefault();
     }
-    /// <summary>撤销已提交的最近编辑（设置区的连续输入合并为一步），重建时重新读取本配置设置。</summary>
+    /// <summary>
+    /// 为当前账号运行当前配置；开始时固定快照。
+    /// 设置已即时写入计划，未生效的无效输入不阻止运行。
+    /// </summary>
     [RelayCommand]
-    private void UndoConfiguration()
-    {
-        SelectedConfiguration?.UndoCommand.Execute(null);
-    }
-    /// <summary>以当前配置在所选实例上提交固定快照；设置已即时写入计划，未生效的无效输入不阻止运行。</summary>
-    [RelayCommand(CanExecute = nameof(CanRunOnThisInstance))]
     private async Task RunAsync()
     {
         if (SelectedConfiguration is not { } document) return;
-        await Session.RunPlanOnAsync(document, SelectedExecutionTarget?.Target);
+        await Session.RunPlanAsync(document);
+        await RefreshExecutionStatusAsync();
+    }
+    /// <summary>为“开始”旁边选择的账号运行当前配置。</summary>
+    /// <param name="accounts">账号 ID，按运行顺序排列。</param>
+    /// <param name="mode">多个账号的先后关系。</param>
+    private async Task RunForAccountsAsync(IReadOnlyList<string> accounts, PuloniaAccountRunMode mode)
+    {
+        if (SelectedConfiguration is not { } document) return;
+        await Session.RunPlanAsync(document, accounts: accounts, mode: mode);
+        await RefreshExecutionStatusAsync();
+    }
+    /// <summary>
+    /// 从指定任务开始运行当前配置，之前的任务记为跳过；与任务计划页的“从此任务开始运行”一致。
+    /// </summary>
+    /// <param name="node">起始任务；为空时使用左侧选中的任务。</param>
+    [RelayCommand]
+    private async Task RunFromTaskAsync(PuloniaTaskNodeViewModel? node)
+    {
+        node ??= SelectedTask;
+        if (node is null || PuloniaTaskBuilder.FindTaskAddress(node.Document.Plan, node.Id) is not { } address) return;
+        await Session.RunPlanAsync(node.Document, address);
         await RefreshExecutionStatusAsync();
     }
     /// <summary>次级入口展示当前配置的定时和快捷键设置，与任务计划页共用同一触发配置界面。</summary>
@@ -337,68 +394,114 @@ public partial class PuloniaOneDragonViewModel : ViewModel, IDropTarget
     {
         if (SelectedConfiguration is not { } document) return;
         // 窗口专属的触发配置视图模型直接编辑共享文档，关闭时解除订阅；不复制页面或编辑会话。
-        using var triggers = new PuloniaPlanTriggersViewModel(Session, _triggerHost) { Document = document };
-        new PromptDialog("", "一条龙触发设置", new PuloniaTaskTriggerView { DataContext = triggers }, null)
-        { Owner = Application.Current.MainWindow, Width = 1000, Height = 720, SizeToContent = SizeToContent.Manual }.ShowDialog();
+        using var triggers = new PuloniaPlanTriggersViewModel(Session, _triggerHost, _desktop) { Document = document };
+        _windows?.ShowTriggers(triggers);
     }
-    /// <summary>次级入口展示当前配置的运行历史；窗口使用自己的记录实例，不改写任务计划页的记录范围。</summary>
+    /// <summary>打开执行记录窗口，只看当前配置的记录；窗口中可以改为查看全部计划。</summary>
     [RelayCommand]
-    private async Task ShowHistoryAsync()
-    {
-        using var history = new PuloniaTaskHistoryViewModel(_service, _store) { PlanFilterId = SelectedConfiguration?.Id };
-        await history.RefreshAsync();
-        new PromptDialog("", "一条龙执行记录", new PuloniaOneDragonHistoryView { DataContext = history }, null)
-        { Owner = Application.Current.MainWindow, Width = 1100, Height = 750, SizeToContent = SizeToContent.Manual }.ShowDialog();
-    }
+    private void ShowHistory() => _windows?.ShowHistory(SelectedConfiguration?.Id);
     /// <summary>高级参数和来源保留为次级窗口，主配置使用老样式卡片。</summary>
     [RelayCommand]
     private void ConfigureNode(PuloniaTaskNodeViewModel? node)
     {
         if (node is null) return;
         SelectedTask = node;
-        using var viewModel = new PuloniaOneDragonSettingsDialogViewModel(Session, node);
+        using var viewModel = new PuloniaOneDragonSettingsDialogViewModel(Session, node, _settingsDialogs);
         try { new PuloniaOneDragonSettingsDialog(viewModel) { Owner = Application.Current.MainWindow }.ShowDialog(); }
         finally
         {
-            // 高级窗口可能改写参数 JSON、资源位置或预设；按最新有效参数重建，节点已被替换时由选择变化负责。
+            // 高级窗口可能改写参数 JSON、资源位置或共享设置；按最新有效参数重建，节点已被替换时由选择变化负责。
             if (ReferenceEquals(SelectedTask, node)) RefreshSettingsSurfaces(node);
         }
     }
+    /// <summary>编辑选中步骤的共享设置；能力不使用共享设置时不打开。</summary>
+    [RelayCommand]
+    private void ConfigureNodeSharedSettings(PuloniaTaskNodeViewModel? node)
+    {
+        if (node is null || _settingsDialogs is null) return;
+        if (node.IsLeaf && node.Document.GetSharedSettingUsage(node).Keys is not { Count: > 0 }) return;
+        _settingsDialogs.EditSharedSettings(new PuloniaSharedSettingsEditorViewModel(
+            new PuloniaNodeSharedSettingsTarget(node), Session, _settingsDialogs));
+        if (ReferenceEquals(SelectedTask, node)) RefreshSettingsSurfaces(node);
+    }
+    /// <summary>编辑当前一条龙配置的配置级共享设置（根节点），会传给配置中的全部任务。</summary>
+    [RelayCommand]
+    private void ConfigurePlanSharedSettings()
+    {
+        if (SelectedConfiguration is not { } document || _settingsDialogs is null) return;
+        _settingsDialogs.EditSharedSettings(new PuloniaSharedSettingsEditorViewModel(
+            new PuloniaNodeSharedSettingsTarget(document.RootNode), Session, _settingsDialogs));
+        if (SelectedTask is { } selected) RefreshSettingsSurfaces(selected);
+    }
+    /// <summary>打开战斗队伍管理，选中当前配置的默认队伍。</summary>
+    [RelayCommand]
+    private void ManageCombatTeams() => _combatTeams?.ManageTeams(SelectedConfiguration?.CombatTeamId);
     /// <summary>后台状态事件只调度 UI 查询，不能直接跨线程修改绑定。</summary>
     private void OnRunChanged(object? sender, PuloniaTaskRunChangedEventArgs e) => QueueStatusRefresh();
     /// <summary>合并高频进度事件，避免重复历史查询堆积。</summary>
     private void QueueStatusRefresh() => _statusRefresh.Request();
-    /// <summary>只应用仍属于当前配置的运行状态。</summary>
+    /// <summary>
+    /// 只应用仍属于当前配置的运行状态，包括在桌面分身和云原神中的运行。
+    /// 显示的是最值得注意的一次：当前账号正在执行或排队的优先，其次是其他账号的，再其次是当前账号最近一次。
+    /// </summary>
     private async Task RefreshExecutionStatusAsync()
     {
         var planId = SelectedConfiguration?.Id;
         try
         {
-            var runs = (await _service.ListRunsAsync()).Where(r => r.PlanId == planId).OrderByDescending(r => r.SubmittedAt).ToArray();
+            var runs = (await _runOverview.ListAsync()).Runs.Where(r => r.PlanId == planId)
+                .OrderByDescending(r => r.SubmittedAt).ToArray();
             if (!_isListening || planId != SelectedConfiguration?.Id) return;
-            var active = runs.FirstOrDefault(r => r.Status is PuloniaTaskRunStatus.Running or PuloniaTaskRunStatus.Cancelling)
-                ?? runs.FirstOrDefault(r => r.Status == PuloniaTaskRunStatus.Queued);
-            _activeRunId = active?.RunId; HasActiveRun = active is not null;
-            var latest = active ?? runs.FirstOrDefault();
+            // 1. 没有识别账号的旧记录视为当前账号的
+            var currentId = Session.AccountService.CurrentAccountId;
+            var own = runs.Where(r => r.AccountId is null || r.AccountId == currentId).ToArray();
+            var active = FindActive(own);
+            var latest = active ?? FindActive(runs) ?? own.FirstOrDefault();
+            // 2. 其他账号正在运行时，仍然可以为当前账号开始
+            _activeRun = active;
+            HasActiveRun = _activeRun is not null;
             foreach (var node in TaskList) node.UpdateOneDragonStatus(latest);
-            // 同一配置同时只在一个实例上运行，状态里标明是哪个实例
-            var targetPrefix = latest?.ExecutionTarget is { } target ? $"[{target.DisplayName}] " : "";
+            // 3. 已经结束的运行标出时间，一眼能看出今天有没有跑过；其他账号的标明是谁，并说明一起开始的还剩几个
+            ExecutionStatusKind = latest is null ? "neutral" : PuloniaTaskHistoryText.CategoryKey(PuloniaTaskRunClassifier.Categorize(latest.Status));
+            var prefix = latest?.FinishedAt is { } finishedAt ? PuloniaTaskHistoryText.ShortTime(finishedAt) + " " : "";
+            if (latest?.AccountId is { } accountId && accountId != currentId
+                && StartOptions.Selection.Accounts.FirstOrDefault(account => account.Id == accountId) is { } account)
+                prefix = $"[{account.Name}] " + prefix;
+            var others = latest is null ? 0 : (Session.Games?.CountGroup(latest.RunId) ?? 0) - 1;
             ExecutionStatusText = latest is null
-                ? CanRunOnThisInstance ? "尚未执行" : ChildInstanceHint
-                : targetPrefix + new PuloniaTaskRunItemViewModel(latest).StatusText + " · " + latest.Message;
-            // 运行状态变化时同步首领累计，子实例落盘的结果也能在当前设置页看到。
+                ? "尚未执行"
+                : prefix + PuloniaTaskHistoryText.Status(latest.Status) + " · " + latest.Message + (others > 0 ? $"（另有 {others} 个账号）" : "");
+            // 运行状态变化时同步首领累计，后台进程落盘的结果也能在当前设置页看到。
             if (FixedSettings is AutoBossSettingsViewModel boss && boss.RefreshProgressCommand.CanExecute(null))
                 await boss.RefreshProgressCommand.ExecuteAsync(null);
         }
-        catch (Exception ex) { if (_isListening) ExecutionStatusText = "状态读取失败：" + ex.Message; }
+        catch (Exception ex)
+        {
+            if (!_isListening) return;
+            ExecutionStatusText = "状态读取失败：" + ex.Message;
+            ExecutionStatusKind = "attention";
+        }
     }
-    /// <summary>停止当前配置的明确请求，并等待执行器释放资源。</summary>
+    /// <summary>找到正在执行的运行，没有时找正在排队的。</summary>
+    private static PuloniaTaskRunView? FindActive(PuloniaTaskRunView[] runs)
+        => runs.FirstOrDefault(r => r.Status is PuloniaTaskRunStatus.Running or PuloniaTaskRunStatus.Cancelling)
+           ?? runs.FirstOrDefault(r => r.Status == PuloniaTaskRunStatus.Queued);
+    /// <summary>
+    /// 停止当前配置的运行，包括同时开始的其他账号；不等待执行器退出，最终状态随后更新。
+    /// </summary>
     [RelayCommand(CanExecute = nameof(HasActiveRun))]
     private async Task StopCurrentRunAsync()
     {
-        if (_activeRunId is not { } runId) return;
-        try { await _service.CancelAsync(runId); await RefreshExecutionStatusAsync(); }
-        catch (Exception ex) { await ThemedMessageBox.ErrorAsync("停止失败：" + ex.Message, "一条龙"); }
+        if (_activeRun is not { } run) return;
+        try
+        {
+            if (Session.Games is { } games)
+                await games.CancelGroupAsync(run.RunId);
+            else
+                await _service.CancelAsync(run.RunId);
+            await RefreshExecutionStatusAsync();
+        }
+        catch (Exception ex) { await ThemedMessageBox.ErrorAsync(I18nService.Instance.Translate("停止失败：") + ex.Message, I18nService.Instance.Translate("一条龙")); }
     }
     /// <summary>拖拽仅允许当前根清单内的任务排序。</summary>
     public void DragOver(IDropInfo dropInfo)
@@ -422,26 +525,26 @@ public partial class PuloniaOneDragonViewModel : ViewModel, IDropTarget
     [RelayCommand]
     private async Task ImportLegacyAsync()
     {
-        var picker = new OpenFileDialog { Title = "导入旧配置组、一条龙或 d-v3 计划", Filter = "JSON 配置|*.json", Multiselect = true, InitialDirectory = Global.Absolute("User") };
+        var picker = new OpenFileDialog { Title = I18nService.Instance.Translate("导入旧配置组或旧一条龙"), Filter = "JSON 配置|*.json", Multiselect = true, InitialDirectory = Global.Absolute("User") };
         if (picker.ShowDialog(Application.Current.MainWindow) != true) return;
         PuloniaTaskImportResult? result = null;
         try
         {
             // 冻结当前业务配置，以免后台导入期间其他页面修改配置导致不同节点取值不一致。
             // 构造函数由测试直接调用，不增加配置参数，暂时读配置根（见 task-context-removal.md 第 5 节）
-            var config = System.Text.Json.JsonSerializer.Deserialize<AllConfig>(System.Text.Json.JsonSerializer.Serialize(ConfigService.Config!, ConfigService.JsonOptions), ConfigService.JsonOptions)!;
-            result = await Task.Run(() => new PuloniaTaskLegacyImporter(_service.Definitions, _catalog).PrepareAsync(picker.FileNames, config));
+            var config = ConfigService.Config!.Clone();
+            result = await Task.Run(() => new PuloniaTaskLegacyImporter(_service.Definitions).PrepareAsync(picker.FileNames, config));
             var preview = new PuloniaOneDragonImportDialog(result) { Owner = Application.Current.MainWindow };
             if (preview.ShowDialog() != true || result.Plans.Count == 0) return;
             await Session.ImportPreparedAsync(result);
             SelectedConfiguration = Configurations.LastOrDefault();
             result.Differences.Add("写入完成：" + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz"));
-            Session.ReportStatus($"已导入 {result.Plans.Count} 个计划；原文件保留，差异报告可从导入按钮旁打开。");
+            Session.ReportStatus($"已导入 {result.Plans.Count} 个计划；原文件保留，差异报告可从“更多”菜单打开。");
         }
         catch (Exception ex)
         {
             result?.Differences.Add("写入未全部完成：" + ex.Message + "；已保存的计划保留在列表中，原文件不变。");
-            await ThemedMessageBox.ErrorAsync("导入未全部完成：" + ex.Message, "导入旧数据");
+            await ThemedMessageBox.ErrorAsync(I18nService.Instance.Translate("导入未全部完成：") + ex.Message, I18nService.Instance.Translate("导入旧数据"));
         }
         finally
         {
@@ -479,8 +582,11 @@ public partial class PuloniaOneDragonViewModel : ViewModel, IDropTarget
         }
     }
 
+    /// <summary>本次启动后是否导入过旧配置。</summary>
+    private bool HasImportReport => ImportReportPath is not null;
+
     /// <summary>打开可复制的上次导入报告，不执行导入或修改源文件。</summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(HasImportReport))]
     private void ShowImportReport()
     {
         if (ImportReportPath is null || !File.Exists(ImportReportPath)) return;

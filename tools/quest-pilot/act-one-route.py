@@ -42,7 +42,7 @@ class InventoryEntryUnavailable(RouteError):
 
 
 def read(path):
-    return json.loads(path.read_text(encoding='utf-8-sig'))
+    return FILE_PROTOCOL.read(path)
 
 
 def encounter_module():
@@ -246,8 +246,9 @@ class GuardedPilot:
     over an unresolved request. A pending request leaves the exclusive lock held.
     """
 
-    def __init__(self, app, session, process_id, windows_session_id, stop_paths=(), *, continuous=False):
+    def __init__(self, app, session, process_id, windows_session_id, stop_paths=(), *, continuous=False, settled_receipts=False):
         """Pin the already-running native lifetime before acquiring a local lease."""
+        self.settled_receipts = settled_receipts
         self.continuous = continuous
         self.inspector = None
         self.command = load_command(app)
@@ -382,6 +383,9 @@ class GuardedPilot:
         if type(stamp) not in (int,float) or not 0 <= now-stamp <= 1000:
             return False
         h = source.get('hud') or {}
+        # Both inventory predicates require a menu with no minimap.
+        if h.get('world') is True and source.get('map') is not None:
+            return False
         if 'inventoryCheck' in h and at_ms is None:
             # This is advice from this capture. BetterGI checks a fresh image
             # again at input time. Re-run the predicate for historical audits.
@@ -606,10 +610,14 @@ class GuardedPilot:
                     or not re.fullmatch(r'[0-9]{9,10}', fields['expectedUid'])):
                 raise RouteError('A measured exploration waypoint and expected account are required.')
             expected_fields[mission].update(('objective', 'expectedUid', 'deadlineMs'))
-            if 'lowerReturnView' in fields:
-                if fields['lowerReturnView'] is not True:
-                    raise RouteError('Invalid return camera option.')
-                expected_fields[mission].add('lowerReturnView')
+            looks = fields.keys() & (HEADING_LOOKS.keys() | {'lowerReturnView'})
+            if len(looks) > 1:
+                raise RouteError('Choose one camera view.')
+            for option in looks:
+                if fields[option] is not True:
+                    view = {'lowerReturnView': 'return', 'lookTowardTowerRoad': 'tower road'}.get(option, 'Guild exit')
+                    raise RouteError(f'Invalid {view} camera option.')
+            expected_fields[mission].update(looks)
         if relook or grid_relook:
             points = fields.get('waypoints')
             if (not isinstance(points, list) or len(points) != 1 or not isinstance(points[0], dict)
@@ -681,6 +689,11 @@ class GuardedPilot:
                 scene = (source, self.session, fields['expectedUid'], fields['waypoints'][0], int(time.time()*1000))
                 ready = (clear_route_departure(*scene, interrupted_return=True) if fields.get('lowerReturnView')
                          else grid_relook_ready(*scene))
+                if ready:
+                    target = fields['waypoints'][0]
+                    option = departure_heading_look(source, target)
+                    if fields.keys() & HEADING_LOOKS.keys():
+                        ready = option in fields
                 if not ready:
                     raise RouteError('The exploration waypoint camera source is no longer eligible.')
             elif relook:
@@ -779,9 +792,23 @@ class GuardedPilot:
                     if mission == 'observe':
                         grace = min(PASSIVE_TERMINAL_SETTLEMENT_SECONDS, receipt_deadline - now)
                         settlement_seconds = max(settlement_seconds, grace)
+                    def confirm_settled(ack):
+                        """Confirm the completed request through the same lifetime-verified pipe as admission."""
+                        if ack != request['id'] or receipt.get('status') != 'completed':
+                            return False
+                        native = self._owner()
+                        at = receipt.get('timestamp')
+                        return (native.get('settledRequestId') == ack and type(at) is int
+                                and at <= native['heartbeatAtUnixMs']
+                                and type(native.get('frameId')) is int and native['frameId'] == frame
+                                and native.get('scriptState') == native.get('pilotState') == 'idle'
+                                and native.get('activeRequestId') in (None, '') and not native.get('scriptError')
+                                and not self.cancelled and not self.stopped())
+
+                    confirmation = {'confirm_settled': confirm_settled} if self.settled_receipts else {}
                     settled = self.command.wait_for_controller_quiescence(self.root, self.session, self.pid,
                         self.wts, frame, timeout_seconds=settlement_seconds,
-                        stable_seconds=0.05 if mission == 'observe' else 0.4)
+                        stable_seconds=0.05 if mission == 'observe' else 0.4, **confirmation)
                     if not settled['controllerQuiescent']:
                         raise RouteError('Terminal request has no settled controller proof.')
                     self._owner()
@@ -790,6 +817,10 @@ class GuardedPilot:
                     self.command.validate_latest_observation(self.current(), self.session, frame)
                     self.pending = None
                     outcome = dict(request=request, receipt=receipt, observation=observed, cancelled=self.cancelled)
+                    if self.settled_receipts:
+                        outcome['settlement'] = dict(
+                            nativeAck=settled.get('settledRequestId') == request['id'],
+                            waitMs=round((time.monotonic()-now)*1000))
                     if expected_previous is not None:
                         outcome['predecessorMatched'] = previous == expected_previous
                     return outcome
@@ -808,18 +839,81 @@ class GuardedPilot:
             self.lock.unlink()
 
 
-def inventory_capture(source, session, now, max_age_ms=1000):
+def inventory_capture(source, session, now, max_age_ms=1000, *, can_close=True):
     """Match BetterGI's inventory reading to the source frame, including its capture time."""
     h, stamp = source['hud'], source['timestamp']
     check, capture = h.get('inventoryCheck'), h.get('captureStamp')
     return (isinstance(check, dict) and isinstance(capture, dict)
             and type(check.get('version')) is int and check['version'] == 1
-            and check.get('canClose') is True and h.get('world') is False and source.get('map') is None
+            and check.get('canClose') is can_close and h.get('world') is False and source.get('map') is None
             and capture.get('source') == 'game-capture-start'
             and check.get('session') == capture.get('session') == source.get('session') == session
             and type(check.get('frameId')) is int and check['frameId'] == capture.get('frameId') == source.get('frameId')
             and type(check.get('capturedAt')) is int and check['capturedAt'] == capture.get('capturedAt')
             and check['capturedAt'] <= stamp <= now and now-check['capturedAt'] <= max_age_ms)
+
+
+def inventory_hud_fading(source, uid, now):
+    """Recognize the gap between the weapons list disappearing and the field HUD returning."""
+    hud = source['hud']
+    if (not inventory_capture(source, source['session'], now, can_close=False)
+            or hud.get('groundControls') is not False or source.get('fastSample')
+            or source.get('mapPositionInherited') or not fresh_ground_observation(source, now)):
+        return False
+    scan = hud['enemyBarObservation']
+    # During the fade the UID is the only full-frame text. Native lowHealth
+    # remains true while health is unknown. This image cannot authorize input.
+    return (len(source['ocr']) == 1 and source_account_matches(source, uid)
+            and (hud.get('objectives') == [] or single_cropped_ideograph(source))
+            and hud.get('lowHealth') is True and hud.get('health') is None
+            and hud.get('healthPct') is None and hud.get('healthOcr') == []
+            and hud.get('enemyBars') == [] and scan.get('state') == 'unavailable'
+            and scan.get('reason') == 'not_recognized_overworld_ground'
+            and scan.get('candidateCount') is None and scan.get('acceptedCount') is None
+            and not any(hud.get(k) for k in (
+                'loading', 'unknownHud', 'auto', 'climbing', 'swimming', 'journal', 'bigMap',
+                'dialogueReady', 'choice', 'interact', 'tutorialStep', 'characterAcquired',
+                'objectiveChanged', 'hostileDirectionArrow', 'aerialBossVisible', 'aerialBoss', 'slimeTarget')))
+
+
+def inventory_close_still_fading(close, first_look, uid, now):
+    """Allow one more look while the HUD redraws, only after the one confirmed Escape."""
+    receipt, after = close['receipt'], close['observation']
+    current = first_look['observation']
+    session = current['session']
+    if (close['request'].get('step') != 'worldInventoryClose' or first_look['request']['mission'] != 'observe'
+            or first_look['request']['expectedFrameId'] != after['frameId']
+            or not inventory_hud_fading(current, uid, now)):
+        return False
+
+    # dispatch has matched both completed receipts to their requests. Check
+    # that the first look was taken after Escape had settled.
+    returned = receipt.get('timestamp')
+    captured = current['hud']['captureStamp']['capturedAt']
+    if (type(returned) is not int or not returned <= first_look['request']['createdAt'] <= captured
+            or now - returned > STATIONARY_OBSERVATION_LIMIT_SECONDS * 1000
+            or after['session'] != session
+            or not ((inventory_capture(after, session, returned) and source_account_matches(after, uid))
+                    or inventory_hud_fading(after, uid, returned))):
+        return False
+    details = receipt['details']
+    result = details.get('result')
+    if (not isinstance(result, dict) or result.get('status') != 'completed'
+            or result.get('step') != 'worldInventoryClose' or result.get('worldVisible') is not False):
+        return False
+    events = details.get('inputEvents')
+    if not isinstance(events, list) or any(not isinstance(e, dict) for e in events):
+        return False
+    inputs = [e for e in events if e.get('type') != 'controllerRevision']
+    if [e.get('type') for e in inputs] != ['worldInventoryClose', 'key']:
+        return False
+    action, key = inputs
+    released = key.get('finishedAt')
+    return (key.get('key') == 'VK_ESCAPE' and type(key.get('downAt')) is int and type(released) is int
+            and close['request']['createdAt'] <= key['downAt'] < released <= returned
+            and all(type(e.get('frameId')) is int for e in (key, action))
+            and close['request']['expectedFrameId'] < key['frameId'] == action['frameId']
+            < after['frameId'] < current['frameId'])
 
 
 def require_fresh_source(source, session, now_ms):
@@ -904,8 +998,8 @@ def start_regional_map(source):
 GROUND_SCAN_MAX_AGE_MS = 1000
 
 
-def ground_scan_matches(source, now_ms, state, count, *, candidate_count=None, max_age_ms=GROUND_SCAN_MAX_AGE_MS):
-    """Match the requested count to native evidence from this exact, still-fresh ground frame."""
+def fresh_ground_observation(source, now_ms, max_age_ms=GROUND_SCAN_MAX_AGE_MS):
+    """Match the native enemy scan to this exact exposure, including its capture time."""
     hud = source['hud']
     scan = hud.get('enemyBarObservation')
     stamp = hud.get('captureStamp')
@@ -919,7 +1013,16 @@ def ground_scan_matches(source, now_ms, state, count, *, candidate_count=None, m
             and stamp['frameId'] == scan['frameId'] == source['frameId']
             and type(scan.get('capturedAt')) is int and scan['capturedAt'] == captured_at
             and type(scan.get('version')) is int and scan['version'] == 1
-            and scan.get('kind') == 'normal-ground-enemy-observation-v1' and scan.get('state') == state
+            and scan.get('kind') == 'normal-ground-enemy-observation-v1')
+
+
+def ground_scan_matches(source, now_ms, state, count, *, candidate_count=None, max_age_ms=GROUND_SCAN_MAX_AGE_MS):
+    """Match the requested count to native evidence from this exact, still-fresh ground frame."""
+    if not fresh_ground_observation(source, now_ms, max_age_ms):
+        return False
+    hud = source['hud']
+    scan = hud['enemyBarObservation']
+    return (scan.get('state') == state
             and type(scan.get('candidateCount')) is int
             and scan['candidateCount'] == (count if candidate_count is None else candidate_count)
             and type(scan.get('acceptedCount')) is int and scan['acceptedCount'] == count
@@ -936,6 +1039,43 @@ def close_camp_target(bar):
             and bar['width'] / bar['height'] >= 4 and 0.8 <= bar['rectangularity'] <= 1.05)
 
 
+def tower_guards_in_melee(position, bars):
+    """Mirror GateTowerCombat.roadMelee. Native combat rechecks proximity before striking."""
+    angle = position.get('cameraAngle')
+    if position.get('map') != 'Teyvat' or type(angle) not in (int, float):
+        return False
+    yaw = (angle - 292.5 + 180) % 360 - 180
+    distance = path_distance(position, CAMP_LANE)
+    if not (abs(yaw) <= 38 and distance <= 5.5):
+        return False
+
+    # The measured position of the platform accounts for camera rotation and
+    # which side of the lane we're on (GateTowerCombat.onPlatformPan).
+    if distance <= 3.5:
+        left, tolerance = 1004 - 11 * yaw, 65
+    else:
+        across = .924 * (position['x'] + 1186.2) + .383 * (position['y'] - 2206.3)
+        if across <= 3:
+            return False
+        left, tolerance = 990 - 13 * yaw + 32 * across, 50
+
+    platform, nearby = 0, 0
+    for bar in bars:
+        keys = ('x', 'y', 'width', 'height', 'rectangularity')
+        if not isinstance(bar, dict) or not all(type(bar.get(k)) in (float, int) and math.isfinite(bar[k]) for k in keys):
+            return False
+        x, y, w, h, shape = (bar[k] for k in keys)
+        intact = not (bar.get('damageTrail') or bar.get('depletedRail')) and .8 <= shape <= 1.05 and w >= 4 * h
+        if y < 360:
+            if not (intact and 160 <= y <= 265 and 45 <= w <= 70 and 3 <= h <= 6
+                    and abs(x - w / 2 - left) <= tolerance):
+                return False
+            platform += 1
+        elif intact and 70 <= w <= 84 and 5 <= h <= 7 and math.hypot((x-960)/320, (y-540)/100) <= 1:
+            nearby += 1
+    return platform == 1 and nearby > 0
+
+
 def ground_scan_has_combat_pack(source, now_ms):
     """Count accepted hostiles separately from the image components the detector considered."""
     hud = source['hud']
@@ -949,7 +1089,10 @@ def ground_scan_has_combat_pack(source, now_ms):
         p = source.get('map') or {}
         if (not isinstance(diagnostic.get('fieldCandidates'), list)
                 or not all(type(p.get(k)) in (int,float) and math.isfinite(p[k]) for k in ('x','y'))
-                or path_distance(p, CAMP_LANE) > 9 or not any(close_camp_target(b) for b in bars)):
+                or path_distance(p, CAMP_LANE) > 9):
+            return False
+        if not any(close_camp_target(b) for b in bars) and not (
+                len(diagnostic['fieldCandidates']) == len(bars) and tower_guards_in_melee(p, bars)):
             return False
     # The full-width detector records its candidates before level/shape rejection. When that
     # list is absent, retain the old exact-count contract for older observations.
@@ -1091,6 +1234,19 @@ def city_departure(p, target):
     return None
 
 
+def on_guild_street(p, target):
+    """Match the counter or a step along its first surveyed segment."""
+    if p.get('map') != 'Teyvat' or target.get('map') != 'Teyvat':
+        return False
+    start, end = CITY_DEPARTURES['guild']
+    if math.dist((target['x'], target['y']), end) >= 1:
+        return False
+    x, y = p['x'] - start[0], p['y'] - start[1]
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    t = max(0, min(1, (x*dx + y*dy) / (dx*dx + dy*dy)))
+    return math.hypot(x, y) <= 2 or math.hypot(x-t*dx, y-t*dy) < 1
+
+
 def near_city_resident(p,target):
     """Let the native controller verify the selected name before looking away."""
     return inside_city(p) and inside_city(target) and any(
@@ -1098,7 +1254,7 @@ def near_city_resident(p,target):
         for x,y,radius in [(-844.9,2224.4,4),(-872.8,2275.2,4),(-913.51,2232.67,2)])
 
 
-def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_look=False):
+def stationary_look_scene(source, session, expected_uid, target, now_ms, *, city_look=False):
     """The live route may turn only when unanchored fragments are the sole unresolved field evidence."""
     if (not positive_parking_field(source, session, expected_uid) or not unanchored_ground_scan(source, expected_uid, now_ms)
             or any(source['hud'].get(k) for k in ('aerialBossVisible', 'hostileDirectionArrow'))
@@ -1108,6 +1264,20 @@ def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_lo
     angle = position.get('cameraAngle')
     if type(angle) not in (float, int) or not math.isfinite(angle):
         return False
+    return True
+
+
+def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_look=False):
+    """Check that turning to the waypoint or pitching down would give us a different view."""
+    if not stationary_look_scene(source, session, expected_uid, target, now_ms, city_look=city_look):
+        return False
+    return needs_waypoint_view(source, target, city_look=city_look)
+
+
+def needs_waypoint_view(source, target, *, city_look):
+    """Choose a view after validating the scene and its bearing."""
+    position = source['map']
+    angle = position['cameraAngle']
     x, y = target['x'] - position['x'], target['y'] - position['y']
     bearing = math.degrees(math.atan2(-y, -x))
     items = (source['hud'].get('enemyBarDiagnostic') or {}).get('fieldCandidates')
@@ -1151,7 +1321,7 @@ def at_gate_departure(p, target):
             and math.hypot(target['x']+1148, target['y']-2193) < 1)
 
 
-def tracker_permits_look(source, *, allow_fragment=False):
+def tracker_permits_look(source, *, allow_fragment=False, allow_edge=False):
     """Only the gate camera reset can resolve a short fragment that appears solely in the tracker crop."""
     rows = source['hud'].get('objectives')
     if not isinstance(rows, list) or not all(isinstance(row, str) for row in rows):
@@ -1160,12 +1330,237 @@ def tracker_permits_look(source, *, allow_fragment=False):
         return True
     if not (allow_fragment and len(rows) == 1 and re.fullmatch('[A-Z]{1,2}|[0-9]{1,2}', rows[0].strip())):
         return False
-    full = source.get('ocr')
-    return isinstance(full, list) and bool(full) and all(
-        isinstance(r, dict) and isinstance(r.get('text'), str) and all(
-            type(n) in (int, float) and math.isfinite(n) for n in (r.get('x'), r.get('y'), r.get('height', 0)))
-        and not (r['text'].strip() and r['x'] < 700 and r['y'] < 315 and r['y']+r.get('height', 0) >= 230)
-        for r in full)
+    return full_image_tracker_empty(source, allow_edge=allow_edge)
+
+
+def full_image_tracker_empty(source, *, allow_edge=False):
+    """Check the tracker against the independent full-frame OCR."""
+    rows = source.get('ocr')
+    if not isinstance(rows, list) or not rows:
+        return False
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get('text'), str):
+            return False
+        x, y, height = row.get('x'), row.get('y'), row.get('height', 0)
+        if not all(type(n) in (int, float) and math.isfinite(n) for n in (x, y, height)):
+            return False
+        text = row['text'].strip()
+        if not text or x >= 700 or y >= 315 or y+height < 230:
+            continue
+        # The waypoint glow made a square OCR box in the margin under
+        # the mini-map, centered to the left of the crop at (65, 230).
+        # A sliver touching its top edge can justify a passive recheck.
+        width = row.get('width')
+        if not (allow_edge and height > 0 and re.fullmatch('[A-Z0-9]', text)
+                and type(width) in (int, float) and .75*height <= width <= 1.25*height
+                and 0 <= y < 230 and 0 <= x and x+width/2 < 65 and y+height-230 <= .1*height):
+            return False
+        allow_edge = False
+    return True
+
+
+def clear_reset_views(look, first, latest, session, uid, now, *, allow_edge=False):
+    """Validate a stationary pair at the same, freshly reset gate without authorizing movement."""
+    if not isinstance(first, dict) or not isinstance(latest, dict):
+        return False
+    if not look.get('resetAtGate') or look.get('postScan') != 'clear':
+        return False
+    for source, when in ((first, first.get('timestamp')), (latest, now)):
+        if type(when) is not int or not continuous_ground_ready(source, session, uid, when):
+            return False
+        if (source.get('timings') or {}).get('duringMovement'):
+            return False
+        p = source['map']
+        yaw = p.get('cameraAngle')
+        if (type(yaw) not in (int, float) or not math.isfinite(yaw)
+                or not at_gate_departure(p, look['waypoint']) or source['hud'].get('interact')
+                or not full_image_tracker_empty(source, allow_edge=allow_edge)):
+            return False
+    return same_stationary_view(latest, first)
+
+
+def single_cropped_ideograph(latest):
+    """Identify one character in the cropped quest tracker. It still needs independent confirmation."""
+    rows = latest['hud'].get('objectives')
+    return (isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], str)
+            and re.fullmatch(r'[\u4e00-\u9fff]', rows[0].strip()) is not None
+            and (latest.get('timings') or {}).get('objectiveSource') == 'crop')
+
+
+def gate_crop_needs_confirmation(look, first, latest, session, uid, now):
+    """One ideograph in the crop can be foliage beside the teleporter. Verify it while standing still."""
+    return (single_cropped_ideograph(latest)
+            and first.get('frameId') == look['postFrameId'] and tracker_permits_look(first)
+            and clear_reset_views(look, first, latest, session, uid, now))
+
+
+def check_gate_tracker(look, previous, latest, session, uid, now):
+    """Allow up to 1.5 seconds for the waypoint pulse to clear after a camera reset."""
+    retry = look.get('trackerReread')
+    if retry:
+        # A one-off ideograph needs a clean pair and must clear on the
+        # very next frame. A flare can last through several observations.
+        allow_flare = not retry.get('confirmBlankTracker')
+        if (previous['frameId'] != retry['frameId'] or now-retry['firstCapture'] >= 1500
+                or not clear_reset_views(look, previous, latest, session, uid, now, allow_edge=allow_flare)):
+            return 'unconfirmed'
+
+    if tracker_permits_look(latest) and full_image_tracker_empty(latest):
+        return 'clear'
+    if retry and retry.get('confirmBlankTracker'):
+        return 'unconfirmed'
+
+    captured = latest['hud']['captureStamp']['capturedAt']
+    first = retry['firstCapture'] if retry else captured
+    if now-first < 1500:
+        # A cropped letter or digit can flicker as the teleport light
+        # pulses. In recorded departures it cleared after 1.1 seconds.
+        flare = (retry is None
+                 and clear_route_departure(latest, session, uid, look['waypoint'], now)
+                 and at_gate_departure(latest['map'], look['waypoint']))
+        if not flare and tracker_permits_look(latest, allow_fragment=True, allow_edge=True):
+            flare = retry is not None or clear_reset_views(
+                look, previous, latest, session, uid, now, allow_edge=True)
+        crop = not flare and not retry and gate_crop_needs_confirmation(look, previous, latest, session, uid, now)
+        if flare or crop:
+            reread = dict(frameId=latest['frameId'], capturedAt=captured, firstCapture=first)
+            if crop:
+                reread['confirmBlankTracker'] = True
+            look['trackerReread'] = reread
+            return 'observe'
+    return 'blocked'
+
+
+def street_heading_error(origin, target, heading):
+    """Signed angle from the camera to the next waypoint in game coordinates."""
+    bearing = math.degrees(math.atan2(origin['y']-target['y'], origin['x']-target['x']))
+    return (heading-bearing+180) % 360 - 180
+
+
+# Native turn confirmations, indexed by the requested view.
+HEADING_LOOKS = {
+    'lookTowardGuildExit': 'turnedTowardGuildExit',
+    'lookAcrossGuildStreet': 'turnedAcrossGuildStreet',
+    'lookTowardTowerRoad': 'turnedTowardTowerRoad',
+}
+
+
+def departure_heading_look(image, target):
+    """Use the minimap to choose where to look from the gate or the Guild counter."""
+    p = image['map']
+    gate = at_gate_departure(p, target)
+    if not (gate or on_guild_street(p, target)):
+        return None
+
+    scan = image['hud']['enemyBarObservation']['state']
+    if scan not in ('clear', 'ambiguous'):
+        return None
+
+    error = abs(street_heading_error(p, target, p['cameraAngle']))
+    if gate:
+        # On clear ground the ordinary reset gives Amber a level view
+        # of the archer. If that view is obscured, face the tower road.
+        return 'lookTowardTowerRoad' if scan == 'ambiguous' and error > 12 else None
+
+    if scan == 'clear' and city_departure(p, target) != 'guild':
+        return None
+    if error > 12:
+        return 'lookTowardGuildExit'
+
+    if scan == 'ambiguous':
+        return 'lookAcrossGuildStreet'
+    return None
+
+
+def plan_camera_look(looks, index, image, target, lower_return):
+    """Look toward the road, then require measurable progress before turning again."""
+    attempts = [look for look in looks if look.get('waypointIndex') == index]
+    ordinary = {} if len(attempts) < 2 else None
+    if lower_return:
+        return dict(lowerReturnView=True) if ordinary is not None else None
+
+    option = departure_heading_look(image, target)
+    if not option:
+        # Preserve a clear view of the Guild street when we already face our waypoint.
+        if city_departure(image['map'], target) == 'guild' and image['hud']['enemyBarObservation']['state'] == 'clear':
+            return None
+        return ordinary
+
+    if not attempts:
+        # From the counter, face the street while the paving is still visible.
+        # Resetting behind the avatar points the camera back into the stall.
+        if option == 'lookTowardTowerRoad' or image['hud']['enemyBarObservation']['state'] == 'clear':
+            return {option: True}
+        return ordinary
+
+    latest = attempts[-1]
+    observed = latest.get('independentFrameId')
+    if (latest.get('waypoint') != target or type(observed) is not int or image['frameId'] < observed):
+        return ordinary
+
+    if latest.get('resetAtGate') or latest.get('pitchedDown') or latest.get('centeredGuildCamera'):
+        return {option: True} if ordinary is not None else None
+
+    # At 750 px per turn it can take three turns to face the road.
+    # Continue only while the measured heading error is getting smaller.
+    limit = 6 if option == 'lookAcrossGuildStreet' else 5
+    previous = latest.get('viewed')
+    if previous in ('lookTowardGuildExit', 'lookTowardTowerRoad') and len(attempts) < limit:
+        p = image['map']
+        error = abs(street_heading_error(p, target, p['cameraAngle']))
+        if error <= latest.get('exitErrorBefore', 0) - 3:
+            return {option: True}
+    return ordinary
+
+
+def same_booth_view(new, old, target):
+    """Compare two already clear native readings of the obstructed departure."""
+    return (city_departure(old['map'], target) == city_departure(new['map'], target) == 'guild'
+            and same_stationary_view(new, old))
+
+
+def same_stationary_view(new, old):
+    """Compare two independently checked, same-session field observations."""
+    p, q = old['map'], new['map']
+    return (old['session'] == new['session'] and old['frameId'] < new['frameId']
+            and old['hud']['captureStamp']['capturedAt'] < new['hud']['captureStamp']['capturedAt']
+            and old['hud']['health'] == new['hud']['health']
+            and math.hypot(p['x']-q['x'], p['y']-q['y']) <= 1
+            and abs((p['cameraAngle']-q['cameraAngle']+180) % 360-180) <= 4)
+
+
+def blocked_booth_turn(turn, source, post, target, session, uid, started, now):
+    """Acknowledge a failed turn only to decide whether another still image is useful."""
+    if (turn.get('blockedAtGuildBooth') is not True or turn.get('turnSent') is not True
+            or turn.get('turnedTowardGuildExit') is not False or turn.get('viewChanged') is not False
+            or turn.get('measuredClear') is not False or turn.get('postScan') != 'clear'
+            or turn.get('loweredCityView') or not clear_route_departure(source, session, uid, target, started)
+            or not clear_route_departure(post, session, uid, target, now) or not same_booth_view(post, source, target)):
+        return False
+    p = source['map']
+    before = street_heading_error(p, target, p['cameraAngle'])
+    after = street_heading_error(p, target, post['map']['cameraAngle'])
+    dx = turn.get('dx')
+    return (type(dx) is int and abs(dx) <= 750 and dx * before < 0
+            and abs(after) > 8 and 0 <= abs(before)-abs(after) < 5)
+
+
+def confirms_departure_turn(option, turn, source, post, target):
+    """Check the native result against the heading on its receipt image."""
+    p, q = source['map'], post['map']
+    # For a sideways view the next waypoint should be 90 degrees to our right.
+    offset = 90 if option == 'lookAcrossGuildStreet' else 0
+    before = street_heading_error(p, target, p['cameraAngle'] + offset)
+    yaw, dx = q.get('cameraAngle'), turn.get('dx')
+    # Both images must belong to the same departure.
+    on_road = at_gate_departure if option == 'lookTowardTowerRoad' else on_guild_street
+    return (turn.get(HEADING_LOOKS[option]) is True and not turn.get('loweredCityView')
+            and type(dx) is int and abs(dx) <= 750 and dx*before < 0
+            and type(yaw) in (float, int) and math.isfinite(yaw)
+            and on_road(p, target) and on_road(q, target)
+            and math.hypot(p['x']-q['x'], p['y']-q['y']) <= 1.5
+            and post['hud']['health'] == source['hud']['health']
+            and abs(street_heading_error(p, target, yaw + offset)) <= abs(before)-3)
 
 
 def clear_route_departure(source, session, uid, target, now, *, interrupted_return=False):
@@ -1201,15 +1596,79 @@ def grid_relook_ready(source, session, expected_uid, target, now_ms):
     """An ordinary travel look needs the actual next bearing and no credible marker among the raw fragments."""
     if clear_route_departure(source, session, expected_uid, target, now_ms):
         return True
-    if not named_relook_ready(source, session, expected_uid, target, now_ms, city_look=True):
+    if not stationary_look_scene(source, session, expected_uid, target, now_ms, city_look=True):
         return False
     hud = source['hud']
     if hud['health']['current'] < .85 * hud['health']['max'] or any(hud['objectives']):
         return False
-    return travel_fragments(hud)
+    if not travel_fragments(hud, frame=source, target=target):
+        return False
+    # Recover the camera's pitch first. If the roof remains, look toward
+    # the exit or across the street, depending on the measured yaw.
+    return on_guild_street(source['map'], target) or needs_waypoint_view(source, target, city_look=True)
 
 
-def travel_fragments(hud):
+def gate_needs_second_look(turn, source, post, session, uid, target):
+    """Resetting pitch at the gate can bring red roofs into view. Check whether a stationary yaw is possible."""
+    if (turn.get('gateVerifiedAfterReset') is not False or turn.get('awaitSettledView') is not True
+            or turn.get('postScan') != 'ambiguous' or turn.get('measuredClear') is not False
+            or type(turn.get('dx')) is not int or turn['dx'] != 0):
+        return False
+    # Check the receipt against the recorded images. This only requests another observation.
+    # The next independent image must pass the normal road checks before any input.
+    if (not clear_route_departure(source, session, uid, target, source['timestamp'])
+            or not unanchored_ground_scan(post, uid, post['timestamp'])
+            or not grid_relook_ready(post, session, uid, target, post['timestamp'])):
+        return False
+    p, q = source['map'], post['map']
+    return (at_gate_departure(p, target) and at_gate_departure(q, target)
+            and math.hypot(p['x']-q['x'], p['y']-q['y']) <= 1
+            and all(post['hud']['health'][k] == source['hud']['health'][k] for k in ('current', 'max')))
+
+
+def is_orange_fabric(window, component):
+    """Accept a solid roof or a tent fringe where even the possible warning pixels are orange."""
+    count = window.get('orangePixels')
+    if type(count) is not int:
+        return False
+
+    area = window['width'] * window['height']
+    if 'fringe' not in window:
+        return count == area
+
+    fringe = window['fringe']
+    if not isinstance(fringe, dict):
+        return False
+    w, h = math.ceil(component['width']/2), math.ceil(component['height']/2)
+    center = fringe.get('orangeCenterPixels')
+    red = fringe.get('redPixels')
+    unmatched = fringe.get('unmatchedPixels')
+    return (area/2 < count < area
+            and type(center) is int and center == (2*w+1)*(2*h+1)
+            and type(red) is int and 0 < red <= count
+            and type(unmatched) is int and unmatched == 0)
+
+
+def guild_roof_verified(frame, target, component):
+    """Permit requesting a look if this capture identifies the fabric that triggered the warning."""
+    r = component.get('guildRoof')
+    if not isinstance(r, dict) or r.get('session') != frame.get('session'):
+        return False
+    expected = {
+        'left': math.floor(component['x'] + .5) - 28,
+        'top': math.floor(component['y'] + .5) - 24,
+        'width': 57, 'height': 49,
+        'frameId': frame.get('frameId'),
+        'capturedAt': (frame['hud'].get('captureStamp') or {}).get('capturedAt'),
+    }
+    # The native step additionally checks that Katheryne is still selected
+    # before the camera turns. Neither step can mark the ground as clear.
+    return (all(type(r.get(k)) is int and r[k] == v for k, v in expected.items())
+            and is_orange_fabric(r, component)
+            and not frame['hud'].get('hostileDirectionArrow') and city_departure(frame['map'], target) == 'guild')
+
+
+def travel_fragments(hud, *, frame=None, target=None):
     """A second component can mask a warning. Check each raw fragment for a chevron or health bar."""
     items = (hud.get('enemyBarDiagnostic') or {}).get('fieldCandidates')
     if not isinstance(items, list) or len(items) != hud['enemyBarObservation']['candidateCount']:
@@ -1219,8 +1678,11 @@ def travel_fragments(hud):
                 for k in ('x','y','width','height','rectangularity')) or min(c['width'], c['height']) <= 0):
             return False
         x,y,w,h=c['x'],c['y'],c['width'],c['height']
-        if (10 <= w <= 20 and 7 <= h <= 18 and abs(x-960) >= 390 and abs(y-540) <= 230
-                and abs(math.hypot(x-960,y-540)-495) <= 42) or (w >= 16 and w/h >= 3 and c['rectangularity'] >= .65):
+        if w >= 16 and w/h >= 3 and c['rectangularity'] >= .65:
+            return False
+        warning = (10 <= w <= 20 and 7 <= h <= 18 and abs(x-960) >= 390 and abs(y-540) <= 230
+                   and abs(math.hypot(x-960,y-540)-495) <= 42)
+        if warning and not (frame and target and guild_roof_verified(frame, target, c)):
             return False
     return True
 
@@ -1827,6 +2289,8 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             raise RouteError('Mission result does not join the original request and capture.')
         state['pending'] = None
         state['records'].append(dict(request=request, receipt=receipt, observation=observed))
+        if 'settlement' in outcome:
+            state['records'][-1]['settlement'] = outcome['settlement']
         result = receipt.get('details', {}).get('result')
         if mission == 'navigation' and receipt.get('status') != 'completed' and isinstance(result, dict):
             # A failed mission is never resumed automatically. Its native cursor
@@ -1869,6 +2333,20 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             raise RouteError('Mission did not complete; original result retained without retry.')
         return result
 
+    def observe_independent(image, cutoff):
+        """Request an observation taken strictly after the previous image was published."""
+        stamp = image['timestamp']
+        previous = image['frameId']
+        dispatch('observe', image, {}, observation_deadline=cutoff)
+        image, now = pilot.current(), clock_ms()
+        require_fresh_source(image, pilot.session, image.get('timestamp'))
+        capture = image['hud'].get('captureStamp') or {}
+        if (image['frameId'] <= previous or capture.get('frameId') != image['frameId']
+                or capture.get('session') != pilot.session or capture.get('source') != 'game-capture-start'
+                or type(capture.get('capturedAt')) is not int or not stamp < capture['capturedAt'] <= now):
+            raise RouteError('Independent image after the last scan is unavailable.')
+        return image, now, capture
+
     def refresh_late_image(image, cutoff=deadline):
         """When only the scan's age prevents use, stay still and ask for up to two new captures."""
         now = clock_ms()
@@ -1889,17 +2367,29 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             # The longer window only qualifies the image for replacement. Input eligibility
             # still uses the original one-second capture age at every decision.
             previous = image['frameId']
-            dispatch('observe', image, {}, observation_deadline=cutoff)
-            image, now = pilot.current(), clock_ms()
-            require_fresh_source(image, pilot.session, image.get('timestamp'))
-            capture = image['hud'].get('captureStamp') or {}
-            if (image['frameId'] <= previous or capture.get('frameId') != image['frameId']
-                    or capture.get('session') != pilot.session or capture.get('source') != 'game-capture-start'
-                    or type(capture.get('capturedAt')) is not int or not stamp < capture['capturedAt'] <= now):
-                raise RouteError('Independent image after a late scan is unavailable.')
+            image, now, capture = observe_independent(image, cutoff)
             label = 'lateInventoryScans' if late_inventory else 'lateGroundScans'
             state.setdefault(label, []).append(dict(previousFrameId=previous, attempt=attempt,
                 newFrameId=image['frameId'], capturedAt=capture['capturedAt']))
+        return image, now
+
+    def wait_for_inventory_fade(source, now_ms):
+        """Spend at most one observation on this Escape. Leave every field decision to route_phase."""
+        records = state['records']
+        if (len(records) != 3 or records[0]['request']['mission'] != 'observe' or records[-1]['observation'] != source
+                or not inventory_close_still_fading(records[-2], records[-1], expected_uid, now_ms)
+                or deadline - monotonic() < STATIONARY_OBSERVATION_RESERVE_SECONDS or pilot.stopped()):
+            return source, now_ms
+
+        cutoff = min(deadline, monotonic() + STATIONARY_OBSERVATION_LIMIT_SECONDS)
+        image, now, capture = observe_independent(source, cutoff)
+        require_fresh_source(image, pilot.session, now)
+        if (monotonic() >= cutoff or pilot.stopped() or image != state['records'][-1]['observation']
+                or not continuous_ground_ready(image, pilot.session, expected_uid, now)
+                or not tracker_permits_look(image)):
+            raise RouteError('Safe ground is still unconfirmed after inventory closed.')
+        state['startupInventoryFade'] = dict(frameId=source['frameId'], newFrameId=image['frameId'],
+                                             capturedAt=capture['capturedAt'])
         return image, now
 
     def finished_waypoint_look(look):
@@ -1928,6 +2418,94 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             look['receiptDelayMs'] = now - settled
             return image
 
+    def take_waypoint_look(source, index, target, options, lower_return):
+        """Issue one camera request. A blocked booth turn can ask for one fresh look."""
+        for _ in range(2):
+            look = dict(waypointIndex=index, waypoint=target, sourceFrameId=source['frameId'])
+            state.setdefault('explorationWaypointRelooks', []).append(look)
+            fields = dict(step='explorationWaypointRelook', objective=objective,
+                          expectedUid=expected_uid, waypoints=[target],
+                          deadlineMs=min(5000,int((deadline-monotonic())*1000)), **options)
+            if lower_return:
+                look['interruptedWalk'] = interrupted_navigation
+            heading_view = next((view for view in HEADING_LOOKS if view in options), None)
+            save()
+            if guild_walk and state['nextWaypointIndex'] == len(points):
+                fields['talkTo'] = talk_to
+            started = clock_ms()
+            turn = dispatch('questStep', source, fields)
+            post = finished_waypoint_look(look)
+            if not isinstance(turn, dict) or not positive_parking_field(post, pilot.session, expected_uid):
+                state.update(status='waiting', reason='No valid field after the waypoint look')
+                return False
+            verified_turn = heading_view and confirms_departure_turn(heading_view, turn, source, post, target)
+            pitched = turn.get('loweredCityView') is True and not heading_view
+            centered = turn.get('centeredGuildCamera') is True
+            if centered and (heading_view or turn.get('turnSent') is not True
+                             or not on_guild_street(source['map'], target)
+                             or not on_guild_street(post['map'], target) or pitched):
+                state.update(status='waiting', reason='Camera reset did not confirm a view on the Guild street')
+                return False
+            settled_pending = ((pitched or centered or verified_turn)
+                               and turn.get('postScan') == 'ambiguous' and turn.get('viewChanged') is False
+                               and turn.get('awaitSettledView') is True and turn.get('measuredClear') is False)
+            already_clear = (isinstance(turn, dict) and turn.get('turnSent') is False
+                             and turn.get('viewChanged') is False and turn.get('measuredClear') is True
+                             and turn.get('postScan') == 'clear' and turn.get('sourceFrameId') == source['frameId']+1)
+            gate_pending = gate_needs_second_look(turn, source, post, pilot.session, expected_uid, target)
+            gate_reset = (isinstance(turn, dict) and turn.get('gateVerifiedAfterReset') is True
+                          and at_gate_departure(source['map'], target)
+                          and turn.get('postScan') in ('clear', 'threat'))
+            unexpected_turn = any(turn.get(key) for view, key in HEADING_LOOKS.items() if view != heading_view)
+            valid_receipt = (turn.get('step') == 'explorationWaypointRelook' and turn.get('waypoint') == target
+                             and not unexpected_turn and turn.get('postScan') in ('clear', 'ambiguous', 'threat')
+                             and type(turn.get('capturedAt')) is int
+                             and source['timestamp'] < turn['capturedAt'] <= post['timestamp']
+                             and type(turn.get('sourceFrameId')) is int and type(turn.get('frameId')) is int
+                             and source['frameId'] < turn['sourceFrameId'] < turn['frameId'] <= post['frameId'])
+            verified_look = (already_clear or (not heading_view or verified_turn)
+                             and turn.get('turnSent') is True
+                             and (gate_reset or gate_pending or settled_pending or turn.get('viewChanged') is True))
+            if (valid_receipt and not verified_look and heading_view == 'lookTowardGuildExit'
+                    and not any(x.get('blockedAtBooth') for x in state['explorationWaypointRelooks'])
+                    and blocked_booth_turn(turn, source, post, target, pilot.session, expected_uid, started, clock_ms())
+                    and deadline - monotonic() >= 5):
+                # A blocked turn cannot authorize walking. Read the settled
+                # scene before requesting the native driver's usual pair.
+                look.update(blockedAtBooth=True, postFrameId=post['frameId'])
+                save()
+                dispatch('observe', post, {}, observation_deadline=deadline - 4)
+                still = pilot.current()
+                if (clear_route_departure(still, pilot.session, expected_uid, target, clock_ms())
+                        and same_booth_view(still, source, target) and same_booth_view(still, post, target)
+                        and departure_heading_look(still, target) == heading_view
+                        and deadline - monotonic() >= 4):
+                    look['independentFrameId'] = still['frameId']
+                    source = still
+                    continue
+
+            if not valid_receipt or not verified_look:
+                state.update(status='waiting', reason='Waypoint camera did not verify a new view toward the route')
+                return False
+            if gate_pending:
+                look['pendingGateScan'] = True
+            if gate_reset or gate_pending:
+                look['resetAtGate'] = True
+            # A look at a sunset fragment may already have performed
+            # the return camera turn. Do not pitch twice for that walk.
+            if interrupted_navigation and turn.get('loweredCityView') is True:
+                look['interruptedWalk'] = interrupted_navigation
+            if verified_turn:
+                look['viewed'] = heading_view
+                if heading_view in ('lookTowardGuildExit', 'lookTowardTowerRoad'):
+                    p = source['map']
+                    look['exitErrorBefore'] = abs(street_heading_error(p, target, p['cameraAngle']))
+            look.update(awaitingObservation=True, pitchedDown=pitched, centeredGuildCamera=centered,
+                        postFrameId=post['frameId'],
+                        postScan=turn['postScan'], postCapturedAt=turn['capturedAt'])
+            save()
+            return True
+
     def ground_at_receipt(image, now, receipt):
         """Was the image fresh when the engine finished its request?"""
         settled = receipt.get('timestamp')
@@ -1935,7 +2513,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 and type(settled) is int and 0 <= now - settled <= 10000
                 and continuous_ground_ready(image, pilot.session, expected_uid, settled))
 
-    def confirm_arrival_field(field, waypoint, evidence, receipt):
+    def confirm_arrival_field(field, waypoint, evidence, receipt, *, capture_limit=3):
         """Wait for a fresh image after a slow OCR pass without repeating the last movement."""
         def at_destination(frame, now, max_age_ms=1000):
             return (continuous_ground_ready(frame, pilot.session, expected_uid, now, max_age_ms=max_age_ms)
@@ -1973,7 +2551,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                        and math.hypot(image['map']['x']-waypoint['x'], image['map']['y']-waypoint['y']) <= 2)
             can_refresh = (delayed or at_destination(image, now, max_age_ms=3000)
                            or not captures and unreadable_label(image, now))
-            if len(captures) >= 3 or not can_refresh:
+            if len(captures) >= capture_limit or not can_refresh:
                 break
             dispatch('observe', image, {}, observation_deadline=min(until, monotonic() + 5))
             newer = state['records'][-1]['observation']
@@ -1985,7 +2563,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             captures.append(image['frameId'])
         raise RouteError('Independent terminal capture did not verify the continuous world arrival.')
 
-    # Only the managed patrol has a verified walking leg waiting after this visit.
+    # The launcher grants this handoff only when the next walking route accepts a start at the counter.
     guild_walk = (continuous_ground == 'world' and talk_to == 'Katheryne'
                   and objective == EXPLORATION_OBJECTIVE and not (resume_menu or resume_guild))
 
@@ -2020,15 +2598,30 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
         state['conversation']['inventoryRecheck'] = dict(previousFrameId=paused['frameId'], frameId=image['frameId'])
         return True
 
-    def finish_arrival(*, resuming=False):
+    def greet(source, resuming):
+        """Use the original deadline and leave time to confirm the end of the conversation."""
+        require_fresh_source(source, pilot.session, clock_ms())
+        if not source_account_matches(source, expected_uid):
+            raise RouteError('Named conversation source belongs to another account.')
+        # Leave room for the native terminal capture and inventory protection inside the original clock.
+        budget = min(60000, int((deadline - monotonic()) * 1000) - 7000)
+        if budget < 1000:
+            raise RouteError('Insufficient original deadline for the named conversation.')
+        fields = dict(talkTo=talk_to, expectedUid=expected_uid, deadlineMs=budget)
+        if resuming:
+            fields.update(dict(resumeGuildLine=resume_guild) if resume_guild else dict(resumeMenuOnly=True))
+        return dispatch('dialogue', source, fields)
+
+    def finish_arrival(*, resuming=False, source=None):
         """Join the requested NPC interaction to the completed waypoint cursor before declaring arrival."""
         if not talk_to:
             state.update(status='arrived', reason='All native waypoint checkpoints are complete')
             return
         if (deadline - monotonic()) < 10:
             raise RouteError('Reached the destination with insufficient time for the named conversation.')
-        dispatch('observe', pilot.current(), {})
-        source = pilot.current()
+        if source is None:
+            dispatch('observe', pilot.current(), {})
+            source = pilot.current()
         require_fresh_source(source, pilot.session, clock_ms())
         if not source_account_matches(source, expected_uid):
             raise RouteError('Named conversation arrival belongs to another account.')
@@ -2045,17 +2638,24 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             dispatch('questStep', source, dict(step='worldInventoryClose'))
             dispatch('observe', pilot.current(), {})
             source = pilot.current()
-        require_fresh_source(source, pilot.session, clock_ms())
-        if not source_account_matches(source, expected_uid):
-            raise RouteError('Named conversation source belongs to another account.')
-        # Leave room for the native terminal capture and inventory protection inside the original clock.
-        budget = min(60000, int((deadline - monotonic()) * 1000) - 7000)
-        if budget < 1000:
-            raise RouteError('Insufficient original deadline for the named conversation.')
-        fields = dict(talkTo=talk_to, expectedUid=expected_uid, deadlineMs=budget)
-        if resuming:
-            fields.update(dict(resumeGuildLine=resume_guild) if resume_guild else dict(resumeMenuOnly=True))
-        result = dispatch('dialogue', source, fields)
+        recorded = len(state['records'])
+        try:
+            result = greet(source, resuming)
+        except ExpiredInputSource:
+            # Only retry a greeting known to have expired before publication.
+            if (resuming or talk_to != 'Katheryne' or state['pending'] is not None
+                    or getattr(pilot, 'pending', None) is not None or not recorded
+                    or len(state['records']) != recorded or state['records'][-1]['observation'] != source
+                    or deadline - monotonic() < 10 or not at_guild_counter(source, points[-1])):
+                raise
+            if not ground_at_receipt(source, clock_ms(), state['records'][-1]['receipt']):
+                raise
+            newer = confirm_arrival_field(source, points[-1], state, state['records'][-1]['receipt'], capture_limit=1)
+            if (newer['frameId'] <= source['frameId'] or newer['hud']['health'] != source['hud']['health']
+                    or math.hypot(newer['map']['x']-source['map']['x'], newer['map']['y']-source['map']['y']) > 2):
+                raise RouteError('Player moved or health changed while waiting to greet Katheryne.')
+            source = newer
+            result = greet(source, resuming)
         terminal = pilot.current()
         receipt = state['records'][-1]['receipt']
         at_desk = (guild_walk and bool(state.get('worldArrival'))
@@ -2157,10 +2757,32 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             save()
             result = dispatch('questStep', source, dict(step='worldInventory'), observation_deadline=park_deadline)
             terminal = pilot.current()
-            require_fresh_source(terminal, pilot.session, clock_ms())
+            now = clock_ms()
             if (not isinstance(result, dict) or result.get('pausedInventory') is not True
-                    or not source_account_matches(terminal, expected_uid) or not pilot.inventory_ready(terminal)):
+                    or not source_account_matches(terminal, expected_uid)):
                 raise RouteError('Exit protection has no fresh verified inventory terminal.')
+            if not pilot.inventory_ready(terminal):
+                # Settlement can outlast the frame's remaining freshness. If
+                # BetterGI saw this exact inventory at acknowledgment, look
+                # once more. Keep the original deadline and never press B again.
+                settled = state['records'][-1]
+                ack = settled['receipt'].get('timestamp')
+                if (type(ack) is not int or ack > now or terminal != settled['observation']
+                        or not inventory_capture(terminal, pilot.session, ack)
+                        or monotonic() >= park_deadline):
+                    raise RouteError('Exit protection has no fresh verified inventory terminal.')
+                pressed = terminal
+                pilot._owner(pressed['frameId'], idle=True)
+                dispatch('observe', pressed, {}, observation_deadline=park_deadline)
+                terminal = pilot.current()
+                now = clock_ms()
+                if (terminal != state['records'][-1]['observation'] or not source_account_matches(terminal, expected_uid)
+                        or not inventory_capture(terminal, pilot.session, now)
+                        or terminal['hud']['captureStamp']['capturedAt'] <= ack or monotonic() >= park_deadline):
+                    raise RouteError('Inventory pause did not match the new capture.')
+                protection['pauseTerminalFrameId'] = pressed['frameId']
+                protection['recheckedAt'] = now
+            require_fresh_source(terminal, pilot.session, now)
             pilot._owner(terminal['frameId'], idle=True)
             protection.update(status='protected', protectionVerified=True, terminalFrameId=terminal['frameId'])
         except Exception as error:
@@ -2289,6 +2911,9 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             entry_records = len(state['records'])
             source, now_ms = refresh_late_image(source)
             require_fresh_source(source, pilot.session, now_ms)
+            if (entry_records == 3 and objective == EXPLORATION_OBJECTIVE
+                    and state['records'][1]['request'].get('step') == 'worldInventoryClose'):
+                source, now_ms = wait_for_inventory_fade(source, now_ms)
             entry_camera = state.get('fieldEntryCamera')
             if entry_camera and 'verifiedFrameId' in entry_camera and 'independentFrameId' not in entry_camera:
                 stamp = source['hud'].get('captureStamp') or {}
@@ -2390,17 +3015,17 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                         or recent_look['postScan'] == 'threat' and phase != 'fieldCombat'):
                     state.update(status='waiting', reason='Waypoint camera did not independently resolve the field')
                     break
-                if recent_look.get('resetAtGate') and not tracker_permits_look(source):
-                    # Platform trim sometimes reads as one letter for a frame after
-                    # the reset. Wait once, still requiring an empty tracker.
-                    target = recent_look['waypoint']
-                    if (not retry and clear_route_departure(source, pilot.session, expected_uid, target, now_ms)
-                            and at_gate_departure(source['map'], target)):
-                        recent_look['trackerReread'] = dict(frameId=source['frameId'], capturedAt=stamp['capturedAt'])
+                if recent_look.get('resetAtGate'):
+                    previous = state['records'][-2]['observation']
+                    tracker = check_gate_tracker(recent_look, previous, source, pilot.session, expected_uid, now_ms)
+                    if tracker == 'observe' and monotonic() < deadline:
                         save()
                         continue
-                    state.update(status='waiting', reason='Quest text is still visible after resetting the camera')
-                    break
+                    if tracker != 'clear':
+                        reason = ('Could not confirm a blank tracker at the gate' if tracker == 'unconfirmed' else
+                                  'Quest text is still visible after resetting the camera')
+                        state.update(status='waiting', reason=reason)
+                        break
                 recent_look.update(awaitingObservation=False, independentFrameId=source['frameId'])
                 save()
             # One stationary retry window per controller, only at initial field
@@ -2420,12 +3045,17 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             # When the city stalls already fill an eligible view, the guarded look
             # below checks two stationary images. Avoid queuing more copies of that view.
             cursor = state['nextWaypointIndex']
-            guild_view = (phase == 'wait' and objective == EXPLORATION_OBJECTIVE
+            heading_view = (phase == 'wait' and objective == EXPLORATION_OBJECTIVE
                           and (not talk_to or cursor < len(points)-1 or guild_walk and at_guild_counter(source, points[-1]))
                           and not unresolved_field_threat and cursor < len(points)
                           and math.hypot(points[cursor]['x']+920, points[cursor]['y']-2237) <= 1
                           and grid_relook_ready(source, pilot.session, expected_uid, points[cursor], now_ms))
-            if (not reward and not guild_view and not can_face_first_enemy() and objective == EXPLORATION_OBJECTIVE and new_world and 'groundReacquisition' not in state
+            # If the skyline obscured the first look, face the next waypoint on this
+            # independent observation. Use the same two-look limit as any other road.
+            gate_view = (phase == 'wait' and recent_look.get('pendingGateScan') and cursor < len(points)
+                         and grid_relook_ready(source, pilot.session, expected_uid, points[cursor], now_ms)
+                         and at_gate_departure(source['map'], points[cursor]))
+            if (not reward and not heading_view and not gate_view and not can_face_first_enemy() and objective == EXPLORATION_OBJECTIVE and new_world and 'groundReacquisition' not in state
                     and unanchored_ground_scan(source, expected_uid, now_ms)):
                 began = monotonic()
                 scan_deadline = min(deadline, began + STATIONARY_SCAN_WINDOW_SECONDS)
@@ -2549,56 +3179,26 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                             and not any(x.get('interruptedWalk') == interrupted_navigation for x in grid_looks)
                             and clear_route_departure(source, pilot.session, expected_uid, points[cursor], now_ms,
                                                       interrupted_return=True))
+            # The canopy can enter view between the confirmed arrival and the
+            # first conversation image. Keep the completed walk intact. Only
+            # the camera may still need to use its final waypoint as a target.
+            camera_target = state['nextWaypointIndex']
+            if guild_walk and camera_target == len(points) and at_guild_counter(source, points[-1]):
+                camera_target -= 1
             if ((phase == 'wait' or set_departure_view or lower_return) and objective == EXPLORATION_OBJECTIVE and not reward
-                    and (not talk_to or state['nextWaypointIndex'] < len(points)-1
+                    and (not talk_to or camera_target < len(points)-1
                          or talk_to == 'Katheryne' and at_guild_counter(source, points[-1]))
-                    and not unresolved_field_threat and not paused_navigation and state['nextWaypointIndex'] < len(points)
+                    and not unresolved_field_threat and not paused_navigation and camera_target < len(points)
                     and deadline-monotonic() >= 4):
-                index = state['nextWaypointIndex']
+                index = camera_target
                 target = points[index]
-                if (sum(look['waypointIndex'] == index for look in grid_looks) < 2
-                        and (lower_return or grid_relook_ready(source, pilot.session, expected_uid, target, now_ms))
+                ready = lower_return or grid_relook_ready(source, pilot.session, expected_uid, target, now_ms)
+                options = plan_camera_look(grid_looks, index, source, target, lower_return) if ready else None
+                if (options is not None
                         and (not start_near or 'startNearVerified' in state or
                              math.hypot(source['map']['x']-start_near['x'],source['map']['y']-start_near['y']) <= start_near['radius'])):
-                    look = dict(waypointIndex=index, waypoint=target, sourceFrameId=source['frameId'])
-                    state.setdefault('explorationWaypointRelooks', []).append(look)
-                    fields = dict(step='explorationWaypointRelook', objective=objective,
-                                  expectedUid=expected_uid, waypoints=[target],
-                                  deadlineMs=min(5000,int((deadline-monotonic())*1000)))
-                    if lower_return:
-                        fields['lowerReturnView'] = True
-                        look['interruptedWalk'] = interrupted_navigation
-                    save()
-                    turn = dispatch('questStep', source, fields)
-                    post = finished_waypoint_look(look)
-                    settled_pending = (isinstance(turn, dict) and turn.get('loweredCityView') is True
-                                       and turn.get('postScan') == 'ambiguous' and turn.get('viewChanged') is False
-                                       and turn.get('awaitSettledView') is True and turn.get('measuredClear') is False)
-                    already_clear = (isinstance(turn, dict) and turn.get('turnSent') is False
-                                     and turn.get('viewChanged') is False and turn.get('measuredClear') is True
-                                     and turn.get('postScan') == 'clear' and turn.get('sourceFrameId') == source['frameId']+1)
-                    gate_reset = (isinstance(turn, dict) and turn.get('gateVerifiedAfterReset') is True
-                                  and at_gate_departure(source['map'], target)
-                                  and turn.get('postScan') in ('clear', 'threat'))
-                    if (not isinstance(turn, dict) or turn.get('step') != 'explorationWaypointRelook' or turn.get('waypoint') != target
-                            or not (already_clear or turn.get('turnSent') is True
-                                    and (gate_reset or settled_pending or turn.get('viewChanged') is True))
-                            or turn.get('postScan') not in ('clear','ambiguous','threat') or type(turn.get('capturedAt')) is not int
-                            or not source['timestamp'] < turn['capturedAt'] <= post['timestamp']
-                            or type(turn.get('sourceFrameId')) is not int or type(turn.get('frameId')) is not int
-                            or not source['frameId'] < turn['sourceFrameId'] < turn['frameId'] <= post['frameId']
-                            or not positive_parking_field(post,pilot.session,expected_uid)):
-                        state.update(status='waiting', reason='Waypoint camera did not verify a new view toward the route')
+                    if not take_waypoint_look(source, index, target, options, lower_return):
                         break
-                    if gate_reset:
-                        look['resetAtGate'] = True
-                    # A look at a sunset fragment may already have performed
-                    # the return camera turn. Do not pitch twice for that walk.
-                    if interrupted_navigation and turn.get('loweredCityView') is True:
-                        look['interruptedWalk'] = interrupted_navigation
-                    look.update(awaitingObservation=True, postFrameId=post['frameId'],
-                                postScan=turn['postScan'], postCapturedAt=turn['capturedAt'])
-                    save()
                     continue  # A new ordinary observation owns the combat or navigation decision.
             if phase == 'wait':
                 state.update(status='waiting', reason=value)
@@ -2674,7 +3274,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 journal_resume, last_phase = True, 'combat'
                 continue
             if state['nextWaypointIndex'] == len(points):
-                finish_arrival()
+                finish_arrival(source=source if guild_walk else None)
                 break
             if state['navigationRequests'] >= max_segments + len(state.get('encounterResumes', [])):
                 raise RouteError('Maximum route segments reached; retained progress requires inspection.')
@@ -2812,7 +3412,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             emit(json.dumps(dict(status='checkpoint', nextWaypointIndex=state['nextWaypointIndex'],
                 nativeCombatHandoff=handoff, requestId=terminal['request']['id'])))
             save()
-            if not handoff:
+            if not handoff and not guild_walk:
                 finish_arrival()
                 break
         else:
@@ -2838,6 +3438,8 @@ def main():
     parser.add_argument('--deadline-ms', type=int, default=MAX_DEADLINE_MS)
     parser.add_argument('--max-segments', type=int, default=MAX_SEGMENTS)
     parser.add_argument('--root', type=Path, default=ROOT, help=argparse.SUPPRESS)
+    parser.add_argument('--settled-receipts', action='store_true',
+                        help='Allow the exact native release acknowledgement to end the post-request wait.')
     parser.add_argument('--controller', action='store_true', help='Replan settled navigation/combat/dialogue phases from fresh evidence')
     parser.add_argument('--app-dir', type=Path, help='Exact already-running BetterGI application; controller mode never starts it')
     parser.add_argument('--process-id', type=int)
@@ -2854,6 +3456,8 @@ def main():
     parser.add_argument('--stop-file', action='append', type=Path, default=[], help='Additional caller STOP file')
     args = parser.parse_args()
     try:
+        if args.settled_receipts and not args.controller:
+            raise RouteError('--settled-receipts requires controller mode.')
         if args.controller:
             if (args.app_dir is None or args.progress is None or args.progress.exists()
                     or type(args.process_id) is not int or args.process_id <= 0
@@ -2865,7 +3469,8 @@ def main():
             stops = [args.progress.parent / 'STOP', args.progress.with_suffix('.STOP'),
                      args.app_dir / 'User/JsScript/ActOnePilot/STOP', *args.stop_file]
             pilot = GuardedPilot(args.app_dir, args.session, args.process_id, args.expected_windows_session_id, stops,
-                                 continuous=args.continuous_ground is not None)
+                                 continuous=args.continuous_ground is not None,
+                                 settled_receipts=args.settled_receipts)
             try:
                 report = run_controller(pilot, read(args.route), args.progress, args.expected_uid,
                     allow_dialogue=args.allow_dialogue, allow_field_combat=args.allow_field_combat,

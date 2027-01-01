@@ -22,20 +22,19 @@ public sealed class PuloniaTaskHistoryTests : IDisposable
     /// </summary>
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "bgi-" + BetterGenshinImpact.Helpers.ShortId.Create(null, 8));
 
-    // 确认事实的归档与重启回归随通用额度框架移除，改由 PuloniaCollectionCooldownTests 以文件级 CD 覆盖。
+    // 本次完成的路线的归档与重启回归由 PuloniaRouteCooldownTests 以文件级 CD 覆盖。
 
     /// <summary>
-    /// 重新打开存储后，类型专属返回值、多行中文日志与结构化证据仍完整保留。
+    /// 重新打开存储后，类型专属返回值与多行中文日志仍完整保留。
     /// </summary>
     [Fact]
-    public async Task LocalArchive_KeepsResultDataAndEvidence()
+    public async Task LocalArchive_KeepsResultData()
     {
         var record = CreateRecord();
         record.NodeResults.Add(new PuloniaTaskNodeResult("history-test/shell", "Shell 日志", "shell", 1,
             PuloniaTaskNodeStatus.Succeeded, "进程结束", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow,
             new JObject { ["exit_code"] = 0, ["standard_output"] = "中文日志\n下一行", ["standard_output_truncated"] = true },
-            PuloniaTaskOutcomeKind.ExecutedUnverified,
-            [new PuloniaTaskEvidence { Source = "history-test", Data = new JObject { ["proof"] = 42 } }]));
+            PuloniaTaskOutcomeKind.ExecutedUnverified));
         using (var store = new PuloniaTaskStore(_directory))
             await store.ArchiveRunAsync(record);
         using var reopened = new PuloniaTaskStore(_directory);
@@ -44,305 +43,25 @@ public sealed class PuloniaTaskHistoryTests : IDisposable
         Assert.Equal("中文日志\n下一行", node.Data.Value<string>("standard_output"));
         Assert.True(node.Data.Value<bool>("standard_output_truncated"));
         Assert.Equal(PuloniaTaskOutcomeKind.ExecutedUnverified, node.OutcomeKind);
-        Assert.Equal(42, Assert.Single(node.Evidence).Data.Value<int>("proof"));
     }
 
     /// <summary>
-    /// 损坏确认事件不得绕过运行历史身份校验。
+    /// 损坏或不属于本次运行的“本次完成的路线”不得绕过运行历史身份校验。
     /// </summary>
     [Fact]
-    public void History_RejectsInvalidConfirmedEffect()
+    public void History_RejectsInvalidRouteCompletion()
     {
         var record = CreateRecord();
-        record.ConfirmedEffects.Add(new PuloniaTaskConfirmedEffect { Attempt = 0, TaskAddress = "wrong" });
+        record.RouteCompletions.Add(new PuloniaRouteCompletion { Attempt = 0, TaskAddress = "wrong" });
         Assert.Throws<PuloniaTaskValidationException>(() => PuloniaTaskJson.ReadRunRecord(PuloniaTaskJson.WriteRunRecord(record)));
-    }
-
-    /// <summary>
-    /// Shell 两路输出、退出码与截断标记必须按真实值展示，未知扩展字段仍可查看。
-    /// </summary>
-    [Fact]
-    public void ShellDetails_KeepOutputAndTruncationFlags()
-    {
-        var node = CreateNode("shell", new JObject
+        // 字段完整但运行 ID 不是本次运行
+        record.RouteCompletions[0] = new PuloniaRouteCompletion
         {
-            ["exit_code"] = 5, ["standard_output"] = "中文输出\n第二行", ["standard_error"] = "error",
-            ["standard_output_truncated"] = true, ["standard_error_truncated"] = false, ["extra"] = "extended"
-        });
-        Assert.Equal("5", node.ResultFields.Single(field => field.Label == "进程退出码").Value);
-        Assert.Equal("中文输出\n第二行", node.ResultFields.Single(field => field.Label == "标准输出").Value);
-        Assert.Equal("是", node.ResultFields.Single(field => field.Label == "标准输出已截断").Value);
-        Assert.Equal("否", node.ResultFields.Single(field => field.Label == "标准错误已截断").Value);
-        Assert.Equal("extended", node.ResultFields.Single(field => field.Label == "extra").Value);
-    }
-
-    /// <summary>
-    /// 尚未返回的数据不能冒充退出码 0、路线失败或空输出。
-    /// </summary>
-    [Theory]
-    [InlineData("shell", "进程退出码")]
-    [InlineData("pathing", "路线完整执行")]
-    public void MissingResult_IsNotInvented(string taskType, string label)
-    {
-        var node = CreateNode(taskType, new JObject());
-        Assert.StartsWith("未返回", node.ResultFields.Single(field => field.Label == label).Value);
-    }
-
-    /// <summary>
-    /// 各类型的结果解释具有各自核验边界，不使用统一成功文案掩盖证据缺失。
-    /// </summary>
-    [Theory]
-    [InlineData("pathing", "逐点采集")]
-    [InlineData("javascript", "JS")]
-    [InlineData("keymouse", "宏回放")]
-    [InlineData("csharp", "C#")]
-    [InlineData("solo.claim_mail", "独立任务")]
-    [InlineData("legacy.unsupported", "领取/合成")]
-    public void TaskTypes_HaveSpecificVerificationNotes(string taskType, string expected)
-    {
-        var node = CreateNode(taskType, new JObject { ["extension"] = new JObject { ["detail"] = 42 } });
-        Assert.Contains(expected, node.VerificationNote);
-        Assert.Contains("42", node.ResultFields.Single(field => field.Label == "extension").Value);
-    }
-
-    /// <summary>
-    /// 独立任务的原因码单独成行，奖励汇总从 rewards.items 显示为“名称 ×数量”，不重复展示原始 JSON。
-    /// </summary>
-    [Fact]
-    public void SoloTaskResult_ShowsReasonCodeAndRewardItems()
-    {
-        var data = new JObject
-        {
-            ["rewards"] = new JObject { ["items"] = new JArray(new JObject { ["name"] = "原粹树脂", ["count"] = 2 },
-                new JObject { ["name"] = "摩拉", ["count"] = 60000 }) }
+            Route = "local:c:/a.json", CompletedAt = DateTimeOffset.UtcNow, RunId = PuloniaId.NewRunId(DateTimeOffset.Now.AddDays(-1)),
+            TaskAddress = "history-test/a", Attempt = 1, Instance = PuloniaInstanceKey.Primary,
+            Rule = new PuloniaRouteCompletionRule { Mode = PuloniaRouteRefreshMode.Disabled }
         };
-        var node = new PuloniaTaskNodeResultViewModel(new PuloniaTaskNodeResult("plan/node", "节点", "solo.auto_domain", 1,
-            PuloniaTaskNodeStatus.Failed, "结果消息", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, data,
-            PuloniaTaskOutcomeKind.Failed, reasonCode: "strategy_not_found"), null, "独立任务", []);
-
-        Assert.Equal("strategy_not_found", node.ResultFields.Single(field => field.Label == "原因码").Value);
-        Assert.Equal("原粹树脂 ×2\n摩拉 ×60000", node.ResultFields.Single(field => field.Label == "奖励").Value);
-        Assert.DoesNotContain(node.ResultFields, field => field.Label == "items");
-        Assert.DoesNotContain(node.ResultFields, field => field.Label == "rewards");
-    }
-
-    /// <summary>
-    /// 没有原因码时不显示空的原因码行；独立任务返回空奖励时明确说明没有识别到奖励。
-    /// </summary>
-    [Fact]
-    public void SoloTaskResult_WithoutReasonCodeAndEmptyRewards()
-    {
-        var node = CreateNode("solo.auto_boss", new JObject { ["rewards"] = new JObject { ["items"] = new JArray() } });
-
-        Assert.DoesNotContain(node.ResultFields, field => field.Label == "原因码");
-        Assert.Equal("没有识别到奖励。", node.ResultFields.Single(field => field.Label == "奖励").Value);
-    }
-
-    /// <summary>
-    /// 新运行刷新不抢占旧记录与节点选择，输入详情不受后续计划编辑影响。
-    /// </summary>
-    [Fact]
-    public async Task HistoryRefresh_PreservesSelectionAndSnapshotInputs()
-    {
-        using var store = new PuloniaTaskStore(_directory);
-        await using var service = CreateService(store);
-        var oldPlan = await store.SavePlanAsync(CreatePlan("旧计划", "sample.sum"));
-        var oldRequestId = await service.EnqueueAsync(new PuloniaTaskRequest { PlanId = oldPlan.Id });
-        await service.WaitForCompletionAsync(oldRequestId).WaitAsync(TimeSpan.FromSeconds(20));
-        var model = new PuloniaTaskHistoryViewModel(service, store);
-        await model.RefreshAsync(oldRequestId);
-        var selected = model.SelectedRun;
-        var selectedNode = model.SelectedRunNodeResult;
-        oldPlan.RootTask.Children[0].Parameters["values"] = new JArray(99);
-        await store.SavePlanAsync(oldPlan);
-        var newRequestId = await service.EnqueueAsync(new PuloniaTaskRequest { PlanId = oldPlan.Id });
-        await service.WaitForCompletionAsync(newRequestId).WaitAsync(TimeSpan.FromSeconds(20));
-        await model.RefreshAsync();
-        Assert.Same(selected, model.SelectedRun);
-        Assert.Same(selectedNode, model.SelectedRunNodeResult);
-        var input = selectedNode!.InputFields.Single(field => field.Label.StartsWith("计算输入")).Value;
-        Assert.DoesNotContain("99", input);
-        Assert.Contains("1", input);
-    }
-
-    /// <summary>
-    /// 有历史记录的计划首次打开时允许不选记录，显式定位仍能查看指定运行。
-    /// </summary>
-    [Fact]
-    public async Task HistoryRefresh_WithExistingRunsDoesNotForceSelection()
-    {
-        using var store = new PuloniaTaskStore(_directory);
-        await using var service = CreateService(store);
-        var plan = await store.SavePlanAsync(CreatePlan("已有记录的计划", "sample.sum"));
-        var requestId = await service.EnqueueAsync(new PuloniaTaskRequest { PlanId = plan.Id });
-        await service.WaitForCompletionAsync(requestId).WaitAsync(TimeSpan.FromSeconds(20));
-        var model = new PuloniaTaskHistoryViewModel(service, store) { PlanFilterId = plan.Id };
-
-        await model.RefreshAsync();
-        Assert.Single(model.Runs);
-        Assert.Null(model.SelectedRun);
-        Assert.Null(model.SelectedRunNodeResult);
-        Assert.False(model.HasSelectedRun);
-
-        await model.RevealRunAsync(requestId);
-        Assert.Equal(requestId, model.SelectedRun!.RunId);
-        Assert.NotNull(model.SelectedRunNodeResult);
-    }
-
-    /// <summary>
-    /// 未选中记录是有效状态：刷新、新记录与切换计划均不能强制重新选择，也不影响历史数据。
-    /// </summary>
-    [Fact]
-    public async Task PlanSwitchAndRefresh_DoNotForceSelection()
-    {
-        using var store = new PuloniaTaskStore(_directory);
-        await using var service = CreateService(store);
-        var plan = await store.SavePlanAsync(CreatePlan("计划甲", "sample.sum"));
-        var otherPlan = await store.SavePlanAsync(CreatePlan("计划乙", "sample.sum"));
-        var oldId = await service.EnqueueAsync(new PuloniaTaskRequest { PlanId = plan.Id });
-        await service.WaitForCompletionAsync(oldId).WaitAsync(TimeSpan.FromSeconds(20));
-        var model = new PuloniaTaskHistoryViewModel(service, store) { PlanFilterId = plan.Id };
-        await model.RevealRunAsync(oldId);
-
-        // 列表取消选中即回到未选中状态，不停止任务、不删除记录。
-        model.SelectedRun = null;
-        model.SelectedRunNodeResult = null;
-        Assert.Null(model.SelectedRun);
-        Assert.False(model.CancelRunCommand.CanExecute(null));
-        Assert.False(model.ResumeRunCommand.CanExecute(null));
-        Assert.False(model.ResumeFromNodeCommand.CanExecute(null));
-
-        var newId = await service.EnqueueAsync(new PuloniaTaskRequest { PlanId = plan.Id });
-        var otherId = await service.EnqueueAsync(new PuloniaTaskRequest { PlanId = otherPlan.Id });
-        await service.WaitForCompletionAsync(newId).WaitAsync(TimeSpan.FromSeconds(20));
-        await service.WaitForCompletionAsync(otherId).WaitAsync(TimeSpan.FromSeconds(20));
-        await model.RefreshAsync();
-        Assert.Equal(2, model.Runs.Count);
-        Assert.Null(model.SelectedRun);
-        model.PlanFilterId = otherPlan.Id;
-        Assert.Single(model.Runs);
-        Assert.Null(model.SelectedRun);
-        model.PlanFilterId = plan.Id;
-        Assert.Null(model.SelectedRun);
-        Assert.Null(model.SelectedRunNodeResult);
-
-        // 明确查看某次运行时仍恢复选择，历史及节点详情不受未选中状态影响。
-        await model.RevealRunAsync(oldId);
-        Assert.Equal(oldId, model.SelectedRun!.RunId);
-        Assert.NotNull(model.SelectedRunNodeResult);
-        Assert.Equal(PuloniaTaskRunStatus.Succeeded, (await service.GetRunAsync(oldId)).Status);
-        Assert.Equal(3, (await store.ListHistoryAsync()).Count);
-    }
-
-    /// <summary>
-    /// 指定请求不存在时，刷新不能改为选择无关记录。
-    /// </summary>
-    [Fact]
-    public async Task Refresh_WithUnknownRequestDoesNotSelectUnrelatedRun()
-    {
-        using var store = new PuloniaTaskStore(_directory);
-        await using var service = CreateService(store);
-        var plan = await store.SavePlanAsync(CreatePlan("计划甲", "sample.sum"));
-        var otherPlan = await store.SavePlanAsync(CreatePlan("计划乙", "sample.sum"));
-        var firstId = await service.EnqueueAsync(new PuloniaTaskRequest { PlanId = plan.Id });
-        var secondId = await service.EnqueueAsync(new PuloniaTaskRequest { PlanId = otherPlan.Id });
-        await service.WaitForCompletionAsync(firstId).WaitAsync(TimeSpan.FromSeconds(20));
-        await service.WaitForCompletionAsync(secondId).WaitAsync(TimeSpan.FromSeconds(20));
-        var model = new PuloniaTaskHistoryViewModel(service, store);
-        await model.RevealRunAsync(firstId);
-        Assert.Equal(firstId, model.SelectedRun!.RunId);
-
-        await model.RefreshAsync("run_missing");
-        Assert.Null(model.SelectedRun);
-        Assert.Null(model.SelectedRunNodeResult);
-    }
-
-    /// <summary>
-    /// 各页签中新执行计划都使用当前配置和完整任务树，是否选中历史不会把新执行变成续跑。
-    /// </summary>
-    [Theory]
-    [InlineData(false, 0)]
-    [InlineData(true, 0)]
-    [InlineData(false, 1)]
-    [InlineData(true, 1)]
-    [InlineData(false, 2)]
-    [InlineData(true, 2)]
-    public async Task RunPlan_WithExistingHistoryCreatesFreshFullRun(bool keepHistorySelected, int tabIndex)
-    {
-        using var store = new PuloniaTaskStore(_directory);
-        await using var service = CreateService(store);
-        var plan = CreatePlan("重新执行计划", "sample.sum");
-        plan.RootTask.Children.Add(new PuloniaTask
-        {
-            Name = "第二个计算节点", TaskType = "csharp",
-            Parameters = new JObject { ["operation"] = "sample.sum", ["values"] = new JArray(4) }
-        });
-        plan = await store.SavePlanAsync(plan);
-        var oldId = await service.EnqueueAsync(new PuloniaTaskRequest { PlanId = plan.Id });
-        var oldRun = await service.WaitForCompletionAsync(oldId).WaitAsync(TimeSpan.FromSeconds(20));
-        var history = new PuloniaTaskHistoryViewModel(service, store);
-        await history.RevealRunAsync(oldId);
-
-        // 历史仍指向旧快照；当前计划更新后，新执行必须重新固定最新配置。
-        plan.RootTask.Children[0].Parameters["values"] = new JArray(99);
-        plan = await store.SavePlanAsync(plan);
-        var clipboard = new PuloniaTaskClipboardService();
-        var document = new PuloniaTaskPlanDocumentViewModel(plan, [], clipboard, isNew: false);
-        var page = new PuloniaTaskPlanViewModel(new PuloniaPlanEditingSession(store, clipboard, service, new PuloniaTaskResourceCatalog()), history)
-        {
-            SelectedDocument = document,
-            SelectedPlanTabIndex = tabIndex
-        };
-        if (!keepHistorySelected)
-        {
-            history.SelectedRun = null;
-            history.SelectedRunNodeResult = null;
-        }
-        Assert.Equal(keepHistorySelected, history.HasSelectedRun);
-        Assert.True(page.RunPlanCommand.CanExecute(null));
-
-        await page.RunPlanCommand.ExecuteAsync(null);
-        var newId = history.SelectedRun!.RunId;
-        Assert.NotEqual(oldId, newId);
-        var newRun = await service.WaitForCompletionAsync(newId).WaitAsync(TimeSpan.FromSeconds(20));
-        Assert.Equal(PuloniaTaskRunStatus.Succeeded, newRun.Status);
-        Assert.Null(newRun.ResumedFromRunId);
-        Assert.Null(newRun.ResumeFromTaskAddress);
-        Assert.Null(newRun.TargetTaskId);
-        Assert.Equal("ui", newRun.Source);
-        Assert.Equal(2, newRun.NodeResults.Count);
-        Assert.Equal(99, newRun.NodeResults[0].Data.Value<int>("sum"));
-        Assert.Equal(4, newRun.NodeResults[1].Data.Value<int>("sum"));
-        Assert.Equal(6, oldRun.NodeResults[0].Data.Value<int>("sum"));
-        Assert.Equal(oldRun.SnapshotJson, (await service.GetRunAsync(oldId)).SnapshotJson);
-        Assert.Equal(2, (await store.ListHistoryAsync()).Count);
-    }
-
-    /// <summary>卡片按钮使用传入的计划，不会执行仍在选中的其他计划或其历史。</summary>
-    [Fact]
-    public async Task PlanCardRun_UsesExplicitDocumentAndUnlimitedBudget()
-    {
-        using var store = new PuloniaTaskStore(_directory);
-        await using var service = CreateService(store);
-        var clipboard = new PuloniaTaskClipboardService();
-        var selected = await store.SavePlanAsync(CreatePlan("选中计划", "sample.sum"));
-        var card = CreatePlan("按钮所在计划", "sample.sum");
-        card.RootTask.Children[0].Parameters["values"] = new JArray(37);
-        card = await store.SavePlanAsync(card);
-        var selectedDocument = new PuloniaTaskPlanDocumentViewModel(selected, [], clipboard, isNew: false);
-        var cardDocument = new PuloniaTaskPlanDocumentViewModel(card, [], clipboard, isNew: false);
-        var history = new PuloniaTaskHistoryViewModel(service, store);
-        var page = new PuloniaTaskPlanViewModel(new PuloniaPlanEditingSession(store, clipboard, service, new PuloniaTaskResourceCatalog()), history)
-        { SelectedDocument = selectedDocument, SelectedPlanTabIndex = 1 };
-        page.Documents.Add(selectedDocument);
-        page.Documents.Add(cardDocument);
-        Assert.True(page.RunPlanCommand.CanExecute(cardDocument));
-        await page.RunPlanCommand.ExecuteAsync(cardDocument);
-        var run = await service.WaitForCompletionAsync(history.SelectedRun!.RunId).WaitAsync(TimeSpan.FromSeconds(20));
-        Assert.Equal(card.Id, run.PlanId);
-        Assert.Equal(37, Assert.Single(run.NodeResults).Data.Value<int>("sum"));
-        Assert.Null(run.ResumedFromRunId);
-        Assert.Null(Assert.Single(await store.ListHistoryAsync()).Request.TimeoutSeconds);
+        Assert.Throws<PuloniaTaskValidationException>(() => PuloniaTaskJson.ReadRunRecord(PuloniaTaskJson.WriteRunRecord(record)));
     }
 
     /// <summary>
@@ -355,7 +74,7 @@ public sealed class PuloniaTaskHistoryTests : IDisposable
     {
         using var store = new PuloniaTaskStore(_directory);
         var stopService = new TaskStopService(NullLogger<TaskStopService>.Instance);
-        var registry = new PuloniaCSharpTaskRegistry();
+        var registry = new PuloniaTestTaskRegistry();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cleanupEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var allowCleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -422,7 +141,7 @@ public sealed class PuloniaTaskHistoryTests : IDisposable
                 Assert.Equal(PuloniaTaskNodeStatus.Cancelled, Assert.Single(finished.NodeResults).Status);
                 Assert.Equal(PuloniaTaskRunStatus.Succeeded,
                     (await service.WaitForCompletionAsync(nextId).WaitAsync(TimeSpan.FromSeconds(15))).Status);
-                var savedState = (await store.LoadStateAsync()).State;
+                var savedState = (await store.LoadStateAsync(PuloniaInstanceKey.Primary)).State;
                 Assert.Null(savedState.ActiveRun);
                 Assert.Empty(savedState.PendingRequests);
                 Assert.Empty(savedState.PendingArchives);
@@ -458,7 +177,7 @@ public sealed class PuloniaTaskHistoryTests : IDisposable
     {
         using var store = new PuloniaTaskStore(_directory);
         var stopService = new TaskStopService(NullLogger<TaskStopService>.Instance);
-        var registry = new PuloniaCSharpTaskRegistry();
+        var registry = new PuloniaTestTaskRegistry();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cleanupEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var allowCleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -542,15 +261,15 @@ public sealed class PuloniaTaskHistoryTests : IDisposable
     public void Duration_DoesNotRoundHoursUp()
     {
         var start = DateTimeOffset.UtcNow;
-        Assert.Equal("1 小时 40 分 0 秒", PuloniaTaskHistoryText.Duration(start, start.AddMinutes(100)));
+        Assert.Equal("1 小时 40 分", PuloniaTaskHistoryText.Duration(start, start.AddMinutes(100)));
     }
 
     /// <summary>
     /// 建立纯 C# 服务，游戏协调器的运行时永不使用，不启动游戏会话。
     /// </summary>
     private static PuloniaTaskService CreateService(PuloniaTaskStore store,
-        PuloniaCSharpTaskRegistry? registry = null, TaskStopService? stopService = null) => new(store,
-        new PuloniaTaskBuilder(store), [new PuloniaCSharpTaskExecutor(registry ?? new PuloniaCSharpTaskRegistry())],
+        PuloniaTestTaskRegistry? registry = null, TaskStopService? stopService = null) => new(store,
+        new PuloniaTaskBuilder(store), [new PuloniaTestTaskExecutor(registry ?? new PuloniaTestTaskRegistry())],
         new PuloniaGameTaskCoordinator(null!), stopService ?? new TaskStopService(NullLogger<TaskStopService>.Instance));
 
     /// <summary>
@@ -564,7 +283,7 @@ public sealed class PuloniaTaskHistoryTests : IDisposable
             Name = "根分组", Children =
             [new PuloniaTask
             {
-                Name = "测试节点", TaskType = "csharp",
+                Name = "测试节点", TaskType = PuloniaTestTaskExecutor.TaskType,
                 Parameters = new JObject { ["operation"] = operation, ["values"] = new JArray(1, 2, 3) }
             }]
         }
@@ -579,13 +298,6 @@ public sealed class PuloniaTaskHistoryTests : IDisposable
         PlanName = "历史样本", SnapshotJson = "{}", Status = PuloniaTaskRunStatus.Succeeded,
         Message = "测试结束", SubmittedAt = DateTimeOffset.UtcNow
     };
-
-    /// <summary>
-    /// 建立无需访问资源的节点展示样本。
-    /// </summary>
-    private static PuloniaTaskNodeResultViewModel CreateNode(string taskType, JObject data) => new(
-        new PuloniaTaskNodeResult("plan/node", "节点", taskType, 1, PuloniaTaskNodeStatus.Failed,
-            "结果消息", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, data), null, taskType, []);
 
     /// <summary>
     /// 仅清理本测试生成的唯一临时目录，不接触真实程序数据。

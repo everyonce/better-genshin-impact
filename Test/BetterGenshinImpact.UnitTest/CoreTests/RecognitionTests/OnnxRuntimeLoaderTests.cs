@@ -16,8 +16,8 @@ public sealed class OnnxRuntimeLoaderTests : IDisposable
     }
 
     [Theory]
-    [InlineData(InferenceDeviceType.OpenVINO, "OpenVINO")]
     [InlineData(InferenceDeviceType.CUDA, "CUDA")]
+    [InlineData(InferenceDeviceType.OpenVINO, "OpenVINO")]
     public void MissingSelectedRuntime_FallsBackToCpuWithoutChangingSavedSettings(
         InferenceDeviceType device, string directoryName)
     {
@@ -36,24 +36,30 @@ public sealed class OnnxRuntimeLoaderTests : IDisposable
     }
 
     [Fact]
-    public void VersionMismatch_DeletesPluginAndFallsBackToCpu()
+    public void OpenVinoPluginDirectory_LoadFailure_FallsBackToCpuReportingOpenVino()
     {
-        var directory = Directory.CreateDirectory(
-            Path.Combine(_directory, "Plugins", "OnnxRuntime", "CUDA")).FullName;
-        foreach (var file in OnnxRuntimePackageCatalog.ProviderFiles(InferenceDeviceType.CUDA))
+        // 目录映射存在时，加载器才会走到 OpenVINO 目录并尝试加载原生库；
+        // 若映射再次丢失，StatusText 会停留在默认值，不含 "OpenVINO"。
+        var config = new HardwareAccelerationConfig
         {
-            File.WriteAllText(Path.Combine(directory, file), "仅用于版本不匹配测试");
-        }
+            InferenceDevice = InferenceDeviceType.OpenVINO,
+            OpenVINO = new() { DeviceId = "GPU.0" }
+        };
+        var pluginDirectory = OnnxRuntimePackageCatalog.EngineDirectory(
+            Path.Combine(_directory, "Plugins", "OnnxRuntime"), InferenceDeviceType.OpenVINO);
+        Directory.CreateDirectory(pluginDirectory);
+        foreach (var file in OnnxRuntimePackageCatalog.ProviderFiles(InferenceDeviceType.OpenVINO))
+            File.WriteAllText(Path.Combine(pluginDirectory, file), string.Empty);
 
-        var freed = false;
-        var loader = new OnnxRuntimeLoader(
-            new HardwareAccelerationConfig { InferenceDevice = InferenceDeviceType.CUDA }, _directory,
-            _ => new IntPtr(1), _ => "0.0.0", _ => freed = true);
+        // 原生库加载失败（返回零句柄），走 catch 分支回退 CPU，不注册 DllImport 解析器。
+        var loader = new OnnxRuntimeLoader(config, _directory,
+            _ => IntPtr.Zero, _ => OnnxRuntimeLoader.RequiredVersion, _ => { });
 
-        Assert.True(freed);
         Assert.Equal(InferenceDeviceType.Cpu, loader.InferenceDevice);
-        Assert.False(Directory.Exists(directory));
-        Assert.Contains(OnnxRuntimeLoader.RequiredVersion, loader.FailureReason);
+        Assert.Contains("OpenVINO", loader.StatusText);
+        Assert.Contains("运行库无法加载", loader.FailureReason);
+        Assert.Equal(InferenceDeviceType.OpenVINO, config.InferenceDevice);
+        Assert.Equal("GPU.0", config.OpenVINO.DeviceId);
     }
 
     public void Dispose()
@@ -70,6 +76,6 @@ public sealed class OnnxRuntimeLoaderTests : IDisposable
     }
 }
 
-// 版本校验测试会短暂操作原生库加载状态，与其他使用原生库的测试隔离。
+// 运行库加载器会读取原生库加载状态，与其他使用原生库的测试隔离。
 [CollectionDefinition("ONNX Runtime 运行库环境", DisableParallelization = true)]
 public sealed class OnnxRuntimeLoaderTestCollection;

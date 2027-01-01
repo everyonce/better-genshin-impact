@@ -2,27 +2,39 @@ using System;
 using System.Linq;
 using BetterGenshinImpact.Core.Recognition.OCR.Engine;
 using BetterGenshinImpact.Core.Recognition.ONNX;
-using Microsoft.ML.OnnxRuntime;
-using Microsoft.ML.OnnxRuntime.Tensors;
 using OpenCvSharp;
 
 namespace BetterGenshinImpact.Core.Recognition.OCR.Paddle;
 
-public class Det(BgiOnnxModel model, OcrVersionConfig config, BgiOnnxSessionFactory bgiOnnxFactory)
-    : IDisposable
+public class Det : IOcrDetector
 {
-    /// <summary>Optional detector for HUD crops where a CUDA dispatch can cost more than the inference.</summary>
-    private readonly Lazy<InferenceSession>? _cropDetector =
-        bgiOnnxFactory.Runtime.Engine == InferenceDeviceType.CUDA &&
-        !bgiOnnxFactory.CpuOcr && bgiOnnxFactory.Runtime.PaddleOcrCpu.UseCpuForRecognition
-            ? new(() => bgiOnnxFactory.CreateCpuDetector(model))
-            : null;
+    public Det(BgiOnnxModel model, OcrVersionConfig config, BgiOnnxSessionFactory bgiOnnxFactory)
+        : this(config, new OrtOcrInferenceSession(bgiOnnxFactory.CreateInferenceSession(model, true)))
+    {
+        // CUDA helps full-screen detection. For small HUD crops its transfer overhead
+        // dominates. Only create the extra CPU session when that mode actually sees a crop.
+        if (bgiOnnxFactory.Runtime.Engine == InferenceDeviceType.CUDA &&
+            !bgiOnnxFactory.CpuOcr && bgiOnnxFactory.Runtime.PaddleOcrCpu.UseCpuForRecognition)
+            _cropDetector = new(() => new OrtOcrInferenceSession(bgiOnnxFactory.CreateCpuDetector(model)));
+    }
 
-    /// <summary>Includes a 640 by 96 objective strip or a 512 by 128 player label at detector resolution.</summary>
+    /// <summary>Optional CPU detector for HUD crops in the split CPU/CUDA configuration.</summary>
+    private readonly Lazy<IOcrInferenceSession>? _cropDetector;
+
+    /// <summary>Crop threshold measured on the resized detector input.</summary>
     internal static bool SmallHudCrop(Size size) => (long)size.Width * size.Height <= 512 * 128;
 
+    /// <summary>注入任意推理会话（任意后端）的构造入口，预处理与后处理完全共用。</summary>
+    internal Det(OcrVersionConfig config, IOcrInferenceSession session)
+    {
+        Config = config;
+        _session = session;
+    }
+
+    private readonly IOcrInferenceSession _session;
+    private readonly OcrVersionConfig Config;
+
     private readonly object _sessionLock = new();
-    private readonly InferenceSession _session = bgiOnnxFactory.CreateInferenceSession(model, true);
     private bool _disposed;
 
     /// <summary>Gets or sets the detection side length limit used by the Python det preprocess.</summary>
@@ -74,6 +86,8 @@ public class Det(BgiOnnxModel model, OcrVersionConfig config, BgiOnnxSessionFact
         return RunBoxes(src).Select(box => box.Rect).ToArray();
     }
 
+    PaddleOcrDetectionBox[] IOcrDetector.RunBoxes(Mat src) => RunBoxes(src);
+
     internal PaddleOcrDetectionBox[] RunBoxes(Mat src)
     {
         using var pred = RunRaw(src, out var resizedSize);
@@ -105,29 +119,28 @@ public class Det(BgiOnnxModel model, OcrVersionConfig config, BgiOnnxSessionFact
             // 1. h + w < 64 时先将图像补全到至少 32x32
             // 2. 按 limit_type 规则缩放，并将宽高分别对齐到 32 的倍数
             using var resized = MatResizeForDetection(input);
-            resizedSize = new Size(resized.Width, resized.Height);
-            var inputTensor = OcrUtils.NormalizeToTensorDnn(resized, config.NormalizeImage.Scale,
-                config.NormalizeImage.Mean, config.NormalizeImage.Std, out var owner);
+            resizedSize = resized.Size();
+            var inputTensor = OcrUtils.NormalizeToTensorDnn(resized, Config.NormalizeImage.Scale,
+                Config.NormalizeImage.Mean, Config.NormalizeImage.Std, out var owner);
             using (owner)
             {
                 lock (_sessionLock)
                 {
                     ObjectDisposedException.ThrowIf(_disposed, this);
-                    // Reuse the secondary session across crops and the same pre/postprocessing for both sizes.
                     var detector = _cropDetector is not null && SmallHudCrop(resizedSize)
                         ? _cropDetector.Value : _session;
-                    using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results = detector.Run([
-                        NamedOnnxValue.CreateFromTensor(detector.InputNames[0], inputTensor)
-                    ]);
-                    var output = results[0];
-                    if (output.ElementType is not TensorElementType.Float)
-                        throw new Exception($"Unexpected output tensor type: {output.ElementType}");
 
-                    if (output.ValueType is not OnnxValueType.ONNX_TYPE_TENSOR)
-                        throw new Exception($"Unexpected output tensor value type: {output.ValueType}");
-                    var outputTensor = output.AsTensor<float>();
-                    return OcrUtils.Tensor2Mat(outputTensor);
-                    // 因为一个已知bug,tensor中内存在dml下使用完后会被释放掉,锁之外的代码会报错
+                    // Copy the [1,1,H,W] map before DirectML can reuse its output buffer.
+                    return detector.Run(inputTensor, static (values, shape) =>
+                    {
+                        if (shape.Length != 4 || shape[2] <= 0 || shape[3] <= 0)
+                            throw new InvalidOperationException("Invalid OCR detection map.");
+
+                        var scores = values[..checked(shape[2] * shape[3])];
+                        var map = new Mat(shape[2], shape[3], MatType.CV_32FC1);
+                        scores.CopyTo(map.AsSpan<float>());
+                        return map;
+                    });
                 }
             }
         }
@@ -145,13 +158,13 @@ public class Det(BgiOnnxModel model, OcrVersionConfig config, BgiOnnxSessionFact
     /// <returns></returns>
     private Mat MatResizeForDetection(Mat src)
     {
-        using var preprocessed = PrepareTinyImage(src);
+        using var preprocessed = OcrUtils.PrepareTinyImage(src);
 
         var size = preprocessed.Size();
         var height = size.Height;
         var width = size.Width;
 
-        var ratio = CalculateResizeRatio(width, height, LimitSideLen, LimitType);
+        var ratio = OcrUtils.CalculateResizeRatio(width, height, LimitSideLen, LimitType);
         var resizeHeight = (int)(height * ratio);
         var resizeWidth = (int)(width * ratio);
 
@@ -174,36 +187,5 @@ public class Det(BgiOnnxModel model, OcrVersionConfig config, BgiOnnxSessionFact
         return preprocessed.Resize(new Size(resizeWidth, resizeHeight));
     }
 
-    private static Mat PrepareTinyImage(Mat src)
-    {
-        if (src.Width + src.Height >= 64)
-        {
-            return src.Clone();
-        }
-
-        var newHeight = Math.Max(32, src.Height);
-        var newWidth = Math.Max(32, src.Width);
-        var padded = new Mat(newHeight, newWidth, src.Type(), Scalar.Black);
-        using var roi = padded[new Rect(0, 0, src.Width, src.Height)];
-        src.CopyTo(roi);
-        return padded;
-    }
-
-    private static double CalculateResizeRatio(int width, int height, int limitSideLen, string limitType)
-    {
-        return limitType switch
-        {
-            "max" => Math.Max(height, width) > limitSideLen
-                ? 1.0 * limitSideLen / Math.Max(height, width)
-                : 1.0,
-            "min" => Math.Min(height, width) < limitSideLen
-                ? 1.0 * limitSideLen / Math.Min(height, width)
-                : 1.0,
-            "resize_long" => 1.0 * limitSideLen / Math.Max(height, width),
-            _ => throw new ArgumentOutOfRangeException(nameof(limitType), limitType,
-                "limitType only supports max/min/resize_long")
-        };
-    }
-
-    public string GetConfigName => config.Name;
+    public string GetConfigName => Config.Name;
 }

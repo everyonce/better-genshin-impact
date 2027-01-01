@@ -4,6 +4,7 @@ from ctypes import wintypes
 import json
 import os
 from pathlib import Path
+from policy_rgb_archive import open_recording_jsonl
 import shutil
 import struct
 import subprocess
@@ -144,8 +145,10 @@ def run_smoke(directory, ffmpeg, ffprobe):
     if server.failure or server.worker.is_alive():
         raise AssertionError(f'Synthetic pipe server failed: {server.failure}')
     report = json.loads((root / 'client-report.json').read_text())
-    rows = [json.loads(line) for line in (root / 'episode/frames.jsonl').read_text().splitlines()]
-    events = [json.loads(line) for line in (root / 'episode/events.jsonl').read_text().splitlines()]
+    with open_recording_jsonl(root / 'episode/frames.jsonl') as stream:
+        rows = [json.loads(line) for line in stream]
+    with open_recording_jsonl(root / 'episode/events.jsonl') as stream:
+        events = [json.loads(line) for line in stream]
     probe = subprocess.run([ffprobe, '-v', 'error', '-select_streams', 'v:0', '-count_frames',
         '-show_entries', 'stream=nb_read_frames,width,height', '-of', 'json', str(root / 'episode/frames.mp4')],
         capture_output=True, check=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)

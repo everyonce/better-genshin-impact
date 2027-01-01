@@ -4,6 +4,7 @@ using System.Security.Principal;
 using System.Threading;
 using BetterGenshinImpact.Helpers.Win32;
 using Meziantou.Framework.Win32;
+using BetterGenshinImpact.Core.Config;
 
 namespace BetterGenshinImpact.Service.ChildSession;
 
@@ -13,6 +14,30 @@ public static class ChildSessionCredentials
     public const string TargetName = "BetterGenshinImpact.DesktopClone";
     private static int _revision;
     public static int Revision => Volatile.Read(ref _revision);
+
+    /// <summary>Allow a fresh connection attempt after an explicit save or forget.</summary>
+    internal static void Changed() => Interlocked.Increment(ref _revision);
+
+    /// <summary>Read only the selected interactive login. Never fall back to another account.</summary>
+    internal static ChildSessionCredential? ReadInteractive(bool useDesktopClone) =>
+        useDesktopClone ? Read() : ChildSessionCredentialStore.TryRead();
+
+    /// <summary>Name the vault entry the sign-in controls may edit.</summary>
+    internal static string? EditableTarget(ChildSessionConfig config) =>
+        config.UseVerifiedWindowsSignIn
+            ? null
+            : config.UseDesktopCloneCredential ? TargetName : ChildSessionCredentialStore.TargetName;
+
+    /// <summary>Keep the password out of service state.</summary>
+    internal static bool IsPresent(ChildSessionConfig config)
+    {
+        if (config.UseVerifiedWindowsSignIn)
+        {
+            _ = ReadVerified();
+            return true;
+        }
+        return ReadInteractive(config.UseDesktopCloneCredential) is not null;
+    }
 
     /// <summary>Read the separate credential provisioned for this exact Windows account.</summary>
     internal static ChildSessionCredential ReadVerified()
@@ -43,7 +68,7 @@ public static class ChildSessionCredentials
         ArgumentException.ThrowIfNullOrEmpty(password);
         CredentialManagerHelper.SaveCredential(TargetName, userName.Trim(), password,
             "Windows sign-in for BetterGI Desktop Clone", CredentialPersistence.LocalMachine);
-        Interlocked.Increment(ref _revision);
+        Changed();
     }
 
     public static void Forget()
@@ -58,11 +83,16 @@ public static class ChildSessionCredentials
         {
             // ERROR_NOT_FOUND: forgetting an already missing credential is successful.
         }
-        Interlocked.Increment(ref _revision);
+        Changed();
     }
 }
 
 // Intentionally not a record: generated record ToString() would disclose the password.
+/// <summary>
+/// 桌面分身的登录凭据。部分电脑（如使用 PIN / Windows Hello 登录、未缓存密码凭据）
+/// 无法用当前登录凭据自动完成 RDP 身份验证，每次连接都会弹出密码框；
+/// 保存一次后由 BetterGI 在连接时直接提供给 RDP 控件。
+/// </summary>
 public sealed class ChildSessionCredential
 {
     public string UserName { get; }

@@ -1,8 +1,8 @@
+using BetterGenshinImpact.Service.I18n;
 using System;
 using System.Threading.Tasks;
 using System.Windows;
 using BetterGenshinImpact.Helpers.Ui;
-using BetterGenshinImpact.Service.I18n;
 using MessageBoxResult = Wpf.Ui.Controls.MessageBoxResult;
 
 namespace BetterGenshinImpact.View.Windows;

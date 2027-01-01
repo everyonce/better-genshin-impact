@@ -3,8 +3,10 @@ using Xunit;
 using BetterGenshinImpact.Core.Script;
 using Microsoft.ClearScript.V8;
 using OpenCvSharp;
+using Newtonsoft.Json.Linq;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 
 namespace BetterGenshinImpact.EnglishTest;
@@ -101,6 +103,32 @@ public sealed class CaptureStorageTests : IDisposable
         Assert.Empty(Directory.GetFiles(_root, "*.png", SearchOption.AllDirectories));
     }
 
+    /// <summary>An edit after the last full read buffer still protects the image from rotation.</summary>
+    [Fact]
+    public void RotationVerifiesTheTailOfLargeImages()
+    {
+        var retention = new CaptureRetention(_root);
+        var bytes = new byte[2 * 1024 * 1024 + 1];
+        for (var i = 1; i <= 4; i++)
+        {
+            bytes[0] = (byte)i;
+            File.WriteAllBytes(Frame(i), bytes);
+            retention.Register(Frame(i), bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)));
+        }
+
+        using (var edit = File.OpenWrite(Frame(1)))
+        {
+            edit.Seek(-1, SeekOrigin.End);
+            edit.WriteByte(42);
+        }
+
+        retention.Sweep(DateTime.UtcNow.AddDays(2));
+        Assert.Equal((byte)42, File.ReadAllBytes(Frame(1))[^1]);
+        Assert.False(File.Exists(Frame(2)));
+        Assert.True(File.Exists(Frame(3)));
+        Assert.True(File.Exists(Frame(4)));
+    }
+
     [Fact]
     public void RotationPreservesPinsLockedChangedAndHistoricalFiles()
     {
@@ -119,7 +147,28 @@ public sealed class CaptureStorageTests : IDisposable
         File.WriteAllText(Frame(9999), "historical unregistered evidence");
         using (var locked = new FileStream(Frame(3), FileMode.Open, FileAccess.Read, FileShare.None))
         {
-            retention.Sweep(DateTime.UtcNow);
+            // Encoding can read a candidate but must never modify the ledger or retire it.
+            var ledger = Path.Combine(_root, "capture-retention.tsv");
+            var before = File.ReadAllBytes(ledger);
+            using var source = new Mat(2, 2, MatType.CV_8UC1, new Scalar(17));
+            Assert.Equal(CaptureImageWriter.Encode(_root, source, null),
+                CaptureImageWriter.Encode(_root, source, new CaptureWriteTiming { ReadAhead = true }));
+            retention.WarmOldestFrame(CancellationToken.None);
+            using (new FileStream(Frame(2), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                // Even an exclusive lock on the oldest candidate must not prevent encoding.
+                retention.WarmOldestFrame(CancellationToken.None);
+            }
+            Assert.Equal("image-2", File.ReadAllText(Frame(2)));
+            Assert.Equal(before, File.ReadAllBytes(ledger));
+
+            // The same registered hashes still control the actual eviction.
+            var timing = new CaptureWriteTiming();
+            retention.Sweep(DateTime.UtcNow, timing: timing);
+            Assert.True(timing.RetirementAttempts > 0);
+            var ms = JObject.Parse(timing.Report(true))["retention"]!["ms"]!;
+            foreach (var phase in new[] { "path", "open", "verify", "mark", "close" })
+                Assert.True((double?)ms[phase] >= 0, phase);
             Assert.True(File.Exists(Frame(1)));
             Assert.True(File.Exists(Frame(3)));
             Assert.True(File.Exists(Frame(4)));
@@ -206,8 +255,10 @@ public sealed class CaptureStorageTests : IDisposable
     }
 
     /// <summary>Timings in a receipt describe the same immutable, completed PNG.</summary>
-    [Fact]
-    public async Task ScriptCanReadScreenshotTimings()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScriptCanReadScreenshotTimings(bool compare)
     {
         using var source = new Mat(2, 2, MatType.CV_8UC1, new Scalar(27));
         await ScriptExecution.ExecuteAsync(_ =>
@@ -216,12 +267,17 @@ public sealed class CaptureStorageTests : IDisposable
                 | V8ScriptEngineFlags.EnableTaskPromiseConversion);
             js.AddHostObject("file", new LimitedFile(_root));
             js.AddHostObject("image", source);
+            js.Script.compare = compare;
             return js;
         }, js => js.Evaluate("""
             (async () => {
-                const write = file.writeImageWithTimingAsync('observations/session/frame-0001.png', image);
+                const path = 'observations/session/frame-0001.png';
+                const write = compare ? file.compareImageWritesAsync(path, image) : file.writeImageWithTimingAsync(path, image);
                 image.dispose();
-                const {saved, elapsedMs} = JSON.parse(await write);
+                const {saved, elapsedMs, retention} = JSON.parse(await write);
+                if (retention.attempts !== 0 || !Number.isFinite(retention.ms.count)) throw Error('Missing empty sweep');
+                if (!compare && retention.readAhead) throw Error('Comparison enabled without opt-in');
+                if (retention.readAhead !== Number.isFinite(elapsedMs.readAheadWait)) throw Error('Missing join timing');
                 if (saved !== true) throw Error('PNG was refused');
                 for (const step of ['dispatch','preflight','encode','lock','rotation','quota','hash','write','register','completion']) {
                     if (!(Number.isFinite(elapsedMs[step]) && elapsedMs[step] >= 0)) throw Error(step);

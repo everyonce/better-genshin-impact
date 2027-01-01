@@ -27,7 +27,7 @@ class PatrolTests(unittest.TestCase):
         self.flags = ['--expected-uid', self.uid, '--output', str(self.output),
                       '--allow-field-combat', '--allow-dialogue']
 
-    def run_warm(self, boundary=None, itinerary='alternate', expected_legs=None):
+    def run_warm(self, boundary=None, itinerary='alternate', expected_legs=None, *, check_release=False, observe=False):
         """Drive the mixed-route supervisor through its broker, worker, leg commands and retirement."""
         from test_run_rdp_route import Fixture
         rig = self.root/'siren'
@@ -37,6 +37,29 @@ class PatrolTests(unittest.TestCase):
         self.node = self.root/'node.exe'
         self.node.touch()
         flags = ['--node',str(self.node),'--travel',itinerary,'--laps','3','--laps-per-load','6']
+        if check_release:
+            flags.append('--check-bow-release')
+            flags.append('--overlap-bridge-reads')
+            flags.extend(['--camera-pixels-per-degree', '10'])
+        if observe:
+            flags.append('--observe-forward-advice')
+
+        def adviser(output, pilot, identity, *args, **kwargs):
+            """Verify the option in the actual session identity passed to BetterGI."""
+            if observe:
+                self.assertIs(identity.get('observeForwardAdvice'), True)
+            else:
+                self.assertNotIn('observeForwardAdvice', identity)
+            if check_release:
+                self.assertIs(identity.get('checkBowRelease'), True)
+                self.assertEqual(identity.get('overlapBridgeReads'), True)
+                self.assertEqual(identity.get('cameraPixelsPerDegree'), 10)
+            else:
+                self.assertNotIn('checkBowRelease', identity)
+                self.assertNotIn('overlapBridgeReads', identity)
+                self.assertNotIn('cameraPixelsPerDegree', identity)
+            return model
+
         broker, _, cli = launcher.helpers()
         admitted = []
 
@@ -60,7 +83,7 @@ class PatrolTests(unittest.TestCase):
                 machine.on_route = lambda: machine.sleep(120)
             worker = launcher.run_worker(config, control=machine, rdp=machine, execute=machine.execute,
                 game_probe=lambda *a: machine.game, monotonic=lambda: machine.clock,
-                sleep=machine.sleep, adviser_factory=lambda *a,**k: model)
+                sleep=machine.sleep, adviser_factory=adviser)
             self.assertEqual(worker.get('error'), None)
             self.assertEqual(worker.get('gateHandoff'), boundary)
             self.assertEqual(len(machine.calls), expected_legs or {'time':14, 'park':7, None:26}[boundary])
@@ -80,6 +103,21 @@ class PatrolTests(unittest.TestCase):
         model.finish.assert_called_once()
         self.assertEqual(status['verifiedLaps'],len(admitted))
         return admitted
+
+    def test_record_adviser_frames_requires_a_finite_single_lap(self):
+        with self.assertRaises(SystemExit), patch('sys.stderr'):
+            patrol.parse_args(self.flags+['--laps', '0', '--record-adviser-frames'])
+        one = patrol.parse_args(self.flags+['--laps', '1', '--record-adviser-frames'])
+        self.assertTrue(one.record_adviser_frames)
+        normal = patrol.parse_args(self.flags+['--laps', '1'])
+        self.assertFalse(normal.record_adviser_frames)
+
+    def test_observe_forward_advice_is_scoped_to_requested_patrol(self):
+        self.run_warm(observe=True)
+
+    def test_last_look_before_shooting_reaches_the_adviser(self):
+        """Opt in for one batch without changing defaults for other patrols."""
+        self.run_warm('time', check_release=True)
 
     def test_both_patrol_paths_in_one_gpu_load(self):
         """Use the right verifier and evidence directory for every lap."""
@@ -122,11 +160,15 @@ class PatrolTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             launcher.verify_split_routes(dict(config, allowDialogue=False))
 
-    def play(self, *options, park=False, cleanup_failed=False, interrupt_pairs=()):
+    def play(self, *options, park=False, cleanup_failed=False, interrupt_pairs=(), collect_modes=None):
         """Give each invocation a new session and require the second one to pin the previous game."""
         expected_game = None
 
         def run(args, expected_owner, dependencies):
+            if collect_modes is not None:
+                live = launcher.read(self.output/'status.json')
+                collect_modes.append((live.get('bridgeReads'), args.overlap_bridge_reads,
+                                      args.observe_forward_advice, args.measure_moving_frames))
             """Write results like the real RDP worker."""
             nonlocal expected_game
             self.assertEqual(args.patrol_game, expected_game)
@@ -159,6 +201,48 @@ class PatrolTests(unittest.TestCase):
               patch.object(launcher, 'run', side_effect=run) as calls):
             code = patrol.play(patrol.parse_args(self.flags+list(options)))
         return calls.call_count, code, launcher.read(self.output/'status.json')
+
+    def test_compare_bridge_reads_once_per_gpu_load(self):
+        modes = []
+        calls, code, status = self.play('--travel','waypoints','--laps','10','--compare-bridge-reads',
+                                        collect_modes=modes)
+        self.assertEqual(code, 0, status)
+        self.assertEqual(calls, 5)
+        self.assertEqual(status['verifiedLaps'], 10)
+        after = ('afterStep', False, True, False)
+        during = ('duringStep', True, True, False)
+        self.assertEqual(modes, [after, during, during, after, after])
+
+    def test_timing_comparison_is_opt_in(self):
+        modes = []
+        calls, code, status = self.play('--travel','waypoints','--laps','4','--overlap-bridge-reads',
+                                        collect_modes=modes)
+        self.assertEqual(code, 0, status)
+        self.assertEqual(calls, 2)
+        self.assertEqual(modes, [(None, True, False, False)]*2)
+
+    def test_a_partial_walk_can_continue_through_the_surveyed_counter(self):
+        """Use the same three legs on a resumed trip, without a booked full lap."""
+        routes = Path(__file__).with_name('routes')
+        names = ['mondstadt-through-gate', 'mondstadt-to-guild', 'mondstadt-leave-city']
+        sources = [routes / (name + '.json') for name in names]
+        legs, _ = launcher.snapshot_routes(sources, self.output, launcher.helpers()[2])
+        config = dict(continuous=True, allowDialogue=True, routes=legs)
+        lead, visit, leave = (launcher.read(r['path']) for r in legs)
+        mode = launcher.continuous_mode
+        self.assertEqual(mode(config, 0, lead), 'world')
+        self.assertEqual(mode(config, 1, visit), 'world')
+        self.assertEqual(mode(config, 2, leave), 'park')
+        self.assertEqual(mode(dict(config, routes=legs[:2]), 1, visit), 'park')
+        self.assertIsNone(mode(dict(config, allowDialogue=False), 1, visit))
+        self.assertIsNone(mode(dict(config, continuous=False), 1, visit))
+        self.assertIsNone(mode(config, 1, dict(visit, resumeGuildLine='greeting')))
+        self.assertIsNone(mode(config, 1, dict(visit, waypoints=lead['waypoints'])))
+        # The same walking route in the wrong order no longer connects at the desk.
+        self.assertEqual(mode(dict(config, routes=list(reversed(legs))), 1, visit), 'park')
+        Path(legs[-1]['path']).write_text('{}', encoding='utf-8')
+        with self.assertRaisesRegex(RuntimeError, 'snapshot changed'):
+            mode(config, 1, visit)
 
     def test_bridge_lap_snapshots_both_crossings_and_only_teleports_on_initial_arrival(self):
         """Check the routes expanded under the real broker limit against the verifier's layout."""
@@ -342,6 +426,34 @@ class PatrolTests(unittest.TestCase):
         launcher.save(pilot/'receipt.json', dict(receipt, id='later'))
         self.assertFalse(patrol.restart_path(cli, self.output, pilot, uid, worker))
 
+    def check_refreshed_pause(self, leg, make_row, resume):
+        """Verify a saved recheck through the actual patrol restart reader."""
+        from copy import deepcopy
+        case = deepcopy(leg)
+        check = case['exitProtection']
+        check.update(startedAt=1000, maximumMilliseconds=8000, finishedAt=3520,
+                     pauseTerminalFrameId=115, terminalFrameId=116, recheckedAt=3417)
+        paused = case['records'][-1]
+        read = make_row('observe', 115, 116, 'completed', {}, createdAt=2900)
+        case['records'].append(read)
+        check['requestIds'].append(read['request']['id'])
+        for row, at in [(paused, 1420), (read, 2950)]:
+            image = row['observation']
+            stamp = dict(session=case['session'], frameId=image['frameId'],
+                         source='game-capture-start', capturedAt=at)
+            image['hud'].update(captureStamp=stamp, inventoryCheck=dict(stamp, version=1, canClose=True))
+            image['timestamp'] = at + 399
+            row['receipt']['timestamp'] = at + 419
+        self.assertEqual(resume(case), 'bridge')
+        for document, change in [
+                (check, dict(terminalFrameId=115)), (check, dict(recheckedAt=3951, finishedAt=4100)),
+                (paused['receipt'], dict(timestamp=2500)),
+                (paused['observation']['hud']['inventoryCheck'], dict(canClose=False)),
+                (read['request'], dict(mission='questStep')),
+                (read['request'], dict(createdAt=3000)), (read['observation'], dict(ocr=[]))]:
+            with self.subTest(change=change), patch.dict(document, change):
+                self.assertIsNone(resume(case))
+
     def test_obstructed_city_leg_can_start_a_new_bridge_lap_from_inventory(self):
         """After the route stops, the last native command must also confirm the inventory pause."""
         pilot = self.root/'app/User/JsScript/ActOnePilot'
@@ -387,11 +499,14 @@ class PatrolTests(unittest.TestCase):
                    exitProtection=proof, route=dict(objective='Explore for Adventure Rank',teleportTo='mondstadt-city', waypoints=[target]),
                    records=[nav, close, observed, parked], navigationRequests=1)
 
-        def reload():
-            launcher.save(progress, leg)
-            for name, document in parked.items():
+        def reload(selected=None):
+            case = leg if selected is None else selected
+            launcher.save(progress, case)
+            for name, document in case['records'][-1].items():
                 launcher.save(pilot/(name+'.json'), document)
             return patrol.restart_path(cli, self.output, pilot, self.uid, worker)
+
+        self.check_refreshed_pause(leg, row, reload)
 
         # A street-level leg that has no teleport or accepted walk.
         # A no-input camera refusal is also eligible for a different route.

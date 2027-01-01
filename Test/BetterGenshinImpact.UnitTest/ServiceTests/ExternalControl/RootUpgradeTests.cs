@@ -36,6 +36,9 @@ public sealed class RootUpgradeTests
     [InlineData("--upgrade-session 3 --upgrade-game-pid 42 --upgrade-game-start 1 --instance childsession")]
     [InlineData("--upgrade-session 0 --upgrade-game-pid 42 --upgrade-game-start 1")]
     [InlineData("--upgrade-session 3 --upgrade-game-pid 42 --upgrade-game-start -1")]
+    [InlineData("--upgrade-session 3 --upgrade-game-pid 42 --upgrade-game-start 1 --account someone")]
+    [InlineData("--upgrade-session 3 --upgrade-game-pid 42 --upgrade-game-start 1 --safe-mode")]
+    [InlineData("--upgrade-session 3 --upgrade-game-pid 42 --upgrade-game-start 1 --instance-account someone")]
     public void MalformedStartupCannotBecomeAnOrdinaryLaunch(string suffix)
         => Assert.ThrowsAny<ArgumentException>(() => CommandLineOptions.Parse(
             new[] { "test", "--automation", "--desktopClone" }.Concat(suffix.Split(' ')).ToArray()));
@@ -91,15 +94,29 @@ public sealed class RootUpgradeTests
             var path = Path.Combine(directory, "state.json");
             var bytes = "opaque legacy or partial state; deliberately not parsed"u8.ToArray();
             await File.WriteAllBytesAsync(path, bytes);
+            var startupHold = new PuloniaStartupHold(true);
             using var store = new PuloniaTaskStore(directory);
             var service = new PuloniaTaskService(store, new PuloniaTaskBuilder(store), [],
                 new PuloniaGameTaskCoordinator(null!), new TaskStopService(NullLogger<TaskStopService>.Instance),
-                startupHold: new PuloniaStartupHold(true));
+                startupHold: startupHold);
             // App registers the interface factory only. Resume must use that same coordinator, not another concrete owner.
             using var services = new ServiceCollection().AddSingleton<IPuloniaTaskService>(service).BuildServiceProvider();
             Assert.Same(service, ExternalControlService.UpgradeCoordinator(services));
             await Assert.ThrowsAsync<InvalidOperationException>(() => service.EnqueueAsync(new PuloniaTaskRequest { PlanId = "plan" }));
-            await Assert.ThrowsAsync<InvalidOperationException>(() => service.CheckTriggersAsync([]));
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            // The held trigger host must wait before looking up any game or account service.
+            using var host = new PuloniaTaskTriggerHost(store, instance: null!, triggers: null!, scheduler: null!,
+                games: null!, root: null!, NullLogger<PuloniaTaskTriggerHost>.Instance, TimeProvider.System,
+                configService: null!, configs: null!, startupHold);
+            var notStarted = host.Status;
+            await host.StartAsync(stop.Token);
+            while (host.Status == notStarted && !host.ExecuteTask!.IsCompleted)
+            {
+                await Task.Delay(10, stop.Token);
+            }
+
+            await host.StopAsync(stop.Token);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => host.ExecuteTask!);
             await service.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
             Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
             Assert.False(File.Exists(path + ".bak"));

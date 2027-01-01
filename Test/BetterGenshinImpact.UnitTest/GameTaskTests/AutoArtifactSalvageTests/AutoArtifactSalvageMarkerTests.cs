@@ -1,8 +1,8 @@
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.GameTask.AutoArtifactSalvage;
+using BetterGenshinImpact.GameTask.I18n;
 using BetterGenshinImpact.Helpers;
-using Microsoft.Extensions.Localization;
 using Microsoft.Extensions.Logging.Abstractions;
 using OpenCvSharp;
 using System.Globalization;
@@ -10,17 +10,8 @@ using System.Globalization;
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoArtifactSalvageTests;
 
 /// <summary>Exercise localized artifact parsing with scripted OCR and synthetic pixels, without game access.</summary>
-public sealed class AutoArtifactSalvageMarkerTests : IClassFixture<LocalizationFixture>
+public sealed class AutoArtifactSalvageMarkerTests
 {
-    /// <summary>Use the production satellite resources for each requested game language.</summary>
-    private readonly IStringLocalizer<AutoArtifactSalvageTask> _localizer;
-
-    /// <summary>Create only a resource localizer; no OCR model or application host is initialized.</summary>
-    public AutoArtifactSalvageMarkerTests(LocalizationFixture localization)
-    {
-        _localizer = localization.CreateStringLocalizer<AutoArtifactSalvageTask>();
-    }
-
     /// <summary>Explicit text must identify an inactive early substat without requiring three preceding stats.</summary>
     [Theory]
     [InlineData("en", "unactivated", true)]
@@ -61,7 +52,7 @@ public sealed class AutoArtifactSalvageMarkerTests : IClassFixture<LocalizationF
     {
         var culture = CultureInfo.GetCultureInfo(cultureName);
         // Resolve each stat label through the requested game-language resources.
-        string Label(ArtifactAffixType type) => _localizer.WithCultureGet(culture, ArtifactAffix.DefaultStrDic[type]);
+        string Label(ArtifactAffixType type) => GameTextService.Instance.Get(ArtifactAffix.GameTextKeyDic[type], culture.Name);
         string suffix = marker.Length == 0 ? "" : $" ({marker})";
         var lines = new List<string> { "+0", $"{Label(ArtifactAffixType.ATK)}+19{suffix}",
             $"{Label(ArtifactAffixType.DEF)}+16", $"{Label(ArtifactAffixType.ElementalMastery)}+23" };
@@ -86,7 +77,7 @@ public sealed class AutoArtifactSalvageMarkerTests : IClassFixture<LocalizationF
         using var runtime = TestGameRuntime.Create(new FakeSystemInfo(new Vanara.PInvoke.RECT(0, 0, 1920, 1080), 1),
             new DisabledInputBackend());
         var task = new AutoArtifactSalvageTask(runtime, NullLogger<AutoArtifactSalvageTask>.Instance);
-        var parameters = new AutoArtifactSalvageTaskParam(4, null, null, null, null, culture, _localizer);
+        var parameters = new AutoArtifactSalvageTaskParam(4, null, null, null, null, culture);
         ArtifactStat parsed = task.GetArtifactStat(source, ocr, parameters, out _);
         Assert.Equal(0, ocr.Remaining);
         return parsed;
@@ -109,6 +100,12 @@ public sealed class AutoArtifactSalvageMarkerTests : IClassFixture<LocalizationF
         public string Ocr(Mat mat) => throw new InvalidOperationException("Unexpected OCR entry point.");
         /// <summary>Reject unplanned recognition paths.</summary>
         public string OcrWithoutDetector(Mat mat) => throw new InvalidOperationException("Unexpected OCR entry point.");
+
+        /// <summary>Only the detector-aware OCR path is expected during this test.</summary>
+        public OcrRecognizerResult OcrResultWithoutDetector(Mat mat) => throw new InvalidOperationException("Unexpected OCR entry point.");
+
+        /// <summary>Fail if salvage unexpectedly switches to line-by-line recognition.</summary>
+        public OcrRecognizerResult[] OcrResultLinesWithoutDetector(Mat[] lines) => throw new InvalidOperationException("Unexpected OCR entry point.");
     }
 
     /// <summary>Make keyboard and mouse access impossible throughout this parsing test.</summary>

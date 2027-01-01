@@ -327,3 +327,20 @@ index 6a1ad34..0689d81 100644
  
  export const i18n = createI18n({
  	legacy: false,
+diff --git a/src/stores/mainStore.js b/src/stores/mainStore.js
+index a68b239..9517b3c 100644
+--- a/src/stores/mainStore.js
++++ b/src/stores/mainStore.js
+@@ -662,8 +662,10 @@ export const useMainStore = defineStore('mainStore', () => {
+     }
+   }
+ 
+-  watch(isAppVersionNew, () => {
+-    if (isAppVersionNew) {
++  // In BetterGI, keep the catalog visible and let readers open the news
++  // with the announcement button.
++  watch(isAppVersionNew, isNew => {
++    if (isNew && !isModeSingle) {
+       showAnnouncementModal.value = true;
+     }
+   });

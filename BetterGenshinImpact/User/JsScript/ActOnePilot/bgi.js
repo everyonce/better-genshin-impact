@@ -48,6 +48,170 @@ function overheadLabelOnly(rows,screen) {
 }
 // Marjorie's overhead title can fall inside the wide OCR crop to the right of
 // the quest tracker. Observing, looking and walking must use the same bounds.
+// The teleporter bobs through the tracker at the city gate. OCR sometimes
+// calls its ring "C", with a box covering the full height of the crop.
+// Keep the original box. It is only scenery if the same image shows the
+// measured crystal there and has no other sign of quest lettering.
+// Require the independent, full-screen OCR pass to show no text overlapping the tracker.
+function fullScreenTrackerEmpty(screen,onOverlap){
+    return Array.isArray(screen)&&screen.length>0&&screen.every(v=>v&&typeof v.text==='string'&&
+            [v.x,v.y,v.width,v.height].every(Number.isFinite)&&v.width>0&&v.height>0&&
+            (!v.text.trim()||v.x>=695||v.x+v.width<=65||v.y>=315||v.y+v.height<=230||
+            typeof onOverlap==='function'&&onOverlap(v)));
+}
+
+// Confirm the printed exclamation mark at the journal's fixed HUD position.
+// The optional red badge is outside this template.
+function journalIconScore(img,dispose){
+    var page,search,template,matches;
+    try{
+        page=file.readImageMatSync('assets/journal-icon.png');
+        search=img.deriveCrop(46,182,20,45);
+        template=RecognitionObject.TemplateMatch(page,0,0,20,45);
+        template.threshold=.96;
+        template.use3Channels=false;
+        matches=search.findMulti(template);
+        return Number(matches.count)===1?Number(matches[0].matchScore):0;
+    }catch(e){
+        return 0;
+    }finally{
+        [matches,template,search,page].forEach(dispose);
+    }
+}
+
+function gateTrackerCandidate(rows,pos){
+    if(!pos||!Number.isFinite(pos.x)||!Number.isFinite(pos.y)||pos.map!=='Teyvat'||!(Math.hypot(pos.x+1119.26,pos.y-2191.03)<=1.5)||
+        !(Number.isFinite(pos.cameraAngle)&&Math.abs(pos.cameraAngle-355)<=3)||
+        !Array.isArray(rows)||rows.length!==1)return false;
+    var r=rows[0];
+    // The rim reads as C or U as it rotates. One pixel of the narrower box can fall outside the crop.
+    return !!r&&[r.x,r.y,r.width,r.height].every(Number.isFinite)&&(r.text==='C'||r.text==='U')&&r.x>=65&&r.x<=69&&r.y>=230&&r.y<=232&&r.width>=138&&r.width<=158&&
+        r.height>=82&&r.height<=85;
+}
+
+function measureGateTrackerCrystal(img,rows,screen,pos,dispose){
+    if(!gateTrackerCandidate(rows,pos))return null;
+    var journalRow=null;
+    if(!fullScreenTrackerEmpty(screen,row=>{
+        if(journalRow||typeof ActOneMission==='undefined'||!ActOneMission.isJournalButton?.(row))return false;
+        journalRow=row;
+        return true;
+    }))return null;
+    var started=Date.now();
+    var cv=OpenCvSharp.OpenCvSharp,crop,white,gold,crystal,core,search,template,matches;
+    try{
+        // Actual quest titles are white, and distances are yellow. Keep the
+        // objective even if only a few pixels of either survive in the crop.
+        crop=img.deriveCrop(65,230,630,85);
+        white=crop.srcMat.inRange(new cv.Scalar(225,225,225),new cv.Scalar(255,255,255,255));
+        if(Number(cv.Cv2.countNonZero(white))!==0)return null;
+        gold=crop.srcMat.inRange(new cv.Scalar(0,155,212),new cv.Scalar(110,255,255,255));
+        if(Number(cv.Cv2.countNonZero(gold))!==0)return null;
+
+        crystal=file.readImageMatSync('assets/gate-teleporter-ring.png');
+        // The blue core stays lit while the outer ring and hillside fall into shade.
+        // Search near its expected position, then report the original ring coordinates.
+        var coreX=40,coreY=4,coreWidth=48,coreHeight=44;
+        core=crystal.subMat(new cv.Rect(coreX,coreY,coreWidth,coreHeight));
+        // On BGRA captures this also limits color conversion to the small search window.
+        var left=92,top=203;
+        search=img.deriveCrop(left,top,73,83);
+        template=RecognitionObject.TemplateMatch(core,0,0,73,83);
+        template.threshold=.86;
+        template.use3Channels=true;
+        matches=search.findMulti(template);
+        if(Number(matches.count)!==1)return null;
+        var m=matches[0],score=Number(m.matchScore),x=left+Number(m.x)-coreX,y=top+Number(m.y)-coreY;
+        if(!(score>=.86&&score<=1&&x>=55&&x<=74&&y>=205&&y<=235&&
+            Number(m.width)===coreWidth&&Number(m.height)===coreHeight))return null;
+        // Only check the journal's pixels if its OCR box reaches into this otherwise empty tracker.
+        var match={score:score,x:x,y:y};
+        if(journalRow){
+            var pageScore=journalIconScore(img,dispose);
+            if(!(pageScore>=.96&&pageScore<=1))return null;
+            match.journalButton={row:journalRow,score:pageScore};
+        }
+        match.durationMs=Date.now()-started;
+        return match;
+    }catch(e){
+        return null;
+    }finally{
+        [matches,template,search,core,crystal,gold,white,crop].forEach(dispose);
+    }
+}
+
+// At the foot of the Guild stairs, OCR sometimes reads the white symbol
+// over the NPC as a single character. Check the picture at the measured
+// approach pose. This does not change how we handle quest text elsewhere.
+function guildEmblemCandidate(rows,screen,pos){
+    if(!pos||pos.map!=='Teyvat'||![pos.x,pos.y,pos.cameraAngle].every(Number.isFinite)||
+        Math.hypot(pos.x+938.28,pos.y-2226.87)>1||Math.abs(pos.cameraAngle-225)>2||
+        !Array.isArray(rows)||rows.length!==1||!fullScreenTrackerEmpty(screen))return false;
+    const box=rows[0];
+    return !!box&&[box.x,box.y,box.width,box.height].every(Number.isFinite)&&
+        typeof box.text==='string'&&/^[a-z0-9]$/i.test(box.text)&&
+        box.x>=213&&box.x<=220&&box.y>=244&&box.y<=250&&
+        box.width>=27&&box.width<=33&&box.height>=31&&box.height<=37;
+}
+
+// The emblem itself is white, so simply looking for white in this crop
+// would always reject it. Every bright pixel in the tracker must lie on
+// this specific shape. Yellow quest distances also veto the match.
+function measureGuildEmblem(img,rows,screen,pos,dispose){
+    if(!guildEmblemCandidate(rows,screen,pos))return null;
+    const cv=OpenCvSharp.OpenCvSharp,started=Date.now();
+    let tracker,gold,white,emblem,template,matches,icon,lit,shape;
+    try {
+        tracker=img.deriveCrop(65,230,630,85);
+        const high=new cv.Scalar(255,255,255,255),bright=new cv.Scalar(225,225,225);
+        gold=tracker.srcMat.inRange(new cv.Scalar(0,205,223),new cv.Scalar(89,255,255,255));
+        if(Number(cv.Cv2.countNonZero(gold))!==0)return null;
+        emblem=file.readImageMatSync('assets/guild-emblem.png');
+        template=RecognitionObject.TemplateMatch(emblem,203,236,56,56);
+        template.threshold=.95;
+        template.use3Channels=false;
+        matches=img.findMulti(template);
+        if(Number(matches.count)!==1)return null;
+        const m=matches[0],x=Number(m.x),y=Number(m.y),score=Number(m.matchScore);
+        if(!(score>=.95&&score<=1&&x>=203&&x<=211&&y>=236&&y<=244&&
+            Number(m.width)===48&&Number(m.height)===48))return null;
+
+        icon=img.deriveCrop(x,y,48,48);
+        shape=emblem.inRange(new cv.Scalar(125,125,125),high);
+        lit=icon.srcMat.inRange(bright,high);
+        cv.Cv2.bitwiseAnd(lit,shape,lit);
+        white=tracker.srcMat.inRange(bright,high);
+        const onIcon=Number(cv.Cv2.countNonZero(lit));
+        if(!(onIcon>=100&&onIcon<=125&&Number(cv.Cv2.countNonZero(white))===onIcon))return null;
+        return {x,y,score,onIcon,durationMs:Date.now()-started};
+    }catch(_){
+        // Keep the original OCR reading if the asset or match is unavailable.
+        return null;
+    }finally{
+        [shape,lit,icon,matches,template,emblem,white,gold,tracker].forEach(dispose);
+    }
+}
+
+function checkTrackerLandmarks(img,request,hud,pos,rows,screen,dispose){
+    if(!request||hud.world!==true||hud.groundControls!==true||hud.climbing||hud.interact||
+        hud.hostileDirectionArrow||hud.aerialBossVisible||hud.lowHealth||
+        !(hud.healthPct>=.85&&hud.healthPct<=1)||hud.enemyBarObservation?.state!=='clear')return;
+    if(request.mission!=='observe'&&!(request.objective==='Explore for Adventure Rank'&&(
+        request.mission==='navigation'&&request.requireMeasuredGround===true||
+        request.mission==='questStep'&&request.step==='explorationWaypointRelook')))return;
+
+    if(hud.objectives?.length===1&&rows?.length===1&&hud.objectives[0]===rows[0]?.text){
+        var match=measureGateTrackerCrystal(img,rows,screen,pos,dispose);
+        const crystal=!!match;
+        if(!crystal)match=measureGuildEmblem(img,rows,screen,pos,dispose);
+        if(match){
+            hud.groundObjectiveIgnored=rows;
+            hud[crystal?'gateTrackerCrystal':'guildTrackerEmblem']=Object.assign(match,hud.captureStamp);
+            hud.objectives=[];
+        }
+    }
+}
+
 function actOneTrackerRows(rows,request,regionalAction,screen,pos) {
     var patrol=request&&request.objective==='Explore for Adventure Rank'&&
         (request.mission==='navigation'&&request.requireMeasuredGround===true||
@@ -177,10 +341,12 @@ function actTwoIndoorSafe(o,now,session){
 }
 // Collapse two readings of the same printed UID only when their boxes agree in the fixed HUD crop.
 function actOneCanonicalUidRows(rows,fullRows) {
-    var ids=(rows||[]).filter(function(r){return r&&typeof r.text==='string'&&r.x>1600&&r.y>1020&&/^(?:UID)?[: ]*[0-9]{9,10}$/.test(String(r.text||'').trim());});
+    var ids=(rows||[]).filter(function(r){return r&&typeof r.text==='string'&&r.x>1600&&r.y>1020&&/^(?:UI?D)?[: ]*[0-9]{9,10}$/.test(String(r.text||'').trim());});
     if(ids.length!==2)return rows;
     // A split label can leave its colon on the digits row at the guild desk.
-    var bare=ids.find(function(r){return /^:?[0-9]{9,10}$/.test(r.text.trim());});
+    // The two reads of the same label can differ by one space after the colon.
+    var bareDigits=/^(?:: ?)?([0-9]{9,10})$/;
+    var bare=ids.find(function(r){return bareDigits.test(r.text.trim());});
     var named=ids.find(function(r){return /^UID[: ]+[0-9]{9,10}$/.test(r.text.trim());});
     function validBounds(r){
         return [r.x,r.y,r.width,r.height].every(Number.isFinite)&&r.width>=60&&r.height>=6&&r.y>=1040&&
@@ -189,9 +355,18 @@ function actOneCanonicalUidRows(rows,fullRows) {
     if(!ids.every(validBounds))return rows;
     var a=ids[0],b=ids[1],overlap=Math.min(a.y+a.height,b.y+b.height)-Math.max(a.y,b.y);
     // Map 3× OCR coordinates back to actual screen pixels before comparing edges.
-    if(Math.abs(Math.round(a.x+a.width)-Math.round(b.x+b.width))>5||overlap<0.75*Math.min(a.height,b.height)||
-        Math.abs(a.y+a.height/2-b.y-b.height/2)>8)return rows;
-    if(bare&&named&&Math.min(bare.x,named.x)>=1680&&named.text.trim().replace(/^UID[: ]+/,'')===bare.text.trim().replace(/^:/,'')&&
+    if(overlap<0.75*Math.min(a.height,b.height)||Math.abs(a.y+a.height/2-b.y-b.height/2)>8)return rows;
+    var edge=Math.abs(Math.round(a.x+a.width)-Math.round(b.x+b.width));
+    // Occasionally only the 3x crop loses the I in UID. Keep the actual
+    // full-frame digits if that smaller crop spans the same number.
+    if(bare&&Array.isArray(fullRows)&&fullRows.includes(bare)){
+        var crop=bare===a?b:a,clipped=/^UD: *([0-9]{9,10})$/.exec(crop.text.trim());
+        if(clipped&&!fullRows.includes(crop)&&clipped[1]===bareDigits.exec(bare.text.trim())[1]&&
+            crop.x>=1680&&bare.x-crop.x>=15&&bare.x-crop.x<=72&&edge<=8&&
+            crop.height<=18&&bare.height>=1.5*crop.height)return rows.filter(r=>r!==crop);
+    }
+    if(edge>5)return rows;
+    if(bare&&named&&Math.min(bare.x,named.x)>=1680&&named.text.trim().replace(/^UID[: ]+/,'')===bareDigits.exec(bare.text.trim())[1]&&
         bare.x-named.x>=15&&bare.x-named.x<=72)return rows.filter(r=>r!==bare);
     // The scaled crop may also print the prefix and omit its padding. Require both printed
     // labels, the same complete digits, nearly identical edges and the two distinct OCR heights.
@@ -447,10 +622,68 @@ function actOneWarningPinkMask(mat,C){
     return mat.inRange(new C.Scalar(82,75,245),new C.Scalar(114,110,255));
 }
 // A warning arrow has an outer pink chevron and a separate diamond on the screen's warning ring.
+function actOneWarningBounds(c){
+    return c&&[c.x,c.y,c.width,c.height].every(Number.isFinite)&&
+        c.width>=10&&c.width<=20&&c.height>=7&&c.height<=18&&
+        Math.abs(c.x-960)>=390&&Math.abs(c.y-540)<=230&&
+        Math.abs(Math.hypot(c.x-960,c.y-540)-495)<=42;
+}
+
+// At Katheryne's counter a wooden seam falls inside the HUD's warning ring.
+// Compare the entire 57-by-49 warning crop with the measured roof colors.
+// Even the fragmented sunlit pink arrows contain pixels bluer than green.
+// The scan stays ambiguous until we get a better view.
+function actOneGuildRoofWindow(img,c,dispose){
+    if(!actOneWarningBounds(c))return null;
+    var cv=OpenCvSharp.OpenCvSharp,x=Math.round(c.x)-28,y=Math.round(c.y)-24;
+    var crop,channels,delta,orange,warm,core,red,shade,dim;
+    try{
+        crop=img.deriveCrop(x,y,57,49);
+        channels=crop.srcMat.split();
+        delta=new cv.Mat();
+        cv.Cv2.subtract(channels[1],channels[0],delta);
+        orange=delta.inRange(new cv.Scalar(16),new cv.Scalar(255));
+        // The shaded edge is still orange (G > B), but less saturated.
+        // Keep the stronger hue check wherever a warning could appear:
+        // even the faintest bar detector starts at R = 230.
+        shade=delta.inRange(new cv.Scalar(1),new cv.Scalar(15));
+        dim=channels[2].inRange(new cv.Scalar(182),new cv.Scalar(219));
+        cv.Cv2.bitwiseAnd(shade,dim,shade);
+        cv.Cv2.bitwiseOr(orange,shade,orange);
+        // Measure the roof material across the window, including its edges.
+        warm=crop.srcMat.inRange(new cv.Scalar(35,55,182),new cv.Scalar(150,187,255));
+        cv.Cv2.bitwiseAnd(orange,warm,delta);
+        var pixels=Number(cv.Cv2.countNonZero(delta));
+        var window={left:x,top:y,width:57,height:49,orangePixels:pixels};
+        if(pixels===57*49)return window;
+        if(pixels<=57*49/2)return null;
+
+        // The fringe of the market tent has gaps. Require orange fabric
+        // throughout the rectangle that triggered the warning.
+        var w=Math.ceil(c.width/2),h=Math.ceil(c.height/2);
+        core=new cv.Mat(delta,new cv.Rect(28-w,24-h,2*w+1,2*h+1));
+        var center=Number(cv.Cv2.countNonZero(core));
+        if(center!==(2*w+1)*(2*h+1))return null;
+
+        // Check the full window for an arrow or bar over that fabric.
+        // Include a margin of 15 around both detectors' BGR ranges.
+        red=crop.srcMat.inRange(new cv.Scalar(60,60,215),new cv.Scalar(137,133,255));
+        var possible=Number(cv.Cv2.countNonZero(red));
+        cv.Cv2.subtract(red,delta,orange);
+        var unmatched=Number(cv.Cv2.countNonZero(orange));
+        if(!possible||unmatched)return null;
+        window.fringe={orangeCenterPixels:center,redPixels:possible,unmatchedPixels:unmatched};
+        return window;
+    }finally{
+        dispose(dim);dispose(shade);dispose(red);dispose(core);dispose(warm);dispose(orange);dispose(delta);
+        for(var i=0;channels&&i<channels.length;i++)dispose(channels[i]);
+        dispose(crop);
+    }
+}
+
 function actOneWarningArrow(candidate,shapes){
     var c=candidate;
-    if(!c||![c.x,c.y,c.width,c.height].every(Number.isFinite)||c.width<10||c.width>20||c.height<7||c.height>18||
-       Math.abs(c.x-960)<390||Math.abs(c.y-540)>230||Math.abs(Math.hypot(c.x-960,c.y-540)-495)>42)return null;
+    if(!actOneWarningBounds(c))return null;
     var pieces=shapes.filter(function(s){return s.area>=4;}).sort(function(a,b){return b.area-a.area;});
     if(pieces.length!==2)return null;
     var outer=pieces[0],inner=pieces[1],side=c.x>960?1:-1;
@@ -1037,8 +1270,8 @@ function actOneCorroboratedFullHealth(rows,leftRows,rightRows) {
     var parsed=actOneHealth([full]);
     return parsed&&parsed.current===halves.health.current&&parsed.max===halves.health.max?full:null;
 }
-// In front of the pale bridge stones, full-frame OCR can drop the leading
-// HP digit. Require three agreeing reads and the corresponding green fill
+// In front of the pale bridge stones and the guild, full-frame OCR can drop one or two
+// leading HP digits. Require three agreeing reads and the corresponding green fill
 // in the same capture. No earlier health value is used.
 function actOneTruncatedHealth(rows,primary,left,right,green) {
     var full=actOneFullHealthCandidate(rows);
@@ -1046,7 +1279,9 @@ function actOneTruncatedHealth(rows,primary,left,right,green) {
     if(!full||!halves||primary.length!==1||left.length!==1||right.length!==1)return null;
     var label=primary[0].text.replace(/\s/g,'');
     var clipped=full.text.replace(/\s/g,'');
-    if(label!==halves.row.text||clipped!==label.slice(1))return null;
+    if(label!==halves.row.text)return null;
+    var lost=label.length-clipped.length;
+    if((lost!==1&&lost!==2)||clipped!==label.slice(lost))return null;
 
     var hp=halves.health, ratio=hp.current/hp.max;
     if(ratio<0.85||actOneHealth([full]).current/hp.max>=0.6)return null;
@@ -1074,13 +1309,30 @@ function actOneObserveRegionalMapRows(request,rows,bigMap,position,readCrop) {
     if(!progress&&!actOneStarfellMapFooter(rows)&&!actOneFullMapState(rows))return rows;
     return actOneMissingUidCrop(rows,190,readCrop);
 }
-function actOneMissingUidCrop(rows,width,readCrop) {
+function actOneMissingUidCrop(rows,width,readCrop,identityOnly) {
     // An existing number, including another account's, stays authoritative. Missing digits are never filled in.
     var hasUid=rows.some(function(r){return r.x>1600&&r.y>1020&&
         /^(?:UID)?[: ]*\d{9,10}(?:C?ape)?$/.test(String(r.text||'').trim());});
     if(hasUid)return rows;
-    return actOneMergeControlCropRows(rows,readCrop(1680,1040,width,40),1680,1040);
+    var corner=readCrop(1680,1040,width,40);
+    // A camera or combat command may check the player between actions. Give
+    // that check complete numbers (including conflicting IDs), no controls.
+    if(identityOnly)corner=corner.filter(function(r){return /[0-9]{9,}/.test(r.text);});
+    return actOneMergeControlCropRows(rows,corner,1680,1040);
 }
+// Re-read the account corner of this very capture. Ground commands need
+// it between inputs, even when the supervisor didn't request an observation.
+function actOneObserveAccount(request,rows,bigMap,pos,inField,readCrop) {
+    if(!request)return rows;
+    var observing=request.mission==='observe';
+    if(bigMap) {
+        if(observing&&!pos)return actOneObserveRegionalMapRows(request,rows,bigMap,pos,readCrop);
+        return rows;
+    }
+    // Bright paving stones can hide the account line from full-frame OCR.
+    return inField ? actOneMissingUidCrop(rows,240,readCrop,!observing) : rows;
+}
+
 // The keyboard tutorial's F can disappear from full-frame OCR against the daylight UI.
 // Katheryne's greeting puts the Auto label in front of a brightly lit column.
 function actOneGuildAuto(rows,read) {
@@ -1109,6 +1361,32 @@ function actOneNamedMenuMarker(rows,request,readCrop) {
     var markers=readCrop().filter(r=>r.text.trim()==='F');
     return markers.length===1?actOneMergeControlCropRows(rows,markers,1175,600):rows;
 }
+
+// The door icon at Katheryne's desk sometimes shares an OCR box with "Goodbye."
+// Read the text column separately. A clipped or different answer leaves the menu unchanged.
+function actOneGuildExitLabel(rows,read) {
+    if(!rows.some(r=>r.text.trim()==='Katheryne'&&r.x>=600&&r.x<=1200&&r.y>=820&&r.y<900)||
+        !rows.some(r=>r.text.replace(/\s+/g,'')==='switchoptions'&&r.x>=750&&r.x<=1150&&r.y>=180&&r.y<=280))
+        return rows;
+
+    var joined=rows.filter(r=>/^\u65e5 *Goodbye\.$/.test(r.text.trim())&&
+        r.x>=1260&&r.x<1300&&r.y>=430&&r.y<820&&r.width>=150&&r.height>0&&r.height<72);
+    if(joined.length!==1)return rows;
+    var row=joined[0],left=1320,top=row.y-8;
+    var words=read(left,top,500,72);
+    if(!words||words.length!==1||words[0].text.trim()!=='Goodbye.')return rows;
+
+    // scaledRows returns coordinates at three times native size. Both reads must
+    // end at the same punctuation on the same baseline.
+    var word=words[0],dx=word.x/3,dy=word.y/3,w=word.width/3,h=word.height/3;
+    var x=left+dx,y=top+dy;
+    if(!(w>0&&h>0&&dx>=0&&dy>=0&&dx+w<=500&&dy+h<=72&&
+        x>row.x&&Math.abs(x+w-(row.x+row.width))<=8&&
+        Math.abs(y+h-(row.y+row.height))<=8))return rows;
+    return rows.map(r=>r===row?{
+        text:word.text.trim(),x:Math.round(x),y:Math.round(y),width:Math.round(w),height:Math.round(h)
+    }:r);
+}
 function actOneMergeControlCropRows(fullRows, cropRows, x, y) {
     var mapped=(cropRows||[]).map(function(r){return {text:String(r.text||''),x:x+Number(r.x)/3,y:y+Number(r.y)/3,width:Number(r.width)/3,height:Number(r.height)/3};});
     var merged=(fullRows||[]).slice(),uidAdded=false;
@@ -1127,11 +1405,36 @@ function actOneMergeControlCropRows(fullRows, cropRows, x, y) {
         });
         if(!duplicate){
             merged.push(crop);
-            if(crop.x>=1680&&crop.y>=1040&&/^(?:UID)?[: ]*[0-9]{9,10}$/.test(crop.text.trim()))uidAdded=true;
+            if(crop.x>=1680&&crop.y>=1040&&/^(?:UI?D)?[: ]*[0-9]{9,10}$/.test(crop.text.trim()))uidAdded=true;
         }
     });
     return uidAdded?actOneCanonicalUidRows(merged,fullRows):merged;
 }
+// OCR sometimes misses both skill labels while leaving Mondstadt through the gate.
+// The two samples contain only the 19 x 19 interiors of E and Q from a walking
+// frame on SIREN. An exact match lets the patrol wait for another minimap reading.
+function actOneSeesSkillLabels(img) {
+    function matches(key,x) {
+        var cv=OpenCvSharp.OpenCvSharp,label,crop,bgr;
+        try {
+            label=file.readImageMatSync('assets/skill-label-'+key+'.png');
+            if(label.width!==19 || label.height!==19 || label.channels()!==3)return false;
+            crop=new cv.Mat(img.srcMat,new cv.Rect(x,1032,19,19));
+            if(crop.channels()===4)bgr=crop.cvtColor(cv.ColorConversionCodes.BGRA2BGR,0);
+            return cv.Cv2.norm(label,bgr||crop,cv.NormTypes.Inf,null)===0;
+        } finally {
+            if(bgr)bgr.dispose();
+            if(crop)crop.dispose();
+            if(label)label.dispose();
+        }
+    }
+    try {
+        return img.width===1920 && img.height===1080 && matches('e',1690) && matches('q',1810);
+    } catch(e) {
+        return false;
+    }
+}
+
 function actOneGroundControlEvidence(rows) {
     var controls=(rows||[]).filter(function(r){return /^(E|Q|Space)$/.test(String(r.text||'').trim())&&r.x>1500&&r.x<1880&&r.y>=990&&r.y<=1045;});
     return controls.some(function(r){return /^(E|Q)$/.test(String(r.text||'').trim());})&&
@@ -1147,6 +1450,23 @@ function actOneMergeMissingLisaParty(fullRows,cropRows) {
     return actOneMergeControlCropRows(fullRows,(cropRows||[]).filter(function(r){
         return missing.indexOf(label(r.text))>=0;
     }),1630,330);
+}
+// The normal screen read sometimes already contains Amber's sole R control.
+// A climbing hint, duplicate R or ordinary skill hint requires the original crop.
+function actOneReadBowControlFromScreen(rows, confirmSight) {
+    var controls = rows.filter(function(r) {
+        return /^(R|E|Q|X|Space)$/.test(r.text.trim()) &&
+            r.x >= 1500 && r.y >= 975 && r.y < 1065;
+    });
+    if (controls.length !== 1 || controls[0].text.trim() !== 'R') return false;
+
+    var key = controls[0];
+    var isHint = key.x >= 1700 && key.x < 1740 && key.y >= 1020 && key.y < 1045;
+    if (!isHint || !actTwoOriginalAccount(rows)) return false;
+
+    // If the optional native read fails, keep the ordinary OCR path.
+    try { return confirmSight() === true; }
+    catch (_) { return false; }
 }
 function actOneNeedsControlCrop(rows) {
     var bottom=(rows||[]).filter(function(r){return /^(X|Space|E|Q)$/.test(String(r.text||'').trim())&&r.x>1500&&r.x<1880&&r.y>=990&&r.y<=1045;});
@@ -1366,6 +1686,10 @@ function namedInteractionKey(rows,request,scene,read) {
         names=['Alfry','Mikhail','Katheryne'];
     else if((request.mission==='dialogue'||request.mission==='navigation')&&typeof request.talkTo==='string'&&request.talkTo)
         names=[request.talkTo];
+    // A guarded turn toward the street needs the selected name too, even though
+    // this navigation request won't talk to anyone. Recover F only beside her label.
+    else if(request.mission==='navigation'&&request.groundHandoff&&request.requireMeasuredGround)
+        names=['Katheryne'];
     else return null;
     var band=rows.filter(r=>r&&r.x>=1080&&r.x<=1500&&r.y>=450&&r.y<=620);
     if(band.some(r=>String(r.text).trim()==='F'&&r.x<=1170))return null;
@@ -2552,7 +2876,7 @@ async function actOneAltClick(target, ops) {
         while(true){var remaining=deadline-ops.now();if(remaining<=0)break;await ops.sleep(Math.min(20,remaining));ops.checkStop();}
     } finally { ops.release(); }
 }
-if (typeof module !== 'undefined' && module.exports) module.exports = { autoCropNeeded:actTwoAutoCropNeeded, indoorSafe:actTwoIndoorSafe, checkDamagedUidLabel:actOneCheckDamagedUidLabel,originalAccount:actTwoOriginalAccount, enterGameTitleFrame:actOneEnterGameTitleFrame, enterGameTarget:actOneEnterGameTarget, enterWorldTarget:actOneEnterWorldTarget, enterGameAuthPrompt:actOneEnterGameAuthPrompt, enterGameUnknownUi:actOneEnterGameUnknownUi, enterGameLoading:actOneEnterGameLoading, windowedGameReady:actOneWindowedGameReady, windowModeDecision:actOneWindowModeDecision, windowedGameChord:actOneWindowedGameChord, objectiveRows: actOneObjectiveRows, enemyBarSize:actOneEnemyBarSize, enemyBarAnchored:actOneEnemyBarAnchored, health:actOneHealth, fullHealthRows:actOneFullHealthRows, corroboratedFullHealth:actOneCorroboratedFullHealth, numericHealthHalves:actOneNumericHealthHalves, dialogueReady:actOneDialogueReady, navigateQuestState:actOneNavigateQuestState, navigateQuestButton:actOneNavigateQuestButton, trackQuestState:actOneTrackQuestState, trackQuestTarget:actOneTrackQuestTarget, altClick:actOneAltClick, mergeControlCropRows:actOneMergeControlCropRows, groundControlEvidence:actOneGroundControlEvidence, needsControlCrop:actOneNeedsControlCrop, glideForwardState:actOneGlideForwardState, glideForward:actOneGlideForward, glideOpenState:actOneGlideOpenState, glideOpen:actOneGlideOpen, aerialBossLabels:actOneAerialBossLabels, aerialBossState:actOneAerialBossState, falconWaypointTarget:actOneFalconWaypointTarget, falconWaypointReady:actOneFalconWaypointReady, fullMapState:actOneFullMapState, navigationMapAnchor:actOneNavigationMapAnchor, acceptNavigationPosition:actOneAcceptNavigationPosition, namedInteractionVisible:actOneNamedInteractionVisible, resolveInteractionObjective:actOneResolveInteractionObjective, shouldReadInteractionCrop:actOneShouldReadInteractionCrop, shouldReadStatueInteractionCrop:actOneShouldReadStatueInteractionCrop, interactionCropF:actOneInteractionCropF, shouldReadWolfOpenDoorCrop:actOneShouldReadWolfOpenDoorCrop, wolfOpenDoorF:actOneWolfOpenDoorF, falconStartTarget:actOneFalconStartTarget, falconPartyTarget:actOneFalconPartyTarget, wolfPartyTarget:actOneWolfPartyTarget, wolfEntryHud:actOneWolfEntryHud, wolfDomainHud:actOneWolfDomainHud, wolfPauseOnlyHud:actOneWolfPauseOnlyHud, wolfDeadTrialPauseOnlyHud:actOneWolfDeadTrialPauseOnlyHud, wolfReviveItemModalVisible:actOneWolfReviveItemModalVisible, wolfReviveEggTarget:actOneWolfReviveEggTarget, wolfExitFlameProof:actOneWolfExitFlameProof, wolfKaeyaSkillReady:actOneWolfKaeyaSkillReady, wolfDefensiveCryoReady:actOneWolfDefensiveCryoReady, wolfAdvanceState:actOneWolfAdvanceState, wolfReturnToEntranceReady:actOneWolfReturnToEntranceReady, falconDomainHud:actOneFalconDomainHud, falconAimHud:actOneFalconAimHud, falconPyroInfo:actOneFalconPyroInfo, falconContinueTarget:actOneFalconContinueTarget, wolfInventoryContinueTarget:actOneWolfInventoryContinueTarget, wolfFoodInventoryReady:actOneWolfFoodInventoryReady, wolfFoodGridReady:actOneWolfFoodGridReady, knownSafeFoodBoundary:actOneKnownSafeFoodBoundary, wolfKaeyaFoodTarget:actOneWolfKaeyaFoodTarget, wolfKaeyaFoodSelected:actOneWolfKaeyaFoodSelected, wolfFeedKaeyaTarget:actOneWolfFeedKaeyaTarget, validateFalconResume:actOneValidateFalconResume, validateWolfResume:actOneValidateWolfResume, wolfEntryProven:actOneWolfEntryProven, wolfEntryProof:actOneWolfEntryProof, wolfLookDelta:actOneWolfLookDelta };
+if (typeof module !== 'undefined' && module.exports) module.exports = { observeAccount:actOneObserveAccount, autoCropNeeded:actTwoAutoCropNeeded, indoorSafe:actTwoIndoorSafe, checkDamagedUidLabel:actOneCheckDamagedUidLabel,originalAccount:actTwoOriginalAccount, enterGameTitleFrame:actOneEnterGameTitleFrame, enterGameTarget:actOneEnterGameTarget, enterWorldTarget:actOneEnterWorldTarget, enterGameAuthPrompt:actOneEnterGameAuthPrompt, enterGameUnknownUi:actOneEnterGameUnknownUi, enterGameLoading:actOneEnterGameLoading, windowedGameReady:actOneWindowedGameReady, windowModeDecision:actOneWindowModeDecision, windowedGameChord:actOneWindowedGameChord, objectiveRows: actOneObjectiveRows, enemyBarSize:actOneEnemyBarSize, enemyBarAnchored:actOneEnemyBarAnchored, health:actOneHealth, fullHealthRows:actOneFullHealthRows, corroboratedFullHealth:actOneCorroboratedFullHealth, numericHealthHalves:actOneNumericHealthHalves, dialogueReady:actOneDialogueReady, navigateQuestState:actOneNavigateQuestState, navigateQuestButton:actOneNavigateQuestButton, trackQuestState:actOneTrackQuestState, trackQuestTarget:actOneTrackQuestTarget, altClick:actOneAltClick, mergeControlCropRows:actOneMergeControlCropRows, groundControlEvidence:actOneGroundControlEvidence, readBowControlFromScreen:actOneReadBowControlFromScreen,needsControlCrop:actOneNeedsControlCrop, glideForwardState:actOneGlideForwardState, glideForward:actOneGlideForward, glideOpenState:actOneGlideOpenState, glideOpen:actOneGlideOpen, aerialBossLabels:actOneAerialBossLabels, aerialBossState:actOneAerialBossState, falconWaypointTarget:actOneFalconWaypointTarget, falconWaypointReady:actOneFalconWaypointReady, fullMapState:actOneFullMapState, navigationMapAnchor:actOneNavigationMapAnchor, acceptNavigationPosition:actOneAcceptNavigationPosition, namedInteractionVisible:actOneNamedInteractionVisible, resolveInteractionObjective:actOneResolveInteractionObjective, shouldReadInteractionCrop:actOneShouldReadInteractionCrop, shouldReadStatueInteractionCrop:actOneShouldReadStatueInteractionCrop, interactionCropF:actOneInteractionCropF, shouldReadWolfOpenDoorCrop:actOneShouldReadWolfOpenDoorCrop, wolfOpenDoorF:actOneWolfOpenDoorF, falconStartTarget:actOneFalconStartTarget, falconPartyTarget:actOneFalconPartyTarget, wolfPartyTarget:actOneWolfPartyTarget, wolfEntryHud:actOneWolfEntryHud, wolfDomainHud:actOneWolfDomainHud, wolfPauseOnlyHud:actOneWolfPauseOnlyHud, wolfDeadTrialPauseOnlyHud:actOneWolfDeadTrialPauseOnlyHud, wolfReviveItemModalVisible:actOneWolfReviveItemModalVisible, wolfReviveEggTarget:actOneWolfReviveEggTarget, wolfExitFlameProof:actOneWolfExitFlameProof, wolfKaeyaSkillReady:actOneWolfKaeyaSkillReady, wolfDefensiveCryoReady:actOneWolfDefensiveCryoReady, wolfAdvanceState:actOneWolfAdvanceState, wolfReturnToEntranceReady:actOneWolfReturnToEntranceReady, falconDomainHud:actOneFalconDomainHud, falconAimHud:actOneFalconAimHud, falconPyroInfo:actOneFalconPyroInfo, falconContinueTarget:actOneFalconContinueTarget, wolfInventoryContinueTarget:actOneWolfInventoryContinueTarget, wolfFoodInventoryReady:actOneWolfFoodInventoryReady, wolfFoodGridReady:actOneWolfFoodGridReady, knownSafeFoodBoundary:actOneKnownSafeFoodBoundary, wolfKaeyaFoodTarget:actOneWolfKaeyaFoodTarget, wolfKaeyaFoodSelected:actOneWolfKaeyaFoodSelected, wolfFeedKaeyaTarget:actOneWolfFeedKaeyaTarget, validateFalconResume:actOneValidateFalconResume, validateWolfResume:actOneValidateWolfResume, wolfEntryProven:actOneWolfEntryProven, wolfEntryProof:actOneWolfEntryProof, wolfLookDelta:actOneWolfLookDelta };
 if (typeof module !== 'undefined' && module.exports) Object.assign(module.exports,{wolfAirPauseOnlyHud:actOneWolfAirPauseOnlyHud,wolfWindRideGroundState:actOneWolfWindRideGroundState,wolfWindRideProof:actOneWolfWindRideProof,wolfGlideState:actOneWolfGlideState});
 if (typeof module !== 'undefined' && module.exports) Object.assign(module.exports,{wolfRecoveryTravelHud:actOneWolfRecoveryTravelHud,wolfBankApproachReady:actOneWolfBankApproachReady,wolfCharacterMenuVisible:actOneWolfCharacterMenuVisible,wolfAmberLevelPanelVisible:actOneWolfAmberLevelPanelVisible});
 
@@ -2686,6 +3010,38 @@ function actOneGpuSteeringDecision(s,c,identity,frame,now,nativeMs,lastConsumed)
         s.steering.holdMs<40 || s.steering.holdMs>250) return 'no_forward_agreement';
     return Math.min(nativeMs,s.steering.holdMs);
 }
+
+// Finish an on-bridge step with the image already read by the walking
+// worker, if it came from the last 250 ms of this exact held input.
+async function actOneTakeWalkingFrame(stream,watch){
+    var step=stream.earlyRead;
+    while(watch.now()<=step.keyUpAt+60){
+        watch.checkStop();
+        var sample=watch.take(stream.frame.session,step.requestId,stream.frame.frameId);
+        if(!sample){await watch.sleep(10);continue;}
+        var accepted=false;
+        try{
+            var at=Number(sample.capturedAt),now=watch.now();
+            step.readyAfterReleaseMs=now-step.keyUpAt;
+            if(Number.isSafeInteger(at))step.renderBeforeReleaseMs=step.keyUpAt-at;
+            if(String(sample.epoch)!==stream.sourceEpoch){step.rejected='capture restarted';return null;}
+            if(!Number.isSafeInteger(at)){step.rejected='missing render time';return null;}
+            if(at<Math.max(step.keyUpAt-250,step.keyDownAt+100)){step.rejected='early render';return null;}
+            if(at>step.keyUpAt){step.rejected='late render';return null;}
+            if(now<step.keyUpAt||now>step.keyUpAt+60){step.rejected='missed decision window';return null;}
+            var hud;
+            try{hud=JSON.parse(sample.hud);}catch(e){step.rejected='unreadable HUD';return null;}
+            if(!hud||!hud.full||!hud.tracker||!Array.isArray(hud.full.rows)||!Array.isArray(hud.tracker.rows)||
+                !Number.isSafeInteger(hud.readAt)||hud.readAt<at||hud.readAt>now){step.rejected='incomplete HUD';return null;}
+            step.capturedAt=at;step.ocrFinishedAt=hud.readAt;
+            step.fullOcrMs=hud.full.elapsedMs;step.trackerOcrMs=hud.tracker.elapsedMs;
+            step.source=String(sample.source);step.epoch=stream.sourceEpoch;
+            accepted=true;return {sample:sample,hud:hud};
+        }finally{if(!accepted)sample.dispose();}
+    }
+    step.rejected='no sample by deadline';
+    return null;
+}
 // Wait for an actual post-release render during the ordinary settling interval.
 // The caller owns a returned frame. Never fall back to pixels from an older epoch.
 async function actOneRenderAfterRelease(stream,step,minDelay,windowMs,watch) {
@@ -2791,7 +3147,8 @@ function createActOneAdapter(sessionId,options) {
         if (before-stamp.capturedAt>1000) return deadline;
         var sample=readSteering(stream.frame,stream.target,stream.nativeMs),s=sample.suggestion,now=Date.now();
         receipt.polls++;
-        var reason=null,previous=receipt.pulses[receipt.pulses.length-1];
+        var pulses=receipt.observedPulses||receipt.pulses;
+        var reason=null,previous=pulses[pulses.length-1];
         if (!stream.sourceEpoch && (typeof sample.result==='number'||sample.result==='no_forward_agreement'))
             stream.sourceEpoch=s.sourceEpoch;
         if (typeof sample.result!=='number') reason=sample.result;
@@ -2808,13 +3165,18 @@ function createActOneAdapter(sessionId,options) {
             receipt.withheldPolls[reason]=(receipt.withheldPolls[reason]||0)+1;
             return deadline;
         }
-        receipt.pulses.push(recordPulse(s,now,horizon));
-        return horizon;
+        pulses.push(recordPulse(s,now,horizon));
+        return stream.observeForwardAdvice?deadline:horizon;
     }
+    var bowControlRequested = false;
+    // Alternate full crop and screen-only reads on verified bow frames.
+    var bowTrial = options && options.bowReadTrial;
     var towerGroundRequested=false,pauseProtectionActive=false,pauseProtectionObserver=null,pauseProtectionKeys=Object.create(null),pauseProtectionLastInputFrame=-1,pauseProtectionLastStatusAt=-Infinity;
+    // Bound to the menu protector and deadline of this particular operation.
+    var pauseImageUsable=null;
     function loadLocalPause(){
         var protector=eval(file.readTextSync('local-pause.js')+'\nActOneLocalPause;');
-        if(!protector||typeof protector.ensure!=='function')throw new Error('Local verified-pause protector is required before unpausing');
+        if(!protector||typeof protector.ensure!=='function'||typeof protector.usableImage!=='function')throw new Error('Local verified-pause protector is required before unpausing');
         return protector;
     }
     function lionLiveContext(o){
@@ -2890,6 +3252,9 @@ function createActOneAdapter(sessionId,options) {
         var proof=null;
         async function pending(info){try{await api.pausePending(info);}catch(e){/* Keep ownership if status persistence fails. */}}
         var protectorStarted=Date.now(),protectorAttempts=0,pauseDeadline=Math.min(Number.isFinite(request.shieldHardDeadline)?request.shieldHardDeadline:Infinity,protectorStarted+18000);
+        pauseImageUsable=function(o,now){
+            return pauseProtectionActive&&now<pauseDeadline&&protector.usableImage(o,now,request.session,true);
+        };
         // Cleanup uses the existing protector deadline, never a renewed normal-healing lease.
         if(request&&request.mission==='questStep'&&request.step==='combatStatueHeal')combatHealDialogue.protectionDeadline=pauseDeadline;
         while(!proof){
@@ -2899,9 +3264,9 @@ function createActOneAdapter(sessionId,options) {
                 exhausted.code='PAUSE_PROTECTION_EXHAUSTED';throw exhausted;
             }
             try{
-                var candidate=await protector.ensure({session:request.session,afterFrameId:afterFrame,initialObservation:protectorAttempts===1?pauseSeed:null,hardDeadlineAt:pauseDeadline,maxWaitMs:request.step==='actTwoShieldPyro'||request.step==='actTwoHideoutAerial'?5000:Math.min(12000,Math.max(5000,pauseDeadline-Date.now()))},api);
+                var candidate=await protector.ensure({requireCaptureStamp:true,session:request.session,afterFrameId:afterFrame,initialObservation:protectorAttempts===1?pauseSeed:null,hardDeadlineAt:pauseDeadline,maxWaitMs:request.step==='actTwoShieldPyro'||request.step==='actTwoHideoutAerial'?5000:Math.min(12000,Math.max(5000,pauseDeadline-Date.now()))},api);
                 if(candidate&&candidate.conversationActive===true&&candidate.session===request.session&&lastObservation&&
-                    candidate.frameId===lastObservation.frameId&&candidate.timestamp===lastObservation.timestamp&&api.pauseDialogueHandoff(lastObservation)){
+                    pauseImageUsable(lastObservation,Date.now())&&candidate.frameId===lastObservation.frameId&&candidate.timestamp===lastObservation.timestamp&&api.pauseDialogueHandoff(lastObservation)){
                     release();pauseProtectionActive=false;
                     events.push({type:'pauseProtectionDialogueHandoff',frameId:lastObservation.frameId,startedAt:Date.now()});
                     result=result||{status:'stopped',reason:operationError};result.pauseVerified=false;result.conversationActive=true;result.frameId=lastObservation.frameId;return result;
@@ -2909,7 +3274,7 @@ function createActOneAdapter(sessionId,options) {
                 var visible=actOneLocalPauseProof(lastObservation,Date.now(),request.session);
                 if(candidate&&candidate.verified===true&&Object.isFrozen(candidate)&&Object.isFrozen(candidate.evidence)&&
                    candidate.session===request.session&&lastObservation&&candidate.pauseFrameId===lastObservation.frameId&&
-                   candidate.timestamp===lastObservation.timestamp&&candidate.pauseFrameId>afterFrame&&visible&&candidate.kind===visible.kind)proof=candidate;
+                   candidate.timestamp===lastObservation.timestamp&&candidate.pauseFrameId>afterFrame&&pauseImageUsable(lastObservation,Date.now())&&visible&&candidate.kind===visible.kind)proof=candidate;
                 else await pending({phase:'pause-proof-invalid',error:'Fresh immutable pause proof did not match the last capture'});
             }catch(e){
                 release();
@@ -3889,9 +4254,11 @@ function createActOneAdapter(sessionId,options) {
     // Queue one extra observation on long, clear forward steps. Begin only
     // schedules work: the release deadline and GPU polling continue as before.
     function sampleForward(stream,receipt,deadline){
-        if(!adviser||adviser.measureMovingFrames!==true||receipt.movingFrame||!stream.sourceEpoch)return;
+        if(!adviser||(adviser.measureMovingFrames!==true&&!stream.onOpenBridge)||receipt.movingFrame||!stream.sourceEpoch)return;
         var now=Date.now(),p=stream.frame.map;
-        if(now-receipt.keyDownAtUnixMs<200||deadline-now<130||deadline-now>250||
+        // The rendered image can predate this request, and Windows can release W a little late.
+        // A shorter lead keeps the actual render within the same 250 ms safety window.
+        if(now-receipt.keyDownAtUnixMs<200||deadline-now<130||deadline-now>185||
             !p||!(Math.hypot(stream.target.x-p.x,stream.target.y-p.y)>=12))return;
         var experiment=receipt.movingFrame={requestedAt:now,queued:false};
         try{
@@ -3943,12 +4310,14 @@ function createActOneAdapter(sessionId,options) {
         try {
             keyDown(key);
             var down=Date.now(), deadline=down+ms,receipt=null;
+            event.downAt=down;
             if (stream) {
                 var baseline=Math.min(down+stream.nativeMs,stream.routeDeadline);
                 receipt=event.gpuSteering={requestId:request.id,frameId:frameId,keyDownAtUnixMs:down,
                     nativeMs:stream.nativeMs,initialMs:ms,nativeDeadlineUnixMs:baseline,polls:0,withheldPolls:{},pulses:[]};
                 heldSteeringReceipt=receipt;
                 deadline=Math.min(deadline,baseline);
+                if(stream.observeForwardAdvice)receipt.observedPulses=[];
                 if(stream.entryPulse && down>=stream.entryPulse.validUntilUnixMs){
                     // STOP/focus checks or the native key dispatch may outlive the original model image.
                     stream.entryDecision.status='rejected';
@@ -3958,7 +4327,7 @@ function createActOneAdapter(sessionId,options) {
                     deadline=baseline;
                 } else if(stream.entryPulse){
                     stream.entryPulse.horizonUnixMs=deadline;
-                    receipt.pulses.push(stream.entryPulse);
+                    (receipt.observedPulses||receipt.pulses).push(stream.entryPulse);
                 }
             }
             while (true) {
@@ -3991,7 +4360,15 @@ function createActOneAdapter(sessionId,options) {
             }
             if(adviser&&adviser.readAfterRelease===true&&stream.sourceEpoch&&receipt.actualHoldMs>=200)
                 receipt.afterRelease=stream.earlyRead={requestId:request.id,compare:adviser.compareStepTiming===true,keyUpAt:receipt.keyUpAtUnixMs};
-            finishForwardSample(stream,receipt);
+            // Leave the queued sample for observe() to collect after
+            // key-up. Never wait for vision while the key is held.
+            if(stream.onOpenBridge&&receipt.movingFrame&&receipt.movingFrame.queued){
+                receipt.duringMovement=stream.earlyRead={
+                    requestId:request.id,duringMovement:true,keyDownAt:down,keyUpAt:receipt.keyUpAtUnixMs
+                };
+            }else{
+                finishForwardSample(stream,receipt);
+            }
             return receipt.actualHoldMs;
         }
     }
@@ -4917,6 +5294,8 @@ function createActOneAdapter(sessionId,options) {
         inventoryUiOnlyV1: function () {return inventoryUiOnly;},
         // A new waypoint or a terminal return revokes every context published for the previous one.
         gpuAdviserUid: adviser ? adviser.expectedUid : null,
+        overlapBridgeReads:!!adviser && adviser.overlapBridgeReads===true,
+        cameraPixelsPerDegree: adviser && adviser.cameraPixelsPerDegree,
         gpuAdviserStopped: function (frame,reason) {
             if (adviser) events.push({type:'gpuSteeringDecision',status:'rejected',reason:'native_navigation_stop',
                 frameId:frame&&frame.frameId,nativeReason:reason,startedAt:Date.now()});
@@ -4945,6 +5324,19 @@ function createActOneAdapter(sessionId,options) {
                 capturedAtUnixMs:accepted?suggestion.capturedAtUnixMs:undefined,
                 publishedAtUnixMs:accepted?suggestion.publishedAtUnixMs:undefined,decidedAtUnixMs:decidedAt});
             if(stream && accepted)stream.entryDecision=events[events.length-1];
+            if(adviser && adviser.observeForwardAdvice===true){
+                // Still validate the model output and link it to the input frame. A proposed
+                // duration in this trial must not be counted as an applied control.
+                if(stream)stream.observeForwardAdvice=true;
+                var decision=events[events.length-1];
+                decision.observeForwardAdvice=true;
+                if(accepted){
+                    decision.status='observed';
+                    decision.proposedMs=result;
+                    decision.holdMs=nativeMs;
+                }
+                return nativeMs;
+            }
             return accepted?result:nativeMs;
         },
         setHeartbeat: function (callback) {heartbeat=callback;},
@@ -4967,7 +5359,7 @@ function createActOneAdapter(sessionId,options) {
                 if(first&&first.map==='Teyvat'&&Number.isFinite(first.x)&&Number.isFinite(first.y))this.setGpuAdviserWaypoint(first);
                 else if(adviserTarget)this.setGpuAdviserWaypoint(null);
             }
-            pauseProtectionActive=false;pauseProtectionObserver=null;pauseProtectionKeys=Object.create(null);pauseProtectionLastInputFrame=-1;pauseProtectionLastStatusAt=-Infinity;
+            pauseProtectionActive=false;pauseProtectionObserver=null;pauseImageUsable=null;pauseProtectionKeys=Object.create(null);pauseProtectionLastInputFrame=-1;pauseProtectionLastStatusAt=-Infinity;
             lionFieldState={closed:false,selected:false,fought:false,returnedAmber:false,paused:false,lastInputFrame:-1,observer:null,chartedProbePending:false,chartedProbeAnchor:null,climbReleaseArmed:false,climbReleaseAttempted:false};
             lisaRecoveryState={closed:false,mapOpened:false,teleported:false,lastInputFrame:-1,observer:null};
             combatRetreatState={warmed:false,closed:false,mapOpened:false,teleported:false,lastInputFrame:-1,deadline:Number(value.createdAt)+90000,seal:null};
@@ -5453,6 +5845,18 @@ function createActOneAdapter(sessionId,options) {
             function campEntry(o){return towerCandidate(o)||closeKaeyaTargets(o).length>0||tower&&tower.closeTargets(o,towerContext,'Amber').length>0;}
             function towerBars(o){var b=tower&&tower.bar(o);return b?[b]:[];}
             async function observeTower(){towerGroundRequested=true;try{return await observe();}finally{towerGroundRequested=false;}}
+            // Check the bow stance on a fresh view without saving a PNG or running OCR.
+            function readBowSight(){
+                var img=captureGameRegion();
+                try{
+                    return {sight:questFrames.isBowSightVisible(img.srcMat),bars:bowAimBars(img)};
+                }finally{dispose(img);}
+            }
+            async function observeBow() {
+                bowControlRequested = !!bowTrial && !!adviser && adviser.compareBowControls === true;
+                try { return await observeTower(); }
+                finally { bowControlRequested = false; }
+            }
             var acquisition=eval(file.readTextSync('act-two-combat-acquisition.js')+'\nActTwoCombatAcquisition;'),ambushWitness=null,defenseParam=null,acquisitionImage=null,acquisitionImageAt=null;
             if(group&&!finishing){
                 for(var wf=initial.frameId-1;wf>Math.max(0,initial.frameId-32);wf--){
@@ -5581,6 +5985,7 @@ function createActOneAdapter(sessionId,options) {
                         encounterDeadline:Number.isInteger(request.deadlineMs)?request.createdAt+request.deadlineMs:undefined,
                         now:Date.now,checkStop:checkStop,eligible:eligible,sleep:sleep,
                         observe:tower.firingLane(current.map,9)?observeTower:observe,run:runChunk,closeTargets:closeKaeyaTargets,
+                        needsRepeat:tower.needsRepeat,repeatedMelee:(a,b)=>tower.repeatedMelee(a,b,towerContext),
                         actionId:function(index){return request.id+':rotation:'+index;},
                         towerCandidate:towerCandidate,
                         runTower:function(o,index,deadline,followLabel){return tower.run(o,index,{now:Date.now,session:request.session,original:original,aimed:true,
@@ -5605,10 +6010,24 @@ function createActOneAdapter(sessionId,options) {
                                 if(result.beforeFrameId===undefined){result.beforeFrameId=frame.frameId;result.beforeHealth=frame.hud.health;result.beforeBars=towerBars(frame);}
                                 try{
                                     var volley=await tower.aimedVolley(frame,{now:Date.now,deadline:deadline,session:request.session,
-                                        original:original,checkStop:checkStop,sleep:sleep,observe:observeTower,
+                                        original:original,checkStop:checkStop,sleep:sleep,observe:observeBow,
                                         key:function(k,f){checkStop();ready();return boundedKey(k,60,f.frameId);},
                                         look:function(x,y,f){checkStop();ready();events.push({type:'towerBowAim',dx:x,dy:y,frameId:f.frameId,startedAt:Date.now()});moveMouseBy(x,y);},
-                                        shoot:async function(f){checkStop();ready();await boundedKey('VK_LBUTTON',60,f.frameId);event.finishedAt=Date.now();}
+                                        shoot:async function(f,target){
+                                            checkStop();ready();
+                                            if(adviser && adviser.checkBowRelease===true){
+                                                var sent=await tower.tryRelease(f,target,{
+                                                    now:Date.now,deadline:deadline,readSight:readBowSight,
+                                                    checkStop:function(){checkStop();ready();},
+                                                    record:function(check){events.push(check);},
+                                                    pressMouse:function(guard){return boundedKey('VK_LBUTTON',60,f.frameId,guard);}
+                                                });
+                                                if(!sent)return false;
+                                            }else{
+                                                await boundedKey('VK_LBUTTON',60,f.frameId);
+                                            }
+                                            event.finishedAt=Date.now();
+                                        }
                                     });
                                     event.nativeReturned=volley.nativeReturned;return volley;
                                 }finally{if(!event.finishedAt)event.finishedAt=Date.now();}
@@ -5636,6 +6055,7 @@ function createActOneAdapter(sessionId,options) {
                     result.completedRotations=fieldBatch.turns.filter(function(t){return t.nativeReturned===true;}).length;
                     result.sequenceStartedAt=fieldBatch.startedAt;result.sequenceDeadline=fieldBatch.deadline;result.sequenceFinishedAt=fieldBatch.finishedAt;
                     result.reacquisition=fieldBatch.reacquisition;result.approachBudget=fieldBatch.approachBudget;
+                    if(fieldBatch.guardHandoff)result.towerGuardHandoff=fieldBatch.guardHandoff;
                     if(fieldBatch.towerResult){result.gateTower=fieldBatch.towerResult;
                         result.damageConfirmed=result.gateTower.assessment==='damage';result.defeatConfirmed=result.gateTower.assessment==='defeat';}
                     result.reason=fieldBatch.reason;if(fieldBatch.error)error=fieldBatch.error;
@@ -7841,7 +8261,12 @@ function createActOneAdapter(sessionId,options) {
                     fieldFrameId:arrived?current.frameId:null,fieldPosition:arrived?current.map:null,fieldHealth:arrived?current.hud.health:null,
                     nativeTeleportMs:event.finishedAt-event.startedAt};
             }catch(e){operationError=String(e&&e.message||e);}
-            if(attempted)return await finishWithLocalPause(protector,this,initial,observe,lastInputFrame,result,operationError);
+            if(attempted){
+                // The receipt already carries the verified landing pose. The final menu
+                // uses HUD controls and menu text. Its disappearing minimap has no usable pose.
+                var pauseView=arrived&&(gate||city)?function(){return observe({pauseAfterLanding:true});}:observe;
+                return await finishWithLocalPause(protector,this,initial,pauseView,lastInputFrame,result,operationError);
+            }
             if(inventoryTeleport&&operationError){inventoryRefusal.reason=operationError;return inventoryRefusal;}
             return result;
         },
@@ -8387,14 +8812,19 @@ function createActOneAdapter(sessionId,options) {
         pauseInputReady: function(o){
             ready();return !!(pauseProtectionActive&&request&&o&&lastObservation&&o.session===request.session&&
                 o.frameId===lastObservation.frameId&&o.timestamp===lastObservation.timestamp&&o.frameId>pauseProtectionLastInputFrame&&
-                actOneLocalPauseInputReady(o,Date.now(),request.session));
+                pauseImageUsable&&pauseImageUsable(o,Date.now())&&actOneLocalPauseInputReady(o,Date.now(),request.session));
         },
         pauseKey: async function(o,key){
             if(['VK_B','VK_J','VK_ESCAPE'].indexOf(key)<0||pauseProtectionKeys[key]||!this.pauseInputReady(o))
                 throw new Error('Fresh pinned active-game HUD and unused pause-only key required');
             pauseProtectionKeys[key]=true;pauseProtectionLastInputFrame=o.frameId;
             var event={type:'pauseProtectionKey',key:key,durationMs:60,frameId:o.frameId,startedAt:Date.now()};events.push(event);
-            try{await boundedKey(key,60,o.frameId);}finally{event.finishedAt=Date.now();}
+            // Stop and key-up can block. Recheck the exposure at the actual key-down.
+            function guard(){
+                if(!lastObservation||lastObservation.frameId!==o.frameId||!pauseImageUsable(o,Date.now()))
+                    throw new Error('Pause key requires a current game image');
+            }
+            try{await boundedKey(key,60,o.frameId,guard);}finally{event.finishedAt=Date.now();}
         },
         pauseRecoverFocus: async function(){
             if(!pauseProtectionActive)throw new Error('Local pause protection is not armed');
@@ -10727,10 +11157,10 @@ function createActOneAdapter(sessionId,options) {
             var row = matches[0]; events.push({ type: 'dialogueChoice', label: label, frameId: lastObservation.frameId, startedAt: Date.now() });
             click(Math.round(row.x + row.width / 2), Math.round(row.y + row.height / 2));
         },
-        // Use Genshin's own camera reset once before approaching the tower.
-        resetGateView: function(o,sourceGuard) {
+        // Use Genshin's own camera reset to leave the gate or restore pitch outside the Guild.
+        resetCamera: function(o,sourceGuard,street) {
             requireWaypointView(o,sourceGuard);
-            var event={type:'gateViewReset',button:'middle',frameId:o.frameId,startedAt:Date.now(),completed:false};
+            var event={type:street==='guild'?'guildViewReset':'gateViewReset',button:'middle',frameId:o.frameId,startedAt:Date.now(),completed:false};
             events.push(event);
             try {
                 middleButtonClick();
@@ -10761,15 +11191,24 @@ function createActOneAdapter(sessionId,options) {
             moveMouseBy(0,dy);
         },
         headingAfterTurn: headingAfterTurn,
-        rotate: function (dx,sourceGuard) {
+        rotate: function (dx,sourceGuard,waypointSource,showPaving) {
             checkStop(); if (!Number.isInteger(dx) || Math.abs(dx) > 750) throw new Error('Invalid rotation');
             if(lisaNavigationRequest()){
                 if(!lisaNavigationInputReady(lastObservation))throw new Error('Fresh protected Lisa navigation field required before rotation');
                 lisaNavigationState.lastInputFrame=lastObservation.frameId;
             }
-            if(sourceGuard)sourceGuard();
+            if(waypointSource!==undefined)requireWaypointView(waypointSource,sourceGuard);
+            else if(sourceGuard)sourceGuard();
+            var dy=0;
+            if(showPaving===true){
+                if(!waypointSource||request?.lookTowardGuildExit!==true||request.lookAcrossGuildStreet||request.lookTowardTowerRoad)
+                    throw new Error('Paving view requires a current Guild exit turn');
+                // In Mondstadt this pitch moved a nearby stall above the tracker, from row 507 to 190.
+                dy=1100;
+            }
             lastTurn={type:'rotate',dx:dx,frameId:lastObservation&&lastObservation.frameId,startedAt:Date.now()};
-            events.push(lastTurn);moveMouseBy(dx,0);
+            if(dy)lastTurn.dy=dy;
+            events.push(lastTurn);moveMouseBy(dx,dy);
         },
         // A measured sideways step on a surveyed street. Recheck the scene after
         // any blocking stop / key-release work and always record the source frame.
@@ -10851,19 +11290,28 @@ function createActOneAdapter(sessionId,options) {
             } else ready();
             enemyBarDiagnostic=null;ocrPrimitiveMs=0;ocrReadCount=0;
             var groundEnemyRequested=actOneRequestsGroundObservation(request,inventoryUiOnly,pauseProtectionActive||towerGroundRequested,frame);
-            var released=null,earlyPose=null,sourceWaitMs;
+            var released=null,walkingHud=null,earlyPose=null,sourceWaitMs;
             if(afterWalk&&afterWalk.earlyRead){
                 var step=afterWalk.earlyRead;
-                if(!adviser||adviser.readAfterRelease!==true||request.mission!=='navigation'||
+                if(!adviser||!(step.duringMovement ? adviser.overlapBridgeReads===true&&afterWalk.onOpenBridge : adviser.readAfterRelease===true)||
+                    request.mission!=='navigation'||
                     request.session!==session||step.requestId!==request.id||
                     afterWalk.frame.session!==session||afterWalk.frame.frameId+1!==frame)
                     throw new Error('Wrong walk for post-release image');
                 if(!adviser.exactFieldShadow){
                     var started=Date.now();
-                    released=await actOneRenderAfterRelease(afterWalk,step,60,140,{
-                        now:Date.now,sleep:sleep,checkStop:checkStop,
-                        capture:(s,e,t)=>questFrames.walking.captureAfter(s,e,t)
-                    });
+                    if(step.duringMovement){
+                        var stride=await actOneTakeWalkingFrame(afterWalk,{
+                            now:Date.now,sleep:sleep,checkStop:checkStop,
+                            take:(s,id,f)=>questFrames.walking.tryTake(s,id,f)
+                        });
+                        if(stride){released=stride.sample;walkingHud=stride.hud;}
+                    }else{
+                        released=await actOneRenderAfterRelease(afterWalk,step,60,140,{
+                            now:Date.now,sleep:sleep,checkStop:checkStop,
+                            capture:(s,e,t)=>questFrames.walking.captureAfter(s,e,t)
+                        });
+                    }
                     sourceWaitMs=Date.now()-started;
                     if(released){
                         let mapStart=Date.now();
@@ -10875,6 +11323,7 @@ function createActOneAdapter(sessionId,options) {
                             step.earlyMapMs=Date.now()-mapStart;
                             if(!earlyPose){
                                 step.geometryRejected=true;
+                                walkingHud=null;
                                 released.dispose();
                                 released=null;
                             }
@@ -10893,7 +11342,10 @@ function createActOneAdapter(sessionId,options) {
             var t0 = Date.now(), img = captureGameRegion(), captureMs = Date.now() - t0;
             if(released){
                 t0=step.capturedAt;
-                captureMs=Date.now()-t0-step.earlyMapMs;
+                if(step.duringMovement){
+                    step.ageWhenBorrowedMs=Date.now()-t0-step.earlyMapMs;
+                    captureMs=sourceWaitMs;
+                }else captureMs=Date.now()-t0-step.earlyMapMs;
             }
             var sameFrame=false,heading=earlyPose?earlyPose.heading:undefined,templateMapSource=null;
             try { sameFrame=genshin.supportsCapturedMiniMap===true; }
@@ -10922,16 +11374,30 @@ function createActOneAdapter(sessionId,options) {
                     // can encode while this thread recognizes the same immutable frame.
                     var schedule0=Date.now();
                     var timedWrite=typeof file.writeImageWithTimingAsync==='function';
-                    var writeTask=timedWrite?file.writeImageWithTimingAsync(png,img.srcMat):file.writeImageAsync(png,img.srcMat);
+                    var compareWrites=timedWrite&&adviser&&adviser.compareImageWrites===true&&
+                        typeof file.compareImageWritesAsync==='function';
+                    var writeTask;
+                    if(walkingHud&&timedWrite&&!compareWrites&&typeof file.writeWalkingFrameAsync==='function'){
+                        // Native reader encoded the original pixels while it recognized this HUD.
+                        // Keep these times separate. They precede the actual file write below.
+                        step.encodeMs=Math.round(released.encodeMs);
+                        step.encodeWaitMs=Math.round(released.encodeWaitMs);
+                        writeTask=file.writeWalkingFrameAsync(png,released);
+                    }else{
+                        writeTask=compareWrites?file.compareImageWritesAsync(png,img.srcMat):
+                            timedWrite?file.writeImageWithTimingAsync(png,img.srcMat):file.writeImageAsync(png,img.srcMat);
+                    }
                     pngPending=Promise.resolve(writeTask).then(function(reply){
                         if(!timedWrite)return {saved:reply===true};
                         var measured=JSON.parse(reply);
-                        return {saved:measured.saved===true,elapsedMs:measured.elapsedMs};
+                        return {saved:measured.saved===true,elapsedMs:measured.elapsedMs,retention:measured.retention};
                     }).catch(error=>({saved:false,error:String(error&&error.message||error)}));
                     pngScheduleMs=Date.now()-schedule0;pngWriteMode='overlapped';
                 }
-                var o0 = Date.now(), rows = actOneCanonicalUidRows(actOneJoinStatueGuide(readRows(img, 0, 0, 1920, 1080)));
+                var o0 = Date.now(), rows = actOneCanonicalUidRows(actOneJoinStatueGuide(
+                    walkingHud ? walkingHud.full.rows : readRows(img, 0, 0, 1920, 1080)));
                 rows=actOneGuildAuto(rows,(x,y,w,h)=>scaledRows(img,x,y,w,h));
+                rows=actOneGuildExitLabel(rows,(x,y,w,h)=>scaledRows(img,x,y,w,h));
                 rows=actOneNamedMenuMarker(rows,request,()=>scaledRows(img,1175,600,85,240));
                 if(request&&request.step==='actTwoCooking'){
                     rows=actOneMergeControlCropRows(rows,scaledRows(img,1310,120,490,110),1310,120);
@@ -10969,7 +11435,7 @@ function createActOneAdapter(sessionId,options) {
                 var health0 = Date.now(), healthRead = readHealth(img, rows), healthRows = healthRead.rows;
                 var healthOcrMs = Date.now() - health0, objective0 = Date.now();
                 var reusedObjectiveRows = actOneObjectiveRows(rows, request && request.objective);
-                var objectiveRows = reusedObjectiveRows || readRows(img, 65, 230, 630, 85);
+                var objectiveRows = walkingHud ? walkingHud.tracker.rows : reusedObjectiveRows || readRows(img, 65, 230, 630, 85);
                 if(request&&request.mission==='navigation'&&request.objective==='Talk to Kaeya'&&
                    !objectiveRows.some(function(r){return String(r.text).replace(/\s/g,'')==='TalktoKaeya';})&&actOneHealth(healthRows)){
                     // White tracked text overlaps cyan NPC labels at Good Hunter.
@@ -11005,6 +11471,9 @@ function createActOneAdapter(sessionId,options) {
                     var mp,regionalObservation=false;
                     if(request&&request.step==='actTwoField'){try{regionalObservation=actTwoRegionalObservationPlan(request,JSON.parse(file.readTextSync('act-two-field-request.json')));}catch(regionalReadError){regionalObservation=false;}}
                     if(inventoryUiOnly){mapDiagnostic={reason:'Inventory UI-only v1: map and orientation deliberately omitted',mode:'inventory-ui-only-v1'};}
+                    else if(afterWalk&&afterWalk.pauseAfterLanding===true&&pauseProtectionActive){
+                        mapDiagnostic={mode:'pause-after-landing',reason:'Landing verified; checking for menu only'};
+                    }
                     else if(combatRetreatObservation){mapDiagnostic={reason:'Fixed combat retreat: localization omitted before verified arrival',mode:'combat-statue-retreat-v1'};}
                     else if(combatHealObservation){mapDiagnostic={reason:'Current-party Statue healer: only qualified local approach uses localization',mode:'combat-statue-heal-v1'};}
                     else if(request&&request.mission==='questStep'&&request.step==='statueBlessingOpen') {
@@ -11059,16 +11528,15 @@ function createActOneAdapter(sessionId,options) {
                 var journal = rows.some(function (r) { return /^In Progress$/i.test(r.text.trim()) && r.y < 100; });
                 var bigMap = !journal && ((inventoryUiOnly||combatRetreatObservation||combatHealObservation) ? actOneInventoryUiBigMap(rows) :
                     !pos && (/Exploration Progress|Starfell Valley/.test(text) || actOneFullMapState(rows)));
-                if(request&&request.mission==='observe'){
-                    var uidOcrStarted=Date.now();
-                    var uidCrop=function(x,y,w,h){return scaledRows(img,x,y,w,h);};
-                    if(bigMap&&!pos)
-                        rows=actOneObserveRegionalMapRows(request,rows,bigMap,pos,uidCrop);
-                    else if(groundEnemyRequested&&pos&&hp&&!auto&&!journal)
-                        // Bright paving stones can hide the account line from full-frame OCR.
-                        rows=actOneMissingUidCrop(rows,240,uidCrop);
-                    fullOcrMs+=Date.now()-uidOcrStarted;
-                }
+                var uidOcrStarted=Date.now(),readCorner=false;
+                rows=actOneObserveAccount(request,rows,bigMap,pos,
+                    groundEnemyRequested&&pos&&hp&&!auto&&!journal,
+                    function(x,y,w,h){
+                        readCorner=true;
+                        return scaledRows(img,x,y,w,h);
+                    });
+                var uidCropMs=readCorner?Date.now()-uidOcrStarted:null;
+                if(readCorner)fullOcrMs+=uidCropMs;
                 var acquired = /Obtained New Character/.test(text) && /Click anywhere in the blank area to continue/.test(text) ? rows.filter(function(r) { return ['Amber','Kaeya','Lisa'].indexOf(r.text.trim()) >= 0 && r.x < 500 && r.y > 500 && r.y < 700; }) : [];
                 var tutorialStep = /Press 2 to switch to Amber/i.test(text) && /Use Amber to defeat the airborne/i.test(text) ? 'switchAmber' : null;
                 if(actOneWagnerChoiceTutorial(rows))tutorialStep='wagnerChoice';
@@ -11096,15 +11564,37 @@ function createActOneAdapter(sessionId,options) {
                     dialogueReady:actOneDialogueReady(rows,choice),choice:auto&&choice,objectiveChanged:/objective updated|quest completed/i.test(text)})) tutorialStep='glideForward';
                 if(!tutorialStep&&actOneGlideOpenState(rows,pos,hp,{world:safeWorldCandidate,auto:auto,journal:journal,bigMap:bigMap,
                     dialogueReady:actOneDialogueReady(rows,choice),choice:auto&&choice,objectiveChanged:/objective updated|quest completed/i.test(text)})) tutorialStep='glideOpen';
-                var controlOcrMs=0;
+                var controlOcrMs=0, bowControlSource;
                 var windriseControlRequest=request&&request.mission==='questStep'&&['windriseReveal','lionFieldCombat','lionFieldProbe','lisaStatueRecovery','lisaVisualMove','lisaGlide','lisaCloseThreat'].indexOf(request.step)>=0&&
                     objectiveRows.some(function(r){return actOneLisaObjective(r.text);});
                 var indoorControlRequest=actTwoIndoorControlCandidate(request,rows,hp,{auto:auto,journal:journal,bigMap:bigMap,choice:choice,dialogueReady:actOneDialogueReady(rows,choice),tutorialStep:tutorialStep},objectiveRows);
                 if((pos||inventoryUiOnly||combatRetreatObservation||combatHealObservation||regionalObservation||indoorControlRequest||(request&&request.mission==='questStep'&&/^(falcon|wolf)/.test(request.step))||windriseControlRequest||recoverWolfSafe||recoverWolfFoodDomainRequest)&&hp&&!auto&&!journal&&!bigMap&&!(auto&&choice)&&!tutorialStep&&
                    (!request||request.mission!=='recover'||recoverWolfSafe||recoverStatuePanelRequest)&&actOneNeedsControlCrop(rows)) {
-                    var control0=Date.now(),controlLocal=scaledRows(img,1520,985,390,80);
-                    rows=actOneMergeControlCropRows(rows,controlLocal,1520,985);
-                    controlOcrMs=Date.now()-control0;ocrMs=Date.now()-o0;
+                    var control0 = Date.now();
+                    var cropOptional = bowControlRequested && !bowTrial.disabled && actOneReadBowControlFromScreen(rows, function() {
+                        return typeof questFrames !== 'undefined' && questFrames &&
+                            typeof questFrames.isBowSightVisible === 'function' &&
+                            questFrames.isBowSightVisible(img.srcMat);
+                    });
+                    var fromScreen = cropOptional && ++bowTrial.candidates % 2 === 0;
+                    if (!fromScreen) {
+                        var controlLocal = scaledRows(img, 1520, 985, 390, 80);
+                        rows = actOneMergeControlCropRows(rows, controlLocal, 1520, 985);
+                    }
+                    if (bowControlRequested) {
+                        if (bowTrial.disabled) bowControlSource = 'disabled';
+                        else if (fromScreen) bowControlSource = 'screen';
+                        else bowControlSource = cropOptional ? 'comparison' : 'crop';
+                        // Check the comparison frame again after merging the enlarged crop.
+                        // On any disagreement keep normal OCR for the rest of this run.
+                        if (cropOptional && !fromScreen &&
+                            !actOneReadBowControlFromScreen(rows, function() { return true; })) {
+                            bowControlSource = 'mismatch';
+                            bowTrial.disabled = true;
+                        }
+                    }
+                    controlOcrMs = Date.now() - control0;
+                    ocrMs = Date.now() - o0;
                 }
                 // The enlarged control strip can be the first place a damaged UID label appears.
                 rows=actOneCheckDamagedUidLabel(rows,(x,y,w,h)=>scaledRows(img,x,y,w,h));
@@ -11484,6 +11974,18 @@ function createActOneAdapter(sessionId,options) {
                                             hud.hostileDirectionArrow=joined.arrow;
                                         }
                                     }
+                                    // Collect extra evidence only at the desk. Other scenes pay no
+                                    // additional image cost. Preserve the candidate in the scan.
+                                    if(!hud.hostileDirectionArrow&&pos.map==='Teyvat'&&
+                                       Math.hypot(pos.x+913.51,pos.y-2232.67)<=2&&parts.length<=64){
+                                        enemyBarDiagnostic.fieldCandidates=parts.map(function(c){
+                                            var window=actOneGuildRoofWindow(img,c,dispose);
+                                            if(!window)return c;
+                                            return Object.assign({},c,{guildRoof:Object.assign({
+                                                session:session,frameId:frame,capturedAt:t0
+                                            },window)});
+                                        });
+                                    }
                                 }catch(arrowError){/* An unreadable marker grants no camera action. */}
                             }
                         }catch(groundEnemyError){
@@ -11505,21 +12007,29 @@ function createActOneAdapter(sessionId,options) {
                 // This is neither compositor acquisition time nor evidence of physical input delivery.
                 if(towerGroundRequested)hud.bowAimBars=bowAimBars(img);
                 hud.captureStamp = { session: session, frameId: frame, capturedAt: t0, source: 'game-capture-start' };
+                // If both map matching and control OCR failed, the visible skill labels
+                // can qualify this frame for a retry at rest. Leave groundControls as read.
+                if(groundEnemyRequested && request && request.mission==='navigation' && request.groundHandoff &&
+                    !trackQuest && !pos && hud.groundControls===false &&
+                    hud.enemyBarObservation && hud.enemyBarObservation.state==='unavailable' &&
+                    actOneSeesSkillLabels(img))hud.skillLabelStamp=Object.assign({},hud.captureStamp);
                 if(groundEnemyRequested&&actTwoCampLevelLabel(objectiveRows,pos,hud.enemyBarObservation,
                     hud.hostileDirectionArrow,hud.enemyBarDiagnostic&&hud.enemyBarDiagnostic.fieldCandidates)){
                     hud.groundObjectiveIgnored=objectiveRows;
                     hud.objectives=[];
                 }
+                checkTrackerLandmarks(img,request,hud,pos,objectiveRows,rows,dispose);
                 lastObservation = { session: session, frameId: frame, timestamp: Date.now(), capturedAt: t0, screenshotPath: png, ocr: rows, map: trackQuest ? null : pos, mapDiagnostic:mapDiagnostic, hud: hud,
                     // ocrMs is a legacy cumulative window and can overlap later PNG/map work on fallback paths.
                     // ocrFindMultiMs times only OCR findMulti calls; it excludes image preparation and postprocessing.
                     // With overlap, pngWriteMs counts only copy/schedule plus the final wait,
                     // not background encoding time hidden behind recognition.
-                    timings: { mapDiagnostic:mapDiagnostic, captureMs: captureMs, ocrMs: ocrMs, ocrFindMultiMs:ocrPrimitiveMs, ocrReadCount:ocrReadCount, fullOcrMs: fullOcrMs, reviveStockOcrMs:reviveStockOcrMs, healthOcrMs: healthOcrMs, objectiveOcrMs: objectiveOcrMs, controlOcrMs:controlOcrMs, cooldownOcrMs:cooldownOcrMs, spikeSurfaceMs:spikeSurfaceMs, levelPanelOcrMs:levelPanelOcrMs, interactionOcrMs:interactionOcrMs, objectiveSource: reusedObjectiveRows ? 'fullFrame' : 'crop', pngWriteMs: pngMs, pngWriteMode:pngWriteMode, pngScheduleMs:pngScheduleMs, pngWaitMs:pngWaitMs, mapMs: mapMs, templateMapSource: templateMapSource, totalMs: Date.now() - t0 } };
+                    timings: { mapDiagnostic:mapDiagnostic, captureMs: captureMs, ocrMs: ocrMs, ocrFindMultiMs:ocrPrimitiveMs, ocrReadCount:ocrReadCount, fullOcrMs: fullOcrMs, uidCropMs:uidCropMs, reviveStockOcrMs:reviveStockOcrMs, healthOcrMs: healthOcrMs, objectiveOcrMs: objectiveOcrMs, controlOcrMs:controlOcrMs, bowControlSource:bowControlSource, cooldownOcrMs:cooldownOcrMs, spikeSurfaceMs:spikeSurfaceMs, levelPanelOcrMs:levelPanelOcrMs, interactionOcrMs:interactionOcrMs, objectiveSource: walkingHud ? 'walkingCrop' : reusedObjectiveRows ? 'fullFrame' : 'crop', pngWriteMs: pngMs, pngWriteMode:pngWriteMode, pngScheduleMs:pngScheduleMs, pngWaitMs:pngWaitMs, mapMs: mapMs, templateMapSource: templateMapSource, totalMs: Date.now() - t0 } };
                 if(pngResult&&pngResult.elapsedMs)lastObservation.timings.screenshotMs=pngResult.elapsedMs;
+                if(pngResult&&pngResult.retention)lastObservation.timings.retention=pngResult.retention;
                 if(released){
                     step.sourceWaitMs=sourceWaitMs;
-                    lastObservation.timings.afterRelease=Object.assign({},step);
+                    lastObservation.timings[step.duringMovement?'duringMovement':'afterRelease']=Object.assign({},step);
                 }
                 if(inventoryUiOnly) {
                     lastObservation.uiObservation={version:1,kind:'inventory-ui-only-v1',

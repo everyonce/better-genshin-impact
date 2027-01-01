@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Service.ExternalControl;
+using BetterGenshinImpact.Service.GameHosting;
 
 namespace BetterGenshinImpact.UnitTest.ServiceTests.ExternalControl;
 
@@ -29,7 +30,7 @@ public class ExternalControlPipeSmokeTests
         await using var server = (NamedPipeServerStream)(createServer.Invoke(null, [pipeName, sid])
                                                         ?? throw new InvalidOperationException("Pipe factory returned null."));
 
-        var service = new ExternalControlService(null!, null!, null!);
+        var service = new ExternalControlService(new WorkerActivity(), null!, null!, null!);
         typeof(ExternalControlService)
             .GetField("_userSid", BindingFlags.NonPublic | BindingFlags.Instance)!
             .SetValue(service, sid);

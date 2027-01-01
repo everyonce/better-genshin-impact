@@ -45,4 +45,7 @@ public class UpdateService : IUpdateService
                 $"Download English builds from {EnglishReleasesUrl}\n\nThe release page could not be opened: {exception.Message}");
         }
     }
+
+    /// <summary>The portable build has no release feed. Report the installed version without making a network request.</summary>
+    public Task<string> GetLatestStableVersionAsync() => Task.FromResult(string.Empty);
 }

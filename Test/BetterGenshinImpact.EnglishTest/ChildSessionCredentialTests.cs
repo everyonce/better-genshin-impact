@@ -3,7 +3,9 @@ using System.Reflection;
 using System.Security.Principal;
 using System.Runtime.InteropServices;
 using System.Runtime.ExceptionServices;
-using System.Windows.Controls;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Service.ChildSession;
 using BetterGenshinImpact.View.Controls.ChildSession;
@@ -152,18 +154,32 @@ public sealed class ChildSessionCredentialTests
         Assert.ThrowsAny<ArgumentException>(() => ChildSessionCredentials.Save(user, password));
     }
 
-    [Fact]
-    public void PasswordEditorStartsEmptyAndClearsOnClose()
+    /// <summary>
+    /// Migrate each installation's existing choice without probing Credential Manager.
+    /// A verified login makes the ordinary save and forget controls read-only.
+    /// </summary>
+    [Theory]
+    [InlineData("{}", ChildSessionCredentialStore.TargetName, true)]
+    [InlineData("""{"requiresPassword":false}""", ChildSessionCredentialStore.TargetName, true)]
+    [InlineData("""{"useSavedWindowsSignIn":false}""", ChildSessionCredentials.TargetName, false)]
+    [InlineData("""{"useSavedWindowsSignIn":true}""", ChildSessionCredentials.TargetName, true)]
+    [InlineData("""{"useDesktopCloneCredential":false,"useSavedWindowsSignIn":true}""", ChildSessionCredentialStore.TargetName, true)]
+    [InlineData("""{"useVerifiedWindowsSignIn":true,"useSavedWindowsSignIn":false}""", null, false)]
+    [InlineData("""{"useVerifiedWindowsSignIn":true,"useDesktopCloneCredential":false}""", null, true)]
+    public void ExistingInstallationKeepsItsEntry(string desktop, string? expected, bool autoUse)
     {
-        OnStaThread(() =>
-        {
-            var dialog = new ChildSessionCredentialsWindow();
-            var passwordBox = Assert.IsType<PasswordBox>(dialog.FindName("PasswordBox"));
-            Assert.Equal("", passwordBox.Password);
-            passwordBox.Password = "test-only-not-a-real-credential";
-            dialog.Close();
-            Assert.Equal("", passwordBox.Password);
-        });
+        var settings = new JsonObject { ["childSessionConfig"] = JsonNode.Parse(desktop) };
+        var first = ConfigService.ReadSoftwareSettings(settings).ChildSessionConfig;
+        Assert.Equal(expected, ChildSessionCredentials.EditableTarget(first));
+        Assert.Equal(autoUse, first.UseSavedWindowsSignIn);
+
+        // A later upgrade must see the same choice, including when a new
+        // installation has written useSavedWindowsSignIn for the first time.
+        var saved = JsonSerializer.SerializeToNode(first, JsonSerializerOptions.Web);
+        var second = ConfigService.ReadSoftwareSettings(
+            new JsonObject { ["childSessionConfig"] = saved }).ChildSessionConfig;
+        Assert.Equal(first.UseDesktopCloneCredential, second.UseDesktopCloneCredential);
+        Assert.Equal(first.UseVerifiedWindowsSignIn, second.UseVerifiedWindowsSignIn);
     }
 
     /// <summary>Keep native desktop controls on an STA thread and propagate test failures.</summary>

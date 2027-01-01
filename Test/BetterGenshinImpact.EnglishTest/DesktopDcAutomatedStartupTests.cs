@@ -4,6 +4,7 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.Runtime.Win32;
 using Xunit;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace BetterGenshinImpact.EnglishTest;
 
@@ -249,6 +250,7 @@ public sealed class DesktopDcAutomatedStartupTests
     {
         var service = (GameRuntimeService)RuntimeHelpers.GetUninitializedObject(typeof(GameRuntimeService));
         Field(service, "_startLock", startGate); Field(service, "_stopTask", stopped);
+        Field(service, "_logger", NullLogger<GameRuntimeService>.Instance);
         return service;
     }
 

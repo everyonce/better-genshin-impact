@@ -578,6 +578,15 @@ Adding `--allow-inspected-source-gap-recovery` permits one narrowly audited `nat
 
 New recordings declare `recordingFormat: gzip-jsonl-png-rgb-v2`. Their three JSONL journals use lossless gzip, and exact policy images use RGB PNG; the MP4 preview is not a substitute for those exact pixels. `policyRgbBytes` still counts decoded model input, while `policyRgbStoredBytes` and `recordedBytes` count physical storage. Both encoded and decoded hashes are retained. Readers accept the original raw format and verify explicit format declarations. New writers and default readers cap each decoded journal at 64 MiB/20,000 rows; older replay tools retain their bounded aggregate memory checks. Compression runs on the recorder thread; input admission never waits for image encoding.
 
+When a scout action uses an image already recorded, its dispatch can refer to the
+earlier observation. The observation keeps both original RGB control crops.
+This avoids storing the same pixels twice within the 64 MiB decoded journal limit.
+
+Use the current auditor to read these dispatches. It accepts older inline records
+unchanged. For a reference, it resolves `sourceObservation` within the same file
+and checks the SHA-256 of the entire sensor record before replaying the action.
+A missing or changed source fails the audit.
+
 `validate_p2p_executed_history.py` performs an offline GPU check on an existing exact-RGB recording. It compares all corrected cache tensors with upstream's complete two-pass path across H41 fill/rollover, checks exact rollback and reports prediction/reconstruction timings. Its synthetic receipts grant no live-game qualification.
 
 ### Bounded combat prototype

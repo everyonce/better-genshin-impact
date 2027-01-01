@@ -1,10 +1,10 @@
+using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.Core.Script.Group;
 using BetterGenshinImpact.Core.Script.Project;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.Service.Interface;
-using BetterGenshinImpact.Service.I18n;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
@@ -123,7 +123,7 @@ public partial class JsListViewModel : ViewModel
             return;
         }
 
-        if (!string.IsNullOrEmpty(item.Manifest.SettingsUi))
+        if (!string.IsNullOrEmpty(item.Manifest.SettingsUi) || !string.IsNullOrEmpty(item.Manifest.SettingsHtml))
         {
             Toast.Information(I18nService.Instance.Translate("此脚本存在配置，不配置可能无法正常运行，建议请添加至【调度器】，并右键修改配置后使用！"));
             _logger.LogWarning("This script has settings and may not run correctly without configuration. Add it to the scheduler, right-click it, and configure it before use.");

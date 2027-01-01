@@ -52,6 +52,7 @@ test('BetterGI navigation adapter accepts 750px and rejects values above the cap
   const adapter = context.createActOneAdapter(5);
   adapter.rotate(750);
   assert.throws(() => adapter.rotate(751), /Invalid rotation/);
+  assert.throws(() => adapter.rotate(250, undefined, undefined, true), /current Guild exit turn/);
   assert.deepEqual(moved, [[750, 0]]);
 });
 

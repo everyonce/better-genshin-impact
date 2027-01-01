@@ -29,7 +29,8 @@ internal static class WgcFrameSelection
         var sawFrame = false;
         if (timing is not null)
         {
-            timing.LastStage = "pool";
+            timing.FrameDelivery = "on_demand";
+                timing.LastStage = "pool";
             timing.PoolStartedAtTicks = Stopwatch.GetTimestamp();
         }
         try

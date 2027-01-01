@@ -24,6 +24,22 @@
     return value;
   }
 
+  // Publication may follow capture by several seconds if localization or disk I/O stalls.
+  // Legacy clients can omit the exposure time. BetterGI requires the stamped mode.
+  function imageTime(o, session, required) {
+    var stamp = o.hud && o.hud.captureStamp;
+    if (stamp === undefined && !required) return o.timestamp;
+    if (!stamp || stamp.source !== 'game-capture-start' || stamp.session !== session ||
+        stamp.frameId !== o.frameId) return NaN;
+    return stamp.capturedAt;
+  }
+  function usableImage(o, now, session, required) {
+    if (!o || o.session !== session) return false;
+    var captured = imageTime(o, session, required);
+    return Number.isFinite(now) && Number.isFinite(captured) && Number.isFinite(o.timestamp) &&
+      captured <= o.timestamp && o.timestamp <= now && now - captured <= FRESH_MS;
+  }
+
   function ensure(request, api) {
     if (!request || typeof request.session !== 'string' || !request.session || !api)
       return Promise.reject(new Error('local pause requires a pinned session and API'));
@@ -49,6 +65,7 @@
       return Promise.reject(new Error('local pause requires a nonnegative integer afterFrameId'));
     var lastFrame = afterFrame;
     var lastTimestamp = -Infinity;
+    var lastImageTime = -Infinity;
     var lastInputAt = -Infinity;
     var inputIndex = 0;
     var sourceFrame = afterFrame;
@@ -84,9 +101,12 @@
           lastFrameId: lastFrame, errors: errors.slice(), waiting: true });
       } catch (error) { note('pausePending', error); }
     }
+    function usable(o, now) {
+      return usableImage(o, now, session, request.requireCaptureStamp);
+    }
     function fresh(o, now) {
-      return Number.isFinite(now) && !!o && o.session === session && Number.isInteger(o.frameId) && o.frameId >= 0 && o.frameId > lastFrame &&
-        Number.isFinite(o.timestamp) && o.timestamp > lastTimestamp && o.timestamp <= now && now - o.timestamp <= FRESH_MS;
+      return usable(o, now) && Number.isInteger(o.frameId) && o.frameId > lastFrame &&
+        o.timestamp > lastTimestamp && imageTime(o, session, request.requireCaptureStamp) > lastImageTime;
     }
     async function safeRecover(reason) {
       if (typeof api.pauseRecoverFocus !== 'function') return;
@@ -103,7 +123,7 @@
     async function proofFor(o) {
       try {
         var proof = await api.pauseProof(o);
-        if (!proof) return null;
+        if (!proof || !usable(o, api.now())) return null;
         if (!proof || !['inventory', 'journal', 'domain', 'menu', 'party', 'map'].includes(proof.kind) ||
             !Array.isArray(proof.evidence) || proof.evidence.length === 0)
           throw new Error('pauseProof returned an invalid proof');
@@ -146,6 +166,7 @@
         } else if (fresh(o, now)) {
           lastFrame = o.frameId;
           lastTimestamp = o.timestamp;
+          lastImageTime = imageTime(o, session, request.requireCaptureStamp);
           var verified = await proofFor(o);
           await assertBudget();
           if (verified) {
@@ -155,10 +176,10 @@
             if (releasedThisCycle && typeof api.pauseDialogueHandoff === 'function') {
               var conversationActive = await api.pauseDialogueHandoff(o);
               await assertBudget();
-              if (conversationActive) return freeze({conversationActive:true,session:session,frameId:o.frameId,timestamp:o.timestamp});
+              if (conversationActive && usable(o, api.now())) return freeze({conversationActive:true,session:session,frameId:o.frameId,timestamp:o.timestamp});
             }
 
-            if (!expired() && releasedThisCycle && api.now() - lastInputAt >= INPUT_GAP_MS) {
+            if (!expired() && usable(o, api.now()) && releasedThisCycle && api.now() - lastInputAt >= INPUT_GAP_MS) {
               var knownUiResult = null;
               var knownUiFailed = false;
               if (typeof api.pauseResolveKnownUi === 'function') {
@@ -167,7 +188,7 @@
                 await assertBudget();
                 if (verified) {
                   if (releasedThisCycle) return verified;
-                } else {
+                } else if (usable(o, api.now())) {
                   await assertBudget();
                   try { knownUiResult = await api.pauseResolveKnownUi(o); }
                   catch (error) {
@@ -195,7 +216,7 @@
               await assertBudget();
               if (verified) {
                 if (releasedThisCycle) return verified;
-              } else if (ready && !expired()) {
+              } else if (ready && !expired() && usable(o, api.now())) {
                 await assertBudget();
                 var key = KEYS[inputIndex++]; // Count before awaiting: a throwing key-down still consumes the key.
                 // Proof/readiness callbacks can advance time after observation.
@@ -232,5 +253,5 @@
     })();
   }
 
-  return Object.freeze({ ensure: ensure });
+  return Object.freeze({ ensure: ensure, usableImage: usableImage });
 });

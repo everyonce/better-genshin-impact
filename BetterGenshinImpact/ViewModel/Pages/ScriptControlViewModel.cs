@@ -1,15 +1,18 @@
+using BetterGenshinImpact.Service.I18n;
+using BetterGenshinImpact.ViewModel.Games;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.Core.Script.Group;
 using BetterGenshinImpact.Core.Script.Project;
+using BetterGenshinImpact.Core.Script.Settings;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.LogParse;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Helpers.Ui;
 using BetterGenshinImpact.Model;
+using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Service.Interface;
-using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.View.Controls.Webview;
 using BetterGenshinImpact.View.Pages.View;
 using BetterGenshinImpact.View.Windows;
@@ -20,7 +23,6 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using System;
-using BetterGenshinImpact.Service;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
@@ -57,6 +59,11 @@ public partial class ScriptControlViewModel : ViewModel
     private readonly IScriptService _scriptService;
 
     /// <summary>
+    /// 配置组的读取与连续执行，与命令行和对外接口共用
+    /// </summary>
+    private readonly ScriptGroupRunner _scriptGroupRunner;
+
+    /// <summary>
     /// 配置组配置
     /// </summary>
     [ObservableProperty]
@@ -68,7 +75,7 @@ public partial class ScriptControlViewModel : ViewModel
     [ObservableProperty]
     private ScriptGroup? _selectedScriptGroup = null;
 
-    public readonly string ScriptGroupPath = Global.Absolute(@"User\ScriptGroup");
+    public readonly string ScriptGroupPath = ScriptGroupRunner.DirectoryPath;
     public readonly string LogPath = Global.Absolute(@"log");
 
 
@@ -78,20 +85,27 @@ public partial class ScriptControlViewModel : ViewModel
     }
 
     /// <summary>
-    /// 配置根（DI 注入），实例方法使用
+    /// 当前账号的配置，实例方法使用
     /// </summary>
     private readonly AllConfig _config;
+
+    /// <summary>
+    /// 各账号的游戏，执行配置组时使用
+    /// </summary>
+    private readonly AccountGameActions _games;
 
     /// <summary>
     /// 静态方法没有创建方可以传配置时使用的配置根（见 task-context-removal.md 第 5 节）
     /// </summary>
     private static AllConfig RootConfig => BetterGenshinImpact.Service.ConfigService.Config!;
 
-    public ScriptControlViewModel(ISnackbarService snackbarService, IScriptService scriptService, AllConfig config)
+    public ScriptControlViewModel(ISnackbarService snackbarService, IScriptService scriptService, ScriptGroupRunner scriptGroupRunner, IConfigService configService, AccountGameActions games)
     {
         _snackbarService = snackbarService;
         _scriptService = scriptService;
-        _config = config;
+        _scriptGroupRunner = scriptGroupRunner;
+        _config = configService.Get();
+        _games = games;
         ScriptGroups.CollectionChanged += ScriptGroupsCollectionChanged;
     }
 
@@ -159,7 +173,7 @@ public partial class ScriptControlViewModel : ViewModel
         GameInfo? gameInfo = null;
         var config = LogParse.LoadConfig();
 
-        OtherConfig.Miyoushe mcfg = _config.OtherConfig.MiyousheConfig;
+        var mcfg = _config.AccountGeneralConfig.MiyousheConfig;
         if (mcfg.LogSyncCookie && !string.IsNullOrEmpty(mcfg.Cookie))
         {
             config.Cookie = mcfg.Cookie;
@@ -314,7 +328,7 @@ public partial class ScriptControlViewModel : ViewModel
         //PrimaryButtonText
         var uiMessageBox = new Wpf.Ui.Controls.MessageBox
         {
-            Title = I18nService.Instance.Translate("Log Analysis"),
+            Title = I18nService.Instance.Translate("日志分析"),
             Content = stackPanel,
             CloseButtonText = I18nService.Instance.Translate("取消"),
             PrimaryButtonText = I18nService.Instance.Translate("确定"),
@@ -328,7 +342,7 @@ public partial class ScriptControlViewModel : ViewModel
         {
             WebpageWindow cookieWin = new()
             {
-                Title = I18nService.Instance.Translate("Log Analysis"),
+                Title = I18nService.Instance.Translate("日志分析"),
                 Width = 800,
                 Height = 600,
                 Owner = uiMessageBox,
@@ -380,7 +394,7 @@ public partial class ScriptControlViewModel : ViewModel
 
             WebpageWindow win = new()
             {
-            Title = I18nService.Instance.Translate("Log Analysis"),
+                Title = I18nService.Instance.Translate("日志分析"),
                 Width = 800,
                 Height = 600,
                 Owner = Application.Current.MainWindow,
@@ -1622,6 +1636,23 @@ public partial class ScriptControlViewModel : ViewModel
 
         if (item.Type == "Javascript")
         {
+            // 声明了 HTML 设置页时优先打开；打不开时提示原因，脚本还提供了 settings_ui 则改用基础表单
+            if (!string.IsNullOrWhiteSpace(item.Project.Manifest.SettingsHtml))
+            {
+                if (OpenJsScriptHtmlSettings(item, item.Project) is not { } reason)
+                {
+                    return;
+                }
+
+                if (string.IsNullOrWhiteSpace(item.Project.Manifest.SettingsUi))
+                {
+                    Toast.Warning(I18nService.Instance.Translate("无法打开脚本设置页面：") + reason);
+                    return;
+                }
+
+                Toast.Warning(string.Format(I18nService.Instance.Translate("无法打开脚本设置页面：{0}，已改用基础设置表单"), reason));
+            }
+
             if (item.JsScriptSettingsObject == null)
             {
                 item.JsScriptSettingsObject = new ExpandoObject();
@@ -1653,8 +1684,37 @@ public partial class ScriptControlViewModel : ViewModel
         }
         else
         {
-                Toast.Warning(I18nService.Instance.Translate("只有JS脚本才有自定义配置"));
+            Toast.Warning(I18nService.Instance.Translate("只有JS脚本才有自定义配置"));
         }
+    }
+
+    /// <summary>
+    /// 打开脚本作者实现的 HTML 设置页；页面每次保存都立即替换设置值并写入所属配置组文件。
+    /// </summary>
+    /// <param name="item">配置组中的 JS 脚本。</param>
+    /// <param name="project">脚本项目。</param>
+    /// <returns>无法打开时的原因；正常打开并关闭后为 null。</returns>
+    private string? OpenJsScriptHtmlSettings(ScriptGroupProject item, ScriptProject project)
+    {
+        ScriptSettingsHtmlPage page;
+        try
+        {
+            page = ScriptSettingsHtmlPage.Resolve(project.ProjectPath, project.Manifest);
+        }
+        catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            return e.Message;
+        }
+
+        return JsScriptHtmlSettingsWindow.Show(new ScriptSettingsEditRequest(page, "scheduler", false,
+            () => ScriptSettingsJson.FromExpando(item.JsScriptSettingsObject),
+            settings =>
+            {
+                // 写入失败时异常交给页面显示，不只弹出提示
+                var group = item.GroupInfo ?? throw new InvalidOperationException("找不到脚本所在的配置组，无法保存。");
+                item.JsScriptSettingsObject = ScriptSettingsJson.ToExpando(settings);
+                SaveScriptGroupFile(group);
+            }), Application.Current.MainWindow);
     }
 
     [RelayCommand]
@@ -1812,17 +1872,25 @@ public partial class ScriptControlViewModel : ViewModel
     }
 
 
+    /// <summary>
+    /// 把配置组写入文件，失败时抛出异常。
+    /// </summary>
+    private void SaveScriptGroupFile(ScriptGroup scriptGroup)
+    {
+        if (!Directory.Exists(ScriptGroupPath))
+        {
+            Directory.CreateDirectory(ScriptGroupPath);
+        }
+
+        var file = Path.Combine(ScriptGroupPath, $"{scriptGroup.Name}.json");
+        scriptGroup.WriteToFileAtomically(file);
+    }
+
     private void WriteScriptGroup(ScriptGroup scriptGroup)
     {
         try
         {
-            if (!Directory.Exists(ScriptGroupPath))
-            {
-                Directory.CreateDirectory(ScriptGroupPath);
-            }
-
-            var file = Path.Combine(ScriptGroupPath, $"{scriptGroup.Name}.json");
-            scriptGroup.WriteToFileAtomically(file);
+            SaveScriptGroupFile(scriptGroup);
         }
         catch (Exception e)
         {
@@ -1837,62 +1905,18 @@ public partial class ScriptControlViewModel : ViewModel
         }
     }
 
-    private static void SetProjectNextFlagFromSchedule(ScriptGroup group)
-    {
-        var nst = RootConfig.NextScheduledTask.Find(item => item.Item1 == group.Name);
-        foreach (var item in group.Projects)
-        {
-            item.NextFlag = false;
-            if (nst != default)
-            {
-                if (nst.Item2 == item.Index && nst.Item3 == item.FolderName && nst.Item4 == item.Name)
-                {
-                    item.NextFlag = true;
-                }
-            }
-        }
-    }
-
     private void ReadScriptGroup()
     {
         try
         {
-            if (!Directory.Exists(ScriptGroupPath))
-            {
-                Directory.CreateDirectory(ScriptGroupPath);
-            }
-
             ScriptGroups.Clear();
-            var files = Directory.GetFiles(ScriptGroupPath, "*.json");
-            List<ScriptGroup> groups = [];
-            foreach (var file in files)
-            {
-                try
-                {
-                    var json = File.ReadAllText(file);
-                    var group = ScriptGroup.FromJson(json);
-                    SetProjectNextFlagFromSchedule(group);
-                    if (group.Name == _config.NextScriptGroupName)
-                    {
-                        group.NextFlag = true;
-                    }
-                    groups.Add(group);
-                }
-                catch (Exception e)
-                {
-                    _logger.LogDebug(e, "Failed to read an individual script group configuration");
-                    _snackbarService.Show(
-                        I18nService.Instance.Translate("读取配置组配置失败"),
-                        string.Format(I18nService.Instance.Translate("读取配置组配置失败: {0}"), e.Message),
-                        ControlAppearance.Danger,
-                        null,
-                        TimeSpan.FromSeconds(3)
-                    );
-                }
-            }
-
-            // 按index排序
-            groups.Sort((a, b) => a.Index.CompareTo(b.Index));
+            var groups = _scriptGroupRunner.ReadAll(e => _snackbarService.Show(
+                I18nService.Instance.Translate("读取配置组配置失败"),
+                string.Format(I18nService.Instance.Translate("读取配置组配置失败: {0}"), e.Message),
+                ControlAppearance.Danger,
+                null,
+                TimeSpan.FromSeconds(3)
+            ));
             foreach (var group in groups)
             {
                 ScriptGroups.Add(group);
@@ -1957,10 +1981,14 @@ public partial class ScriptControlViewModel : ViewModel
             return;
         }
 
-        RunnerContext.Instance.Reset();
-        await new TaskRunner().RunThreadAsync((runtime, ct) =>
-            _scriptService.RunMulti(runtime, GetNextProjects(SelectedScriptGroup), SelectedScriptGroup.Name, ct),
-            waitForMainUi: ScriptService.ShouldWaitForMainUi(SelectedScriptGroup.Projects.ToList()));
+        var group = SelectedScriptGroup;
+        await _games.RunScriptGroupsAsync(_games.CurrentAccountId, [group.Name], loop: false, () =>
+        {
+            RunnerContext.Instance.Reset();
+            return new TaskRunner().RunThreadAsync((runtime, ct) =>
+                _scriptService.RunMulti(runtime, ScriptGroupRunner.GetNextProjects(group), group.Name, ct),
+                waitForMainUi: ScriptService.ShouldWaitForMainUi(group.Projects));
+        });
     }
 
     [RelayCommand]
@@ -1981,7 +2009,7 @@ public partial class ScriptControlViewModel : ViewModel
 
         var dialogWindow = new FluentWindow
         {
-            Title = "配置组设置",
+            Title = I18nService.Instance.Translate("配置组设置"),
             Content = new ScriptGroupConfigView(new ScriptGroupConfigViewModel(_config, SelectedScriptGroup.Config)),
             Width = 800,
             Height = 600,
@@ -2008,84 +2036,6 @@ public partial class ScriptControlViewModel : ViewModel
         // }
 
         WriteScriptGroup(SelectedScriptGroup);
-    }
-
-    public static List<ScriptGroup> GetNextScriptGroups(List<ScriptGroup> groups)
-    {
-        if (groups.Where(g => g.NextFlag).Count() > 0)
-        {
-            List<ScriptGroup> ng = new();
-            bool start = false;
-            foreach (var group in groups)
-            {
-                if (group.NextFlag)
-                {
-                    start = true;
-                    group.NextFlag = false;
-                    RootConfig.NextScriptGroupName = String.Empty;
-                }
-
-                if (start)
-                {
-                    ng.Add(group);
-                }
-            }
-
-            return ng;
-        }
-
-        return groups;
-    }
-
-    public static List<ScriptGroupProject> GetNextProjects(ScriptGroup group)
-    {
-        SetProjectNextFlagFromSchedule(group);
-        List<ScriptGroupProject> ls = new List<ScriptGroupProject>();
-        if (group.Projects.Where(g => g.NextFlag ?? false).Count() > 0)
-        {
-            bool start = false;
-            foreach (var item in group.Projects)
-            {
-                if (item.NextFlag ?? false)
-                {
-                    start = true;
-                }
-
-                if (!start)
-                {
-                    item.SkipFlag = true;
-                }
-                ls.Add(item);
-            }
-
-            if (!start)
-            {
-                ls.AddRange(group.Projects);
-            }
-
-            //拿出来后清空，和置状态
-            if (start)
-            {
-                List<ValueTuple<string, int, string, string>> nextScheduledTask = RootConfig.NextScheduledTask;
-                foreach (var item in nextScheduledTask)
-                {
-                    if (item.Item1 == group.Name)
-                    {
-                        nextScheduledTask.Remove(item);
-                        break;
-                    }
-                }
-
-                foreach (var item in group.Projects)
-                {
-                    item.NextFlag = false;
-                }
-            }
-
-            return ls;
-        }
-
-        return group.Projects.Select(g => g).ToList();
     }
 
     [RelayCommand]
@@ -2224,81 +2174,10 @@ public partial class ScriptControlViewModel : ViewModel
         throw new NotImplementedException();
     }
 
-    public async Task OnStartMultiScriptGroupWithNamesAsync(params string[] names)
-    {
-        if (ScriptGroups.Count == 0)
-        {
-            ReadScriptGroup();
-        }
-        List<ScriptGroup> scriptGroups = new List<ScriptGroup>();
-        foreach (var name in names)
-        {
-            try
-            {
-                var group = ScriptGroups.First(x => x.Name == name);
-                scriptGroups.Add(group);
-            }
-            catch (InvalidOperationException)
-            {
-                _logger.LogWarning("The specified script group does not exist: {Name}", name);
-            }
-        }
-
-        if (scriptGroups.Count > 0)
-        {
-            await StartGroups(scriptGroups);
-        }
-        else
-        {
-            _logger.LogWarning("No script groups were selected for execution");
-        }
-    }
-
     /// <summary>
-    /// 在一个独立任务作用域内连续执行选中的配置组。
+    /// 为当前账号连续执行选中的配置组，在本机玩时为一个独立任务作用域。
     /// </summary>
-    public async Task StartGroups(List<ScriptGroup> scriptGroups, bool loop = false, CancellationToken requestToken = default)
-    {
-        _logger.LogInformation("Starting sequential execution of selected script groups: {Names}", string.Join(",", scriptGroups.Select(x => x.Name)));
-        await new TaskRunner().RunThreadAsync(async (runtime, ct) =>
-        {
-            RunnerContext.Instance.IsContinuousRunGroup = true;
-            try
-            {
-                await StartGroupsCore(runtime, scriptGroups, loop, ct);
-            }
-            finally
-            {
-                RunnerContext.Instance.Reset();
-            }
-        }, waitForMainUi: ScriptService.ShouldWaitForMainUi(scriptGroups.SelectMany(group => group.Projects).ToList()),
-            requestToken: requestToken);
-    }
-
-    /// <summary>
-    /// 复用同一个顶层运行环境与取消令牌执行一次或多次配置组循环。
-    /// </summary>
-    /// <param name="runtime">所属顶层任务的运行环境</param>
-    /// <param name="scriptGroups">要执行的配置组</param>
-    /// <param name="loop">是否循环执行</param>
-    /// <param name="ct">所属顶层任务的取消令牌</param>
-    private async Task StartGroupsCore(GameRuntime runtime, List<ScriptGroup> scriptGroups, bool loop, CancellationToken ct)
-    {
-        while (true)
-        {
-            ct.ThrowIfCancellationRequested();
-            var sg = GetNextScriptGroups(scriptGroups);
-            foreach (var scriptGroup in sg)
-            {
-                ct.ThrowIfCancellationRequested();
-                await _scriptService.RunMulti(runtime, GetNextProjects(scriptGroup), scriptGroup.Name, ct);
-                await Task.Delay(2000, ct);
-            }
-
-            if (!loop)
-            {
-                return;
-            }
-        }
-    }
+    public Task StartGroups(List<ScriptGroup> scriptGroups, bool loop = false)
+        => _games.RunScriptGroupsAsync(_games.CurrentAccountId, [.. scriptGroups.Select(group => group.Name)], loop,
+            () => _scriptGroupRunner.RunAsync(scriptGroups, loop));
 }

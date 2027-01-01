@@ -30,12 +30,13 @@ public sealed class PuloniaTaskSnapshot
     public DateTimeOffset PreparedAt { get; }
 
     /// <summary>
-    /// 本次选择的账号资料 ID，不代表已经核验游戏 UID。
+    /// 为哪个账号运行，准备时固定；只有一个账号时为空，运行开始时由游戏里的 UID 确定，写入运行记录。
+    /// 不代表已经核验游戏 UID。
     /// </summary>
     [JsonProperty("account_id")]
     public string? AccountId { get; }
 
-    /// <summary>提交时固定的原神账号准备资料 JSON；为空表示普通计划未启用账号准备。</summary>
+    /// <summary>准备时固定的账号资料 JSON；<see cref="AccountId"/> 为空时为空。</summary>
     [JsonProperty("genshin_account_json")]
     public string? GenshinAccountJson { get; }
 
@@ -51,25 +52,33 @@ public sealed class PuloniaTaskSnapshot
     [JsonProperty("plan_json_by_id")]
     public IReadOnlyDictionary<string, string> PlanJsonById { get; }
 
-    /// <summary>
-    /// 实际使用的预设 JSON，包含修订及参数格式版本。
-    /// </summary>
-    [JsonProperty("preset_json_by_id")]
-    public IReadOnlyDictionary<string, string> PresetJsonById { get; }
+    /// <summary>开始前需要用户知道的事，例如账号没有所选的战斗队伍；没有时为空列表。</summary>
+    [JsonProperty("notices")]
+    public IReadOnlyList<string> Notices { get; }
+
+    /// <summary>没有需要说明的事时不写入文件，由 Newtonsoft.Json 按名称调用。</summary>
+    public bool ShouldSerializeNotices() => Notices.Count > 0;
 
     /// <summary>
     /// 复制来源记录并建立只读快照。
     /// </summary>
-    internal PuloniaTaskSnapshot(PuloniaTaskPlan plan, string? accountId, PuloniaTaskPreparedTask root,
-        Dictionary<string, string> plans, Dictionary<string, string> presets)
+    /// <param name="plan">入口计划副本</param>
+    /// <param name="account">为哪个账号运行；只有一个账号时为空</param>
+    /// <param name="root">准备好的根节点</param>
+    /// <param name="plans">入口及引用计划的原始 JSON</param>
+    /// <param name="notices">开始前需要用户知道的事</param>
+    internal PuloniaTaskSnapshot(PuloniaTaskPlan plan, PuloniaGenshinAccountProfile? account, PuloniaTaskPreparedTask root,
+        Dictionary<string, string> plans, IEnumerable<string> notices)
     {
         PlanId = plan.Id;
         Revision = plan.Revision;
         PreparedAt = DateTimeOffset.UtcNow;
-        AccountId = accountId;
+        AccountId = account?.Id;
+        // 用独立的不可变 JSON 固定账号资料，不暴露可被编辑的模型对象。
+        GenshinAccountJson = account is null ? null : PuloniaTaskJson.Write(account);
         RootTask = root;
+        Notices = [.. notices];
         PlanJsonById = new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(plans));
-        PresetJsonById = new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(presets));
     }
 
     /// <summary>
@@ -78,7 +87,7 @@ public sealed class PuloniaTaskSnapshot
     [JsonConstructor]
     internal PuloniaTaskSnapshot(string planId, long revision, DateTimeOffset preparedAt, string? accountId,
         PuloniaTaskPreparedTask rootTask, IDictionary<string, string> planJsonById,
-        IDictionary<string, string> presetJsonById, string? genshinAccountJson = null)
+        string? genshinAccountJson = null, IReadOnlyList<string>? notices = null)
     {
         PlanId = planId;
         Revision = revision;
@@ -86,18 +95,12 @@ public sealed class PuloniaTaskSnapshot
         AccountId = accountId;
         GenshinAccountJson = genshinAccountJson;
         RootTask = rootTask;
+        Notices = notices ?? [];
         PlanJsonById = new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(planJsonById));
-        PresetJsonById = new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(presetJsonById));
     }
 
     /// <summary>
-    /// 输出运行快照供持久化和续跑。
+    /// 输出运行快照供持久化和执行记录查看。
     /// </summary>
     public string ToJson() => PuloniaTaskJson.Write(this);
-
-    /// <summary>用独立的不可变 JSON 固定账号资料，不暴露可被编辑的模型对象。</summary>
-    internal PuloniaTaskSnapshot WithGenshinAccount(PuloniaGenshinAccountProfile account)
-        => new(PlanId, Revision, PreparedAt, AccountId, RootTask,
-            new Dictionary<string, string>(PlanJsonById), new Dictionary<string, string>(PresetJsonById),
-            PuloniaTaskJson.Write(account));
 }

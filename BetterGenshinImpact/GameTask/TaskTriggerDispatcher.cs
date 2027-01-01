@@ -18,6 +18,7 @@ using BetterGenshinImpact.GameTask.AutoEat;
 using BetterGenshinImpact.GameTask.AutoPick;
 using BetterGenshinImpact.GameTask.AutoSkip;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.MapMask.Track;
 using BetterGenshinImpact.GameTask.Runtime;
 using Fischless.GameCapture.Graphics;
 using BetterGenshinImpact.Service;
@@ -39,6 +40,11 @@ namespace BetterGenshinImpact.GameTask
         /// 配置根，触发器创建时一并传入
         /// </summary>
         private readonly AllConfig _config;
+
+        /// <summary>
+        /// 移动轨迹记录，触发器创建时传入，停止截图时结束当前文件
+        /// </summary>
+        private readonly MapTrackRecorder _mapTrackRecorder;
 
         /// <summary>Version of the process-lifetime exclusion for configured automatic triggers.</summary>
         public const int ConfiguredTriggerPolicyVersion = 1;
@@ -139,6 +145,23 @@ namespace BetterGenshinImpact.GameTask
         /// </summary>
         public event EventHandler? UiTaskStopTickEvent;
 
+        /// <summary>
+        /// 宿主已有帧的只读旁路通知。帧只在回调期间有效；订阅者必须自行复制且不得阻塞识别调度。
+        /// 不改变触发器优先级、截图频率或输入行为。
+        /// </summary>
+        public event Action<Mat>? FrameCaptured;
+
+        /// <summary>隔离旁路订阅者异常，避免影响既有实时触发器。</summary>
+        private void NotifyFrameCaptured(Mat frame)
+        {
+            if (FrameCaptured is not { } handlers) return;
+            foreach (Action<Mat> handler in handlers.GetInvocationList())
+            {
+                try { handler(frame); }
+                catch (Exception exception) { _logger.LogWarning(exception, "A subscriber could not process the captured frame."); }
+            }
+        }
+
         private GameUiCategory PrevGameUiCategory = GameUiCategory.Unknown; // 上一个UI类别
         private DateTime PrevGameUiChangeTime = DateTime.Now; // 上一次UI变化时间
         
@@ -149,8 +172,9 @@ namespace BetterGenshinImpact.GameTask
             OverlayMetricsService metricsService,
             IMaskWindowHost maskWindowHost,
             AllConfig config,
+            MapTrackRecorder mapTrackRecorder,
             InstanceBootstrap? bootstrap = null)
-            : this(logger, metricsService, maskWindowHost, config,
+            : this(logger, metricsService, maskWindowHost, config, mapTrackRecorder,
                 bootstrap is not null && CommandLineOptions.Instance.AutomationMode,
                 bootstrap?.Context.InstanceType ?? BetterGiInstanceType.Primary)
         {
@@ -162,6 +186,7 @@ namespace BetterGenshinImpact.GameTask
             OverlayMetricsService metricsService,
             IMaskWindowHost maskWindowHost,
             AllConfig config,
+            MapTrackRecorder mapTrackRecorder,
             bool automationMode,
             BetterGiInstanceType instanceType)
         {
@@ -170,6 +195,7 @@ namespace BetterGenshinImpact.GameTask
             _metricsService = metricsService;
             _maskWindowHost = maskWindowHost;
             _config = config;
+            _mapTrackRecorder = mapTrackRecorder;
             _timer.Elapsed += Tick;
             //_timer.Tick += Tick;
         }
@@ -190,10 +216,17 @@ namespace BetterGenshinImpact.GameTask
         /// </summary>
         public void BeginTask()
         {
+            bool changed;
             lock (_leaseLock)
             {
+                changed = !_inTask;
                 _inTask = true;
                 _leases.Clear();
+            }
+
+            if (changed)
+            {
+                RaiseTaskModeChanged(true);
             }
         }
 
@@ -202,10 +235,52 @@ namespace BetterGenshinImpact.GameTask
         /// </summary>
         public void EndTask()
         {
+            bool changed;
             lock (_leaseLock)
             {
+                changed = _inTask;
                 _inTask = false;
                 _leases.Clear();
+            }
+
+            if (changed)
+            {
+                RaiseTaskModeChanged(false);
+            }
+        }
+
+        /// <summary>
+        /// 进入或退出任务模式时触发，参数为是否在任务中。
+        /// 在调用 <see cref="BeginTask"/> / <see cref="EndTask"/> 的线程上、锁外触发，订阅方自行切换线程
+        /// </summary>
+        public event EventHandler<bool>? TaskModeChanged;
+
+        /// <summary>
+        /// 是否处于任务模式
+        /// </summary>
+        public bool IsInTask
+        {
+            get
+            {
+                lock (_leaseLock)
+                {
+                    return _inTask;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 通知任务模式变化；订阅方的异常只记录日志，不影响任务的进入和收尾
+        /// </summary>
+        private void RaiseTaskModeChanged(bool inTask)
+        {
+            try
+            {
+                TaskModeChanged?.Invoke(this, inTask);
+            }
+            catch (Exception e)
+            {
+                _logger.LogWarning(e, "A task could not handle the mode change.");
             }
         }
 
@@ -280,8 +355,7 @@ namespace BetterGenshinImpact.GameTask
             // 上一次会话中仍处于启用状态的触发器交给下一帧调用 OnDisabled，清理它们留在遮罩上的内容
             // （退役触发器持有的是旧运行环境，OnDisabled 只能清理借用的遮罩单例）
             var previousSlots = _slots;
-            // Legacy visual triggers have no typed host-source admission and remain unavailable for DesktopDc.
-            _slots = runtime.IsDesktopCapture ? [] : GameTaskManager.CreateTriggers(runtime, _config).Select(t => new TriggerSlot(t)).ToList();
+            _slots = runtime.IsDesktopCapture ? [] : GameTaskManager.CreateTriggers(runtime, _config, _mapTrackRecorder).Select(t => new TriggerSlot(t)).ToList();
             lock (_leaseLock)
             {
                 _retiredSlots.AddRange(previousSlots);
@@ -317,6 +391,7 @@ namespace BetterGenshinImpact.GameTask
             }
 
             _metricsService.SetGameWindow(null);
+            _mapTrackRecorder.Stop();
 
             _gameRect = RECT.Empty;
             _prevGameActive = false;
@@ -495,7 +570,7 @@ namespace BetterGenshinImpact.GameTask
 
                 var speedTimer = new SpeedTimer();
                 // 从真正开始截图处计时，前面的窗口状态检查不计入 BetterGI 本轮处理耗时。
-                // 仅在遮罩指标开启时启动采样：未 Begin 时 EndCapture/AddTriggerCost/Publish 均按设计空转。
+                // 仅在遮罩指标开启时启动采样：未 Begin 时 EndCapture/EndProcessing/Publish 均按设计空转。
                 if (_metricsService is { IsEnabled: true })
                 {
                     tickMetrics.Begin();
@@ -525,6 +600,8 @@ namespace BetterGenshinImpact.GameTask
                 {
                     PictureInPictureService.Hide();
                 }
+
+                NotifyFrameCaptured(bitmap);
 
                 // 循环执行所有触发器 有独占状态的触发器的时候只执行独占触发器
                 using var content = new CaptureContent(bitmap, _frameIndex, _timer.Interval, runtime.SystemInfo);
@@ -565,12 +642,9 @@ namespace BetterGenshinImpact.GameTask
                     foreach (var trigger in needRunTriggers)
                     {
                         if ((PrevGameUiCategory != content.CurrentGameUiCategory || (DateTime.Now - PrevGameUiChangeTime).TotalSeconds <= 30) // UI变化了后的30s内则所有触发器执行一遍
-                            || trigger.SupportedGameUiCategory == content.CurrentGameUiCategory)
+                            || trigger.SupportsGameUiCategory(content.CurrentGameUiCategory))
                         {
-                            // 触发器耗时只累计触发器执行本体，便于和截图耗时、总处理耗时拆开观察。
-                            var triggerStart = Stopwatch.GetTimestamp();
                             trigger.OnCapture(content);
-                            tickMetrics.AddTriggerCost(triggerStart);
                             speedTimer.Record(trigger.Name);
                         }
                     }
@@ -785,6 +859,7 @@ namespace BetterGenshinImpact.GameTask
             if (_gameRect == RECT.Empty)
             {
                 _gameRect = new RECT(currentRect);
+                runtime.SystemInfo.CaptureAreaRect = currentRect;
             }
             else if (_gameRect != currentRect)
             {
@@ -839,6 +914,12 @@ namespace BetterGenshinImpact.GameTask
         /// </summary>
         private static bool IsForegroundOwnedByBetterGiOrGame(IGameWindow window)
         {
+            // 网页版最小化后仍在运行，但桌面上已经没有画面，不保留遮罩
+            if (User32.IsIconic(window.Handle))
+            {
+                return false;
+            }
+
             var foreground = User32.GetForegroundWindow();
             if (foreground.IsNull)
             {

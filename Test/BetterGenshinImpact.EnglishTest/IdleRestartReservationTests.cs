@@ -195,12 +195,12 @@ public sealed class IdleRestartReservationTests
             var second = Package(20);
             var manifest = Path.Combine(current, ExternalControlRestart.ManifestPath);
             File.WriteAllText(manifest, JsonSerializer.Serialize(first));
-            var prepared = ExternalControlRestart.Prepare(current, 123, true, first);
+            var prepared = ExternalControlRestart.Prepare(current, 123, "test-account", true, first);
             File.WriteAllText(manifest, JsonSerializer.Serialize(second));
             Assert.Equal(first.TargetDirectory, prepared.WorkingDirectory);
-            Assert.Throws<InvalidOperationException>(() => ExternalControlRestart.Prepare(current, 123, true, first));
-            Assert.Equal(second.TargetDirectory, ExternalControlRestart.Prepare(current, 123, true, second).WorkingDirectory);
-            Assert.Equal(second.TargetDirectory, ExternalControlRestart.Prepare(current, 123).WorkingDirectory);
+            Assert.Throws<InvalidOperationException>(() => ExternalControlRestart.Prepare(current, 123, "test-account", true, first));
+            Assert.Equal(second.TargetDirectory, ExternalControlRestart.Prepare(current, 123, "test-account", true, second).WorkingDirectory);
+            Assert.Equal(second.TargetDirectory, ExternalControlRestart.Prepare(current, 123, "test-account").WorkingDirectory);
         }
         finally { Directory.Delete(root, recursive: true); }
     }

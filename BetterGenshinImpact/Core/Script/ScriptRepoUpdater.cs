@@ -4,8 +4,11 @@ using BetterGenshinImpact.Core.Script.WebView;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.Http;
+using BetterGenshinImpact.Infrastructure.Network;
 using BetterGenshinImpact.Helpers.Ui;
 using BetterGenshinImpact.Helpers.Win32;
+using BetterGenshinImpact.Infrastructure.Storage;
+using BetterGenshinImpact.Infrastructure.Temp;
 using BetterGenshinImpact.Model;
 using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Service.I18n;
@@ -42,7 +45,16 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
 
     private readonly ILogger<ScriptRepoUpdater> _logger = App.GetLogger<ScriptRepoUpdater>();
 
-    private static readonly HttpClient _httpClient = new() { Timeout = TimeSpan.FromSeconds(30) };
+    /// <summary>
+    /// 程序代理，用于 Git 拉取时按网络设置决定是否走代理。单例不经 DI 创建，从容器获取
+    /// </summary>
+    private static AppWebProxy? AppProxy => App.GetService<AppWebProxy>();
+
+    /// <summary>
+    /// 临时文件服务，用于仓库 ZIP 导入解压和更换仓库地址时的重新克隆。单例不经 DI 创建，从容器获取
+    /// </summary>
+    private static ITempFileService TempFiles => App.GetService<ITempFileService>()
+                                                 ?? throw new InvalidOperationException("The temporary file service isn’t available.");
 
     /// <summary>
     /// 全局互斥锁，串行化所有对仓库目录和用户脚本目录的写操作，
@@ -79,8 +91,11 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
     // 仓储位置
     public static readonly string ReposPath = Global.Absolute("Repos");
 
-    // 仓储临时目录 用于下载与解压
-    public static readonly string ReposTempPath = Path.Combine(ReposPath, "Temp");
+    /// <summary>
+    /// 订阅脚本更新前的用户文件备份目录。备份属于用户数据：全部恢复后删除；
+    /// 更新中断或未能恢复时保留，并在下次启动时提示用户
+    /// </summary>
+    public static readonly string ScriptUpdateBackupPath = Global.Absolute(Path.Combine("User", "Backup", "ScriptUpdate"));
 
     // // 中央仓库信息地址
     // public static readonly List<string> CenterRepoInfoUrls =
@@ -167,7 +182,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
             catch (Exception e)
             {
                 // 更新主体已自行捕获异常，这里兜住订阅路径迁移等前置步骤，保证记录的 Task 不会以失败结束
-                _logger.LogWarning(e, "自动更新订阅脚本失败：{Message}", e.Message);
+                _logger.LogWarning(e, "Couldn’t update the subscribed scripts. {Message}", e.Message);
             }
         });
     }
@@ -185,7 +200,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
             return;
         }
 
-        _logger.LogInformation("正在等待订阅脚本更新完成...");
+        _logger.LogInformation("Waiting for the subscribed scripts to update…");
         try
         {
             await pending.WaitAsync(AutoUpdateWaitTimeout, ct);
@@ -193,10 +208,10 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
         catch (TimeoutException)
         {
             // 更新仍在后台继续，下一轮任务会再次等待
-            throw new TimeoutException($"等待订阅脚本更新超时（{AutoUpdateWaitTimeout.TotalMinutes:0} 分钟），本次任务不再执行");
+            throw new TimeoutException($"Skipped this task after waiting {AutoUpdateWaitTimeout.TotalMinutes:0} minutes for the subscribed scripts to update.");
         }
 
-        _logger.LogInformation("订阅脚本更新完成，继续执行任务");
+        _logger.LogInformation("The subscribed scripts are up to date. Starting the task.");
     }
 
     /// <summary>
@@ -241,7 +256,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 if (successCount > 0)
                 {
                     _logger.LogInformation("Automatic update of subscribed scripts completed: {Success} succeeded, {Fail} failed.", successCount, failCount);
-                    UIDispatcherHelper.Invoke(() => Toast.Success(string.Format(I18nService.Instance.Translate("已自动更新 {0} 个订阅脚本"), successCount)));
+                    UIDispatcherHelper.Invoke(() => Toast.Success(string.Format(I18nService.Instance.Translate("Automatically updated {0} subscribed scripts"), successCount)));
                 }
             }
             finally
@@ -274,7 +289,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
             if (subscribedPaths.Count == 0)
             {
                 _logger.LogInformation("No scripts are subscribed.");
-                UIDispatcherHelper.Invoke(() => Toast.Information(I18nService.Instance.Translate("没有已订阅的脚本，请先在仓库中订阅脚本")));
+                UIDispatcherHelper.Invoke(() => Toast.Information(I18nService.Instance.Translate("No scripts are subscribed. Subscribe to scripts in the repository first.")));
                 return;
             }
 
@@ -288,9 +303,9 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 UIDispatcherHelper.Invoke(() =>
                 {
                     if (failCount == 0)
-                        Toast.Success(string.Format(I18nService.Instance.Translate("已更新 {0} 个订阅脚本"), successCount));
+                        Toast.Success(string.Format(I18nService.Instance.Translate("Updated {0} subscribed scripts"), successCount));
                     else
-                        Toast.Warning(string.Format(I18nService.Instance.Translate("已更新 {0} 个订阅脚本，{1} 个失败"), successCount, failCount));
+                        Toast.Warning(string.Format(I18nService.Instance.Translate("Updated {0} subscribed scripts; {1} failed"), successCount, failCount));
                 });
             }
             finally
@@ -301,7 +316,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "One-click update of subscribed scripts failed.");
-            UIDispatcherHelper.Invoke(() => Toast.Error(string.Format(I18nService.Instance.Translate("更新订阅脚本失败，建议重置仓库后重试\n原因：{0}"), ex.Message)));
+            UIDispatcherHelper.Invoke(() => Toast.Error(string.Format(I18nService.Instance.Translate("Couldn’t update the subscribed scripts. Try resetting the script repository.\n{0}"), ex.Message)));
         }
     }
 
@@ -318,7 +333,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
         if (!Directory.Exists(CenterRepoPath))
         {
             _logger.LogWarning("The repository folder does not exist. Update the repository first.");
-            UIDispatcherHelper.Invoke(() => Toast.Warning(I18nService.Instance.Translate("仓库文件夹不存在，请先更新仓库")));
+            UIDispatcherHelper.Invoke(() => Toast.Warning(I18nService.Instance.Translate("Repository folder does not exist. Update the repository first.")));
             return (0, 0);
         }
 
@@ -338,7 +353,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to locate the central repository path.");
-            UIDispatcherHelper.Invoke(() => Toast.Warning(I18nService.Instance.Translate("查找仓库路径失败，请先更新仓库")));
+            UIDispatcherHelper.Invoke(() => Toast.Warning(I18nService.Instance.Translate("Failed to find repository path. Update the repository first.")));
             return (0, 0);
         }
 
@@ -365,6 +380,14 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
         {
             try
             {
+                // 订阅路径来自订阅链接或订阅文件，拒绝绝对路径和 ..，防止删除或覆盖脚本目录之外的文件
+                if (!SafePath.IsSafeRelativePath(path))
+                {
+                    failCount++;
+                    _logger.LogWarning("Skipped an unsafe subscription path ({Path}).", path);
+                    continue;
+                }
+
                 var (first, remainingPath) = GetFirstFolderAndRemainingPath(path);
                 if (!PathMapper.TryGetValue(first, out var userPath))
                 {
@@ -375,10 +398,10 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 var destPath = Path.Combine(userPath, remainingPath);
 
                 // 备份需要保存的文件（仅 JS 脚本）
-                List<string> backupFiles = new();
+                ScriptFileBackup? backup = null;
                 if (first == "js")
                 {
-                    backupFiles = BackupScriptFiles(path, repoPath);
+                    backup = BackupScriptFiles(path, repoPath);
                 }
 
                 // 删除旧文件/目录
@@ -401,9 +424,9 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 }
 
                 // 恢复备份的文件
-                if (first == "js" && backupFiles.Count > 0)
+                if (backup != null)
                 {
-                    RestoreScriptFiles(path, repoPath);
+                    RestoreScriptFiles(backup, path, repoPath);
                 }
 
                 // 解析 JS 脚本依赖
@@ -586,7 +609,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
             return RepoChannels["CNB"];
         }
 
-        if (channelName == "自定义")
+        if (channelName == "Custom")
         {
             var customUrl = scriptConfig.CustomRepoUrl;
             if (!string.IsNullOrWhiteSpace(customUrl) && customUrl != "https://example.com/custom-repo")
@@ -881,8 +904,8 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                     // 检查是否为有效的Git仓库
                     if (!Repository.IsValid(repoPath))
                     {
-                        Toast.Error(I18nService.Instance.Translate("不是有效的Git仓库，将重新克隆"));
-                        UIDispatcherHelper.Invoke(() => Toast.Error(I18nService.Instance.Translate("不是有效的Git仓库，将重新克隆")));
+                        Toast.Error(I18nService.Instance.Translate("Not a valid Git repository. Cloning again."));
+                        UIDispatcherHelper.Invoke(() => Toast.Error(I18nService.Instance.Translate("Not a valid Git repository. Cloning again.")));
                         CloneRepository(repoUrl, repoPath, "release", onCheckoutProgress);
                         updated = true;
                         return;
@@ -899,7 +922,9 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                         repo?.Dispose();
                         repo = null;
 
-                        var tempPath = repoPath + "_temp_" + Guid.NewGuid().ToString("N")[..8];
+                        // 克隆到独占的临时目录，作用域结束时删除残留；Data/Temp 与 Repos 同在程序目录，可直接移动
+                        using var cloneTemp = TempFiles.CreateScope(TempCategories.ScriptRepository);
+                        var tempPath = cloneTemp.GetPath("repo");
                         // Step 1: 克隆到临时文件夹
                         bool cloneSucceeded = false;
                         try
@@ -962,7 +987,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                     }
 
                     // 直接获取远程分支的 Commit SHA
-                    var remoteReferences = repo.Network.ListReferences(repoUrl, CreateCredentialsHandler());
+                    var remoteReferences = repo.Network.ListReferences(repoUrl, CreateCredentialsHandler(), GitProxy.Create(AppProxy, repoUrl));
                     var remoteBranch = remoteReferences.FirstOrDefault(r => r.CanonicalName == "refs/heads/release");
 
                     if (remoteBranch == null)
@@ -992,7 +1017,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to update Git repository.");
-                UIDispatcherHelper.Invoke(() => Toast.Error(string.Format(I18nService.Instance.Translate("脚本仓库更新异常，直接删除后重新克隆\n原因：{0}"), ex.Message)));
+                UIDispatcherHelper.Invoke(() => Toast.Error(string.Format(I18nService.Instance.Translate("The update failed. Deleting the local script repository and cloning it again.\n{0}"), ex.Message)));
                 repo?.Dispose();
                 repo = null;
                 CloneRepository(repoUrl, repoPath, "release", onCheckoutProgress);
@@ -1065,7 +1090,6 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
             _logger.LogWarning(ex, "Failed to mark update nodes in repo.json.");
         }
 
-        if (updated) ScriptRepositoryStore.Shared.NotifyUpdated(repoPath);
         return (repoPath, updated);
     }
 
@@ -1296,9 +1320,10 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
         // options.FetchOptions.Depth = 1; // 浅克隆，只获取最新的提交
         // 设置凭据处理器
         options.FetchOptions.CredentialsProvider = Instance.CreateCredentialsHandler();
+        GitProxy.Apply(options.FetchOptions.ProxyOptions, AppProxy, repoUrl);
         options.FetchOptions.OnTransferProgress = progress =>
         {
-            onCheckoutProgress?.Invoke($"拉取对象 {progress.ReceivedObjects}/{progress.TotalObjects}", progress.ReceivedObjects, progress.TotalObjects);
+            onCheckoutProgress?.Invoke($"Downloaded {progress.ReceivedObjects}/{progress.TotalObjects} objects", progress.ReceivedObjects, progress.TotalObjects);
             return true;
         };
         // 克隆仓库
@@ -1308,7 +1333,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
     /// <summary>
     /// 克隆Git仓库（只检出repo.json）
     /// 相当于 Repository.Clone(repoUrl, repoPath, options);
-    /// 用这个方法可以无视本地代理
+    /// 代理按“网络与代理”设置决定，默认直连（与原先无视本地代理的行为一致）
     /// </summary>
     /// <param name="repoUrl"></param>
     /// <param name="repoPath"></param>
@@ -1336,17 +1361,18 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
             var fetchOptions = new FetchOptions
             {
                 TagFetchMode = TagFetchMode.None,
-                ProxyOptions = { ProxyType = ProxyType.None },
                 Depth = 1, // 浅拉取，只获取最新的提交
                 CredentialsProvider = CreateCredentialsHandler(), // 添加凭据处理器
                 OnTransferProgress = progress =>
                 {
-                    onCheckoutProgress?.Invoke($"拉取对象 {progress.ReceivedObjects}/{progress.TotalObjects}", progress.ReceivedObjects, progress.TotalObjects);
+                    onCheckoutProgress?.Invoke($"Downloaded {progress.ReceivedObjects}/{progress.TotalObjects} objects", progress.ReceivedObjects, progress.TotalObjects);
                     return !ct.IsCancellationRequested;
                 }
             };
+            // 代理按“网络与代理”设置：默认直连，与原先无视本地代理的行为一致；只有自定义代理时才经代理拉取
+            GitProxy.Apply(fetchOptions.ProxyOptions, AppProxy, repoUrl);
             string refSpec = $"+refs/heads/{branchName}:refs/remotes/origin/{branchName}";
-            Commands.Fetch(repo, remote.Name, new[] { refSpec }, fetchOptions, "初始化拉取");
+            Commands.Fetch(repo, remote.Name, new[] { refSpec }, fetchOptions, "Starting download…");
             ct.ThrowIfCancellationRequested();
 
             // 获取远程分支
@@ -1944,7 +1970,9 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
 
     private async Task<string> ImportLocalRepoZipCore(string zipFilePath, Action<int, string>? onProgress = null)
     {
-        var tempUnzipDir = Path.Combine(ReposTempPath, "importZipFile");
+        // 解压到独占的临时目录，在 finally 中删除
+        var importTemp = TempFiles.CreateScope(TempCategories.ScriptRepository);
+        var tempUnzipDir = importTemp.DirectoryPath;
         string targetFolderName = CenterRepoFolderName;
         // 目标仓库目录的来源锁；确定目标后取得，持有到发布更新通知之后，只阻塞读取该仓库的会话。
         FileStream? resourceAccess = null;
@@ -1952,14 +1980,12 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
         try
         {
             // 阶段1: 准备 (0-10%)
-            onProgress?.Invoke(0, "正在准备导入环境...");
-            DirectoryHelper.DeleteReadOnlyDirectory(ReposTempPath);
-            Directory.CreateDirectory(tempUnzipDir);
-            onProgress?.Invoke(10, "准备完成，开始解压文件...");
+            onProgress?.Invoke(0, "Preparing to import scripts…");
+            onProgress?.Invoke(10, "Extracting the archive…");
 
             // 阶段2: 解压 (10-50%)
             await Task.Run(() => ZipFile.ExtractToDirectory(zipFilePath, tempUnzipDir, true));
-            onProgress?.Invoke(50, "文件解压完成，正在验证仓库结构...");
+            onProgress?.Invoke(50, "Checking the repository structure…");
 
             // 阶段3: 查找 repo.json (50-55%)
             var repoJsonPath = Directory.GetFiles(tempUnzipDir, "repo.json", SearchOption.AllDirectories).FirstOrDefault();
@@ -1970,7 +1996,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
 
             var repoDir = Path.GetDirectoryName(repoJsonPath)!;
             var newRepoJsonContent = await File.ReadAllTextAsync(repoJsonPath);
-            onProgress?.Invoke(55, "仓库结构验证通过，正在分析仓库内容...");
+            onProgress?.Invoke(55, "Reading the scripts…");
 
             // 阶段4: 基于目录结构重合度决定目标文件夹 (55-70%)
             string? bestMatchFolder = null;
@@ -2011,7 +2037,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 }
             }
 
-            onProgress?.Invoke(65, "内容分析完成，正在确定目标位置...");
+            onProgress?.Invoke(65, "Choosing the import folder…");
 
             string targetPath;
             string? oldRepoContent = null;
@@ -2072,11 +2098,11 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 }
             }
 
-            onProgress?.Invoke(70, "正在复制仓库文件...");
+            onProgress?.Invoke(70, "Copying the repository files…");
 
             // 阶段5: 拷贝仓库到目标位置 (70-90%)
             DirectoryHelper.CopyDirectory(repoDir, targetPath);
-            onProgress?.Invoke(90, "仓库复制完成，正在生成更新标记...");
+            onProgress?.Invoke(90, "Recording the update…");
 
             // 阶段6: 生成 repo_updated.json (90-95%)
             try
@@ -2108,73 +2134,18 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 _logger.LogWarning(ex, "ZIP import: failed to generate repo_updated.json.");
             }
 
-            // 仍持有目标目录的来源锁时发布通知：重写的 repo_updated.json 改变文件式修订，并清空本实例的文件哈希缓存。
-            ScriptRepositoryStore.Shared.NotifyUpdated(targetPath);
-            onProgress?.Invoke(95, "正在清理临时文件...");
+            onProgress?.Invoke(95, "Cleaning up temporary files…");
         }
         finally
         {
             resourceAccess?.Dispose();
-            // 阶段7: 清理 (95-100%)
-            DirectoryHelper.DeleteReadOnlyDirectory(ReposTempPath);
+            // 阶段7: 清理 (95-100%)：删除临时解压目录
+            importTemp.Dispose();
         }
 
-        onProgress?.Invoke(100, "导入完成");
+        onProgress?.Invoke(100, "Import complete");
         _logger.LogInformation("ZIP import completed. Target folder: {Folder}", targetFolderName);
         return Path.Combine(ReposPath, targetFolderName);
-    }
-
-    public async Task DownloadRepoAndUnzip(string url)
-    {
-        await _repoWriteLock.WaitAsync();
-        try
-        {
-            // 与仓库版本保留共用按目录的跨进程锁，避免读取到更新过程中的混合来源；只锁官方仓库目录。
-            using var resourceAccess = await ScriptRepositoryStore.Shared.EnterSourceAccessAsync(CenterRepoPath);
-            await DownloadRepoAndUnzipCore(url);
-        }
-        finally
-        {
-            _repoWriteLock.Release();
-        }
-    }
-
-    private async Task DownloadRepoAndUnzipCore(string url)
-    {
-        // 下载
-        var res = await _httpClient.GetAsync(url);
-        if (!res.IsSuccessStatusCode)
-        {
-            throw new Exception("Download failed.");
-        }
-
-        var bytes = await res.Content.ReadAsByteArrayAsync();
-
-        // 获取文件名
-        var contentDisposition = res.Content.Headers.ContentDisposition;
-        var fileName = contentDisposition is { FileName: not null }
-            ? contentDisposition.FileName.Trim('"')
-            : "temp.zip";
-
-        // 创建临时目录
-        if (!Directory.Exists(ReposTempPath))
-        {
-            Directory.CreateDirectory(ReposTempPath);
-        }
-
-        // 保存下载的文件
-        var zipPath = Path.Combine(ReposTempPath, fileName);
-        await File.WriteAllBytesAsync(zipPath, bytes);
-
-        // 删除旧文件夹
-        if (Directory.Exists(CenterRepoPath))
-        {
-            DirectoryHelper.DeleteReadOnlyDirectory(CenterRepoPath);
-        }
-
-        // 使用 System.IO.Compression 解压
-        ZipFile.ExtractToDirectory(zipPath, ReposPath, true);
-        ScriptRepositoryStore.Shared.NotifyUpdated(CenterRepoPath);
     }
 
     public async Task ImportScriptFromClipboard(string clipboardText)
@@ -2203,11 +2174,11 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
             {
                 var uiMessageBox = new Wpf.Ui.Controls.MessageBox
                 {
-                    Title = "脚本订阅",
+                    Title = "Script subscriptions",
                     Content =
-                        $"检测到{(formClipboard ? "剪切板上存在" : "")}脚本订阅链接，解析后需要导入的脚本为：{pathJson}。\n是否导入并覆盖此文件或者文件夹下的脚本？",
-                    CloseButtonText = "关闭",
-                    PrimaryButtonText = "确认导入",
+                        $"Found a script subscription link{(formClipboard ? " on the clipboard" : "")}. Importing the following paths will overwrite existing files or folders with the same names.\n\n{pathJson}\n\nDo you want to import them?",
+                    CloseButtonText = "Close",
+                    PrimaryButtonText = "Confirm import",
                     Owner = Application.Current.MainWindow,
                     WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 };
@@ -2222,10 +2193,10 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
 
                 // ContentDialog dialog = new()
                 // {
-                //     Title = "脚本订阅",
+                //     Title = "Script subscriptions",
                 //     Content = $"检测到{(formClipboard ? "剪切板上存在" : "")}脚本订阅链接，解析后需要导入的脚本为：{pathJson}。\n是否导入并覆盖此文件或者文件夹下的脚本？",
-                //     CloseButtonText = "关闭",
-                //     PrimaryButtonText = "确认导入",
+                //     CloseButtonText = "Close",
+                //     PrimaryButtonText = "Confirm import",
                 // };
                 //
                 // var result = await dialog.ShowAsync();
@@ -2285,14 +2256,27 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
         var paths = Newtonsoft.Json.JsonConvert.DeserializeObject<List<string>>(pathJson);
         if (paths is null || paths.Count == 0)
         {
-            Toast.Warning(I18nService.Instance.Translate("订阅脚本路径为空"));
+            Toast.Warning(I18nService.Instance.Translate("Subscribed script path is empty."));
             return;
+        }
+
+        // 订阅链接来自剪贴板等外部输入，拒绝绝对路径和 ..，防止删除或覆盖脚本目录之外的文件
+        var unsafePaths = paths.Where(path => !SafePath.IsSafeRelativePath(path)).ToList();
+        if (unsafePaths.Count > 0)
+        {
+            _logger.LogWarning("Skipped unsafe paths in the subscription link ({Paths}).", string.Join(", ", unsafePaths));
+            Toast.Warning($"Skipped {unsafePaths.Count} unsafe script paths.");
+            paths = paths.Except(unsafePaths).ToList();
+            if (paths.Count == 0)
+            {
+                return;
+            }
         }
 
         // 保存订阅信息（按当前仓库存储到文件）
         AddSubscribedPathsForCurrentRepo(paths);
 
-        Toast.Information(I18nService.Instance.Translate("获取最新仓库信息中..."));
+        Toast.Information(I18nService.Instance.Translate("Getting the latest repository information..."));
 
         string repoPath;
         try
@@ -2301,7 +2285,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
         }
         catch
         {
-            await ThemedMessageBox.ErrorAsync(I18nService.Instance.Translate("本地无仓库信息，请至少成功更新一次脚本仓库信息！"));
+            await ThemedMessageBox.ErrorAsync(I18nService.Instance.Translate("No local repository information. Update the script repository information successfully at least once first!"));
             return;
         }
 
@@ -2369,10 +2353,10 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 var destPath = Path.Combine(userPath, remainingPath);
 
                 // 备份需要保存的文件
-                List<string> backupFiles = new List<string>();
+                ScriptFileBackup? backup = null;
                 if (first == "js") // 只对JS脚本进行备份
                 {
-                    backupFiles = BackupScriptFiles(path, repoPath);
+                    backup = BackupScriptFiles(path, repoPath);
                 }
 
                 // 如果目标路径存在，先删除
@@ -2395,9 +2379,9 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 }
 
                 // 恢复备份的文件
-                if (first == "js" && backupFiles.Count > 0) // 只对JS脚本进行恢复
+                if (backup != null) // 只有JS脚本会产生备份
                 {
-                    RestoreScriptFiles(path, repoPath);
+                    RestoreScriptFiles(backup, path, repoPath);
                 }
 
                 // Resolving dependencies for JS scripts
@@ -2407,11 +2391,11 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 }
 
                 UpdateSubscribedScriptPaths();
-                Toast.Success(I18nService.Instance.Translate("脚本订阅链接导入完成"));
+                Toast.Success(I18nService.Instance.Translate("Script subscription link imported."));
             }
             else
             {
-                Toast.Warning(string.Format(I18nService.Instance.Translate("未知的脚本路径：{0}"), path));
+                Toast.Warning(string.Format(I18nService.Instance.Translate("Unknown script path: {0}"), path));
             }
         }
     }
@@ -3033,7 +3017,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
             
             _webWindow = new WebpageWindow
             {
-                Title = "Genshin Copilot Scripts | BetterGI 脚本本地中央仓库",
+                Title = "BetterGI Script Library",
                 Width = width,
                 Height = height,
                 Left = left,
@@ -3071,18 +3055,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
 
                 _webWindow.Panel!.WebView.CoreWebView2.AddHostObjectToScript("repoWebBridge", new RepoWebBridge(Config));
 
-                // 允许内部外链使用默认浏览器打开
-                _webWindow.Panel!.WebView.CoreWebView2.NewWindowRequested += (sender, e) =>
-                {
-                    var psi = new ProcessStartInfo
-                    {
-                        UseShellExecute = true,
-                        FileName = e.Uri
-                    };
-                    Process.Start(psi);
-
-                    e.Handled = true;
-                };
+                // 内部外链使用默认浏览器打开：由 WebViewSetup 统一处理，只放行 http、https 地址
             };
 
             _webWindow.NavigateToUri(new Uri("https://bettergi.local/index.html"));
@@ -3184,24 +3157,28 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
     }
 
     /// <summary>
-    /// 备份脚本中需要保存的文件到Temp目录
+    /// 一次脚本更新前的用户文件备份
     /// </summary>
-    /// <param name="scriptPath">脚本在中央仓库中的路径</param>
+    /// <param name="SessionDirectory">本次备份的根目录，恢复完成后整体删除</param>
+    /// <param name="ScriptDirectory">该脚本的备份目录，即 SessionDirectory 下的脚本路径</param>
+    /// <param name="Files">已备份的文件或目录</param>
+    private sealed record ScriptFileBackup(string SessionDirectory, string ScriptDirectory, List<string> Files);
+
+    /// <summary>
+    /// 备份脚本中需要保存的文件到 <see cref="ScriptUpdateBackupPath"/>。
+    /// 每次备份使用独立目录，不会覆盖上次中断时留下的备份
+    /// </summary>
+    /// <param name="scriptPath">脚本在中央仓库中的路径，调用方已校验为安全的相对路径</param>
     /// <param name="repoPath">中央仓库路径</param>
-    /// <returns>备份的文件路径列表</returns>
-    private List<string> BackupScriptFiles(string scriptPath, string repoPath)
+    /// <returns>备份信息；没有需要备份的文件时为 null</returns>
+    private ScriptFileBackup? BackupScriptFiles(string scriptPath, string repoPath)
     {
         var backupFiles = new List<string>();
-        var tempBackupPath = Global.Absolute("User\\Temp");
-        var scriptPathSafe = scriptPath;
-        var backupScriptDir = Path.Combine(tempBackupPath, scriptPathSafe);
+        var sessionDir = Path.Combine(ScriptUpdateBackupPath, $"{DateTime.Now:yyyyMMdd-HHmmss}-{ShortId.Create(null, 8)}");
+        // 备份目录在实际复制文件时才创建，没有需要备份的文件时不留下空目录
+        var backupScriptDir = SafePath.Combine(sessionDir, scriptPath);
         try
         {
-            if (!Directory.Exists(backupScriptDir))
-            {
-                Directory.CreateDirectory(backupScriptDir);
-            }
-
             // 获取脚本的manifest文件内容
             string? manifestContent = null;
 
@@ -3214,8 +3191,8 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 manifestContent = ReadFileFromGitRepository(repoPath, $"{scriptPath}/manifest.json");
                 if (manifestContent == null)
                 {
-                    _logger.LogWarning($"Script manifest file does not exist: {scriptPath}/manifest.json");
-                    return backupFiles;
+                    _logger.LogWarning($"Couldn’t find the script manifest at {scriptPath}/manifest.json.");
+                    return null;
                 }
             }
             else
@@ -3224,8 +3201,8 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 var scriptManifestPath = Path.Combine(repoPath, scriptPath, "manifest.json");
                 if (!File.Exists(scriptManifestPath))
                 {
-                    _logger.LogWarning($"Script manifest file does not exist: {scriptManifestPath}");
-                    return backupFiles;
+                    _logger.LogWarning($"Couldn’t find the script manifest at {scriptManifestPath}.");
+                    return null;
                 }
                 manifestContent = File.ReadAllText(scriptManifestPath);
             }
@@ -3236,15 +3213,15 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
             if (manifest.SavedFiles == null || manifest.SavedFiles.Length == 0)
             {
                 _logger.LogInformation($"Script {scriptPath} has no files to back up.");
-                return backupFiles;
+                return null;
             }
 
             // 获取脚本在用户目录中的路径
             var (first, remainingPath) = GetFirstFolderAndRemainingPath(scriptPath);
             if (!PathMapper.TryGetValue(first, out var userPath))
             {
-                _logger.LogWarning($"Unknown script path mapping: {scriptPath}");
-                return backupFiles;
+                _logger.LogWarning($"Couldn’t find where to install {scriptPath}.");
+                return null;
             }
 
             var scriptUserPath = Path.Combine(userPath, remainingPath);
@@ -3252,8 +3229,15 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
             // 备份每个需要保存的文件
             foreach (var savedFileRaw in manifest.SavedFiles)
             {
+                // savedFiles 来自仓库中的 manifest，拒绝越出脚本目录的路径
+                if (!SafePath.IsSafeRelativePath(savedFileRaw?.TrimEnd('/', '\\')))
+                {
+                    _logger.LogWarning("Skipped an unsafe path in savedFiles ({SavedFile}).", savedFileRaw);
+                    continue;
+                }
+
                 // 自动补全所有目录路径为以/结尾
-                var savedFile = savedFileRaw;
+                var savedFile = savedFileRaw!;
                 var fullPath = Path.Combine(scriptUserPath, savedFile.TrimEnd('/', '\\'));
                 bool isDir = savedFile.EndsWith("/") || Directory.Exists(fullPath);
                 if (!savedFile.EndsWith("/") && Directory.Exists(fullPath))
@@ -3312,19 +3296,21 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
             _logger.LogError(ex, $"An error occurred while backing up script files: {scriptPath}");
         }
 
-        return backupFiles;
+        // 部分文件备份失败时仍返回已备份的部分，让更新后能恢复
+        return backupFiles.Count > 0 ? new ScriptFileBackup(sessionDir, backupScriptDir, backupFiles) : null;
     }
 
     /// <summary>
-    /// 恢复备份的文件到指定位置并清理Temp目录
+    /// 恢复备份的文件到指定位置。全部恢复成功才删除备份；
+    /// 其他情况保留备份，下次启动时由 <see cref="FindUnrestoredBackups"/> 发现并提示用户
     /// </summary>
+    /// <param name="backup">更新前的备份</param>
     /// <param name="scriptPath">脚本在中央仓库中的路径</param>
     /// <param name="repoPath">中央仓库路径</param>
-    private void RestoreScriptFiles(string scriptPath, string repoPath)
+    private void RestoreScriptFiles(ScriptFileBackup backup, string scriptPath, string repoPath)
     {
-        var tempBackupPath = Global.Absolute("User\\Temp");
-        var scriptPathSafe = scriptPath;
-        var backupScriptDir = Path.Combine(tempBackupPath, scriptPathSafe);
+        var backupScriptDir = backup.ScriptDirectory;
+        var restoredAll = false;
         try
         {
             // 获取脚本的manifest文件内容
@@ -3377,6 +3363,7 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
             // 还原所有备份文件
             if (Directory.Exists(backupScriptDir))
             {
+                var failedCount = 0;
                 foreach (var file in Directory.GetFiles(backupScriptDir, "*", SearchOption.AllDirectories))
                 {
                     var relativePath = Path.GetRelativePath(backupScriptDir, file);
@@ -3393,31 +3380,61 @@ public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                     }
                     catch (Exception ex)
                     {
+                        failedCount++;
                         _logger.LogError(ex, $"Failed to restore file: {file} -> {restorePath}");
                     }
                 }
+
+                restoredAll = failedCount == 0;
             }
             else
             {
                 _logger.LogWarning($"Backup directory does not exist: {backupScriptDir}");
             }
-
-            // 清理Temp目录下该脚本的备份
-            try
-            {
-                if (Directory.Exists(backupScriptDir))
-                {
-                    Directory.Delete(backupScriptDir, true);
-                }
-            }
-            catch (Exception ex)
-            {
-            _logger.LogWarning(ex, "Failed to clean up the temporary script backup directory.");
-            }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, $"An error occurred while restoring script files: {scriptPath}");
+        }
+        finally
+        {
+            // 清理该脚本的备份：只在全部恢复成功后删除，否则保留，避免用户数据随备份一起丢失
+            if (restoredAll)
+            {
+                var cleanup = StorageFileOperations.DeletePath(backup.SessionDirectory);
+                if (cleanup.SkippedFiles > 0)
+                {
+                    _logger.LogWarning("Couldn’t remove the script backup folder {Directory}.", backup.SessionDirectory);
+                }
+            }
+            else if (Directory.Exists(backup.SessionDirectory))
+            {
+                _logger.LogWarning("Some data for {ScriptPath} could not be restored. The backup is still in {Directory}.", scriptPath, backup.SessionDirectory);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 查找本进程启动之前留下、尚未恢复的脚本数据备份目录。
+    /// 本进程启动之后创建的备份属于正在进行的更新，不计入
+    /// </summary>
+    /// <param name="startedAt">本进程的启动时间</param>
+    public static IReadOnlyList<string> FindUnrestoredBackups(DateTimeOffset startedAt)
+    {
+        try
+        {
+            if (!Directory.Exists(ScriptUpdateBackupPath))
+            {
+                return [];
+            }
+
+            return Directory.GetDirectories(ScriptUpdateBackupPath)
+                .Where(directory => Directory.GetCreationTimeUtc(directory) < startedAt.UtcDateTime)
+                .ToList();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return [];
         }
     }
 }

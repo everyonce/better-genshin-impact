@@ -1,9 +1,9 @@
+using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Core.Simulator;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.DpiAwareness;
 using BetterGenshinImpact.Helpers.Ui;
-using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.View.Windows;
 using Microsoft.Extensions.Logging;
 using System;

@@ -16,7 +16,7 @@ public sealed class InstanceRootIdentityTests
     {
         var endpoint = new InstanceEndpoint { InstanceType = BetterGiInstanceType.Primary,
             ProcessId = 28072, WindowsSessionId = rootSession };
-        Assert.True(InstanceService.IsExpectedRootEndpoint(endpoint, rootSession, 35832));
+        Assert.True(RootProcessClient.IsExpectedRootEndpoint(endpoint, rootSession, 35832));
     }
 
     /// <summary>A non-1 session must not weaken type, registered-session, valid-PID, or self-target checks.</summary>
@@ -32,14 +32,14 @@ public sealed class InstanceRootIdentityTests
         int? registeredSession)
     {
         var endpoint = new InstanceEndpoint { InstanceType = type, ProcessId = processId, WindowsSessionId = session };
-        Assert.False(InstanceService.IsExpectedRootEndpoint(endpoint, registeredSession, 35832));
+        Assert.False(RootProcessClient.IsExpectedRootEndpoint(endpoint, registeredSession, 35832));
     }
 
     /// <summary>No root connection is distinct from a root with an arbitrary console session number.</summary>
     [Fact]
     public void MissingEndpointIsRejected()
     {
-        Assert.False(InstanceService.IsExpectedRootEndpoint(null, 2, 35832));
+        Assert.False(RootProcessClient.IsExpectedRootEndpoint(null, 2, 35832));
     }
 
     /// <summary>Recovery takes the verified root's session, rather than a caller-provided or hardcoded session.</summary>

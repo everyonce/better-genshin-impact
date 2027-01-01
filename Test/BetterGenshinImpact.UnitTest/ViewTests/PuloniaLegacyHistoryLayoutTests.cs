@@ -1,7 +1,5 @@
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.IO;
-using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -9,65 +7,28 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.View.Controls;
 using BetterGenshinImpact.ViewModel.Pages.Pulonia;
 using CommunityToolkit.Mvvm.Input;
+using BetterGenshinImpact.Pulonia.Models;
+using BetterGenshinImpact.Pulonia.Services;
+using BetterGenshinImpact.ViewModel.Pages;
+using System.Reflection;
 
 namespace BetterGenshinImpact.UnitTest.ViewTests;
 
-/// <summary>Serializes process-wide WPF resources; run this layout Fact in its own filtered test host.</summary>
-[CollectionDefinition("Offscreen legacy history layout", DisableParallelization = true)]
-public sealed class PuloniaLegacyHistoryLayoutCollection { }
-
-/// <summary>Constructs the actual read-only history view without a store, application host, HWND or user data.</summary>
-[Collection("Offscreen legacy history layout")]
-public sealed class PuloniaLegacyHistoryLayoutTests
+/// <summary>Constructs the actual read-only history view without loading a store, application host, HWND or user data.</summary>
+[Collection(nameof(OffscreenLayoutCollection))]
+public sealed class PuloniaLegacyHistoryLayoutTests(OffscreenLayoutFixture fixture)
 {
     /// <summary>Checks both viewport sizes, long labels and truncated facts in one plain-Application lifetime.</summary>
     [Fact]
-    public void ReadOnlyHistory_ConstructsAtNormalAndNarrowSizesWithoutExecutingCommands()
-    {
-        ExceptionDispatchInfo? failure = null;
-        var thread = new Thread(() =>
+    public Task ReadOnlyHistory_ConstructsAtNormalAndNarrowSizesWithoutExecutingCommands()
+        => fixture.CheckAsync(fixturePath =>
         {
-            try { CheckOnSta(); }
-            catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
-        }) { IsBackground = true, Name = "Offscreen legacy history layout" };
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(30)), "Off-screen history layout exceeded 30 seconds; stop this test host.");
-        failure?.Throw();
-    }
-
-    /// <summary>Uses embedded translations and software-only WPF; the fixture path is never created or populated.</summary>
-    private static void CheckOnSta()
-    {
-        Assert.Null(Application.Current);
-        var oldPath = Global.StartUpPath;
-        var fixturePath = Path.Combine(Path.GetTempPath(), "BetterGI-Offscreen-History-" + Guid.NewGuid().ToString("N"));
-        Assert.False(Directory.Exists(fixturePath));
-        var oldRenderMode = RenderOptions.ProcessRenderMode;
-        var trace = PresentationTraceSources.DataBindingSource;
-        var oldLevel = trace.Switch.Level;
-        using var errors = new BindingErrors();
-        Application? application = null;
-        // I18nService checks User/I18n on first use: redirect before loading any view or markup extension.
-        Global.StartUpPath = fixturePath;
-        RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
-        trace.Switch.Level = SourceLevels.Error;
-        trace.Listeners.Add(errors);
-        try
-        {
-            application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-            application.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ThemesDictionary
-            {
-                Theme = Wpf.Ui.Appearance.ApplicationTheme.Dark
-            });
-            application.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ControlsDictionary());
             var data = new HistoryData();
             var view = new PuloniaLegacyHistoryView { DataContext = data };
             Layout(view, new Size(1000, 760));
@@ -93,24 +54,8 @@ public sealed class PuloniaLegacyHistoryLayoutTests
                 CheckReadOnlyBindingsAndCommands(view, data);
             }
             Assert.Equal(0, data.CommandExecutions);
-            Assert.Empty(application.Windows.Cast<Window>());
-            Assert.Equal(RenderMode.SoftwareOnly, RenderOptions.ProcessRenderMode);
-            Assert.False(Directory.Exists(fixturePath));
-            Assert.True(errors.Text.Length == 0, errors.Text);
-        }
-        finally
-        {
-            trace.Listeners.Remove(errors);
-            trace.Switch.Level = oldLevel;
-            Global.StartUpPath = oldPath;
-            try { application?.Shutdown(); }
-            finally
-            {
-                RenderOptions.ProcessRenderMode = oldRenderMode;
-                Dispatcher.CurrentDispatcher.InvokeShutdown();
-            }
-        }
-    }
+            CheckHistoryTabs(fixturePath);
+        });
 
     /// <summary>Checks the real list/detail templates and bounded selected text rather than a recreated XAML sample.</summary>
     private static void CheckContent(PuloniaLegacyHistoryView view, HistoryData data, Size size)
@@ -362,16 +307,56 @@ public sealed class PuloniaLegacyHistoryLayoutTests
         public bool HasUnresolvedFacts => unresolved;
     }
 
-    /// <summary>Retains binding diagnostics only while this isolated test owns the listener.</summary>
-    private sealed class BindingErrors : TraceListener
+
+    /// <summary>Supplies display metadata for layout and fails if the view tries to run a task.</summary>
+    public class HistoryMetadataOnly : DispatchProxy
     {
-        /// <summary>Small diagnostic text collected on the fixture's STA.</summary>
-        private readonly StringBuilder _text = new();
-        /// <summary>Actual diagnostics for the final assertion.</summary>
-        public string Text => _text.ToString();
-        /// <inheritdoc />
-        public override void Write(string? message) => _text.Append(message);
-        /// <inheritdoc />
-        public override void WriteLine(string? message) => _text.AppendLine(message);
+        /// <summary>Offscreen layout can request task definitions or attach the run-change handler.</summary>
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
+            targetMethod?.Name switch
+            {
+                "get_Definitions" => Array.Empty<PuloniaTaskDefinition>(),
+                "add_RunChanged" or "remove_RunChanged" => null,
+                _ => throw new InvalidOperationException($"Layout called {targetMethod?.Name}.")
+            };
+    }
+
+    /// <summary>Switches the real templates without a window, watcher, or task scheduler.</summary>
+    private static void CheckHistoryTabs(string fixturePath)
+    {
+        using var store = new PuloniaTaskStore(fixturePath);
+        var service = DispatchProxy.Create<IPuloniaTaskService, HistoryMetadataOnly>();
+        using var model = new PuloniaTaskHistoryViewModel(service, store);
+        var view = new PuloniaHistoryTabs { DataContext = model };
+        var tabs = Assert.IsType<TabControl>(view.Content);
+
+        foreach (var size in new[] { new Size(1000, 760), new Size(600, 700) })
+        {
+            model.ShowCurrentRuns("selected-plan");
+            Layout(view, size);
+            var live = Assert.Single(Descendants(view).OfType<PuloniaTaskHistoryView>());
+            Assert.Same(model, live.DataContext);
+            Assert.InRange(live.ActualWidth, size.Width * .8, size.Width);
+            Assert.True(live.ActualHeight > size.Height / 2);
+            Assert.Empty(Descendants(view).OfType<PuloniaLegacyHistoryView>());
+
+            var archiveTab = Assert.IsType<TabItem>(tabs.Items[1]);
+            Assert.False(string.IsNullOrWhiteSpace(archiveTab.Header?.ToString()));
+            archiveTab.IsSelected = true;
+            Layout(view, size);
+            Assert.Equal(1, model.HistoryTabIndex);
+            var archive = Assert.Single(Descendants(view).OfType<PuloniaLegacyHistoryView>());
+            Assert.Same(model.Archive, archive.DataContext);
+            Assert.InRange(archive.ActualWidth, size.Width * .8, size.Width);
+            Assert.True(archive.ActualHeight > size.Height / 2);
+            Assert.Empty(Descendants(view).OfType<PuloniaTaskHistoryView>());
+
+            // An explicit link to this same plan should return to its filtered current runs.
+            model.ShowCurrentRuns("selected-plan");
+            Layout(view, size);
+            Assert.Equal("selected-plan", model.PlanFilterId);
+            Assert.Equal(0, tabs.SelectedIndex);
+            Assert.Single(Descendants(view).OfType<PuloniaTaskHistoryView>());
+        }
     }
 }

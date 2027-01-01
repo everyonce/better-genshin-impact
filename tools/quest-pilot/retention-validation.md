@@ -15,9 +15,8 @@ successful pause result.
 - Delete only registered, unchanged PNG/JSON pairs while holding exclusive handles.
   Preserve unknown, changed, locked and historical files; stop capture if these
   prevent staying within the cap. Reject filesystem links and image overwrites.
-- Identical consecutive PNGs use NTFS hard links when available. Their distinct
-  frame paths and metadata remain valid. Unsupported links fall back to ordinary
-  writes inside the same logical budget.
+- Each screenshot, including an identical consecutive PNG, is written as an
+  independent file. Every image counts against the storage limit.
 - Observation trees have an additional 1 GiB / 4,096-file guard, including metadata.
   Images are limited to 16 MiB, with 128 KiB reserved for companion JSON.
 - Require 2 GiB free space plus the pending payload and metadata reserve.
@@ -33,6 +32,29 @@ successful pause result.
 
 The listener requires native `captureStorageVersion=1` before focusing or capturing.
 A JavaScript-only update into an older application is not a valid deployment.
+
+## Measuring delays caused by screenshot cleanup
+
+For a live comparison, append `--compare-image-writes` to the patrol command.
+In a single-route run it requires `--gpu-adviser`. Each measured write has a
+50% chance of reading the oldest ordinary screenshot and its metadata while
+the new PNG encodes. This gives Windows a chance to cache the files for the
+following sweep. Both groups use the same encoder, verification, pins and quotas.
+
+Start evaluating after the history fills up. Compare `timings.pngWaitMs` in the
+two groups to see how long the controller actually waited. To explain a slow
+frame, check the following fields.
+
+| Field in `timings` | Meaning |
+| --- | --- |
+| `retention.readAhead` | Assigned group. The reader can skip an ineligible file. |
+| `retention.attempts` | Number of attempted pair retirements, including refusals. |
+| `retention.ms` | Time spent checking paths, opening, hashing, marking for deletion and closing files, counting the remaining images and saving the ledger. These times are included in `screenshotMs.rotation`. |
+| `screenshotMs.readAheadWait` | Additional time after encoding needed to finish the read before the sweep. |
+
+The read stays within the capture queue's existing admission slot and checks
+for cancellation between 64 KiB blocks. A slow disk read in progress
+must still finish. Include that wait when evaluating the result.
 
 ## Automatic release retention
 

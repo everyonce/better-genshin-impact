@@ -104,6 +104,22 @@ public sealed class DesktopCaptureApplicationTests
         input.ReleaseAll(); input.Dispose(); input.ReleaseAll();
     }
 
+    /// <summary>Starting a task must never bring a desktop capture target forward.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PreparingCaptureNeverActivatesItsWindow(bool foreground)
+    {
+        var window = new Window { IsForeground = foreground };
+        using var runtime = CreateRuntime(DesktopCapturePolicy.ObserveOnly, window);
+        if (foreground)
+            TaskRunner.PrepareGameInput(runtime);
+        else
+            Assert.Throws<InvalidOperationException>(() => TaskRunner.PrepareGameInput(runtime));
+
+        Assert.Equal(0, window.Activations);
+    }
+
     /// <summary>Only the explicit native observer can enter without controller permission; generic tasks remain denied.</summary>
     [Fact]
     public void PassiveRuntimeCannotBecomeControllerOrGenericTask()

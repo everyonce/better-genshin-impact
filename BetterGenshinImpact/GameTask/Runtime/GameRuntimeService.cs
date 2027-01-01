@@ -115,6 +115,26 @@ public sealed class GameRuntimeService
     }
 
     /// <summary>
+    /// 最近一次启动失败的原因；启动成功或重新开始启动后为 null，用户主动取消不算失败
+    /// </summary>
+    public string? LastStartError { get; private set; }
+
+    /// <summary>
+    /// 启动后又失去了游戏：游戏已退出，或云原神断线。重新启动或主动停止后为 false
+    /// </summary>
+    public bool IsLost { get; private set; }
+
+    /// <summary>
+    /// 失去游戏，任务还没有停止时触发。在截图调度线程上触发
+    /// </summary>
+    public event EventHandler? Lost;
+
+    /// <summary>
+    /// 启动失败、<see cref="LastStartError"/> 已更新后在 UI 线程上触发
+    /// </summary>
+    public event EventHandler? StartFailed;
+
+    /// <summary>
     /// <see cref="IsStarting"/> 变化后在 UI 线程上触发
     /// </summary>
     public event EventHandler? StartingChanged;
@@ -192,6 +212,15 @@ public sealed class GameRuntimeService
     /// </summary>
     public Task StopAsync()
     {
+        IsLost = false;
+        return StopAnywayAsync();
+    }
+
+    /// <summary>
+    /// 停止截图器，不改变 <see cref="IsLost"/>
+    /// </summary>
+    private Task StopAnywayAsync()
+    {
         Interlocked.Increment(ref _stopVersion);
         var uiDispatcher = Application.Current.Dispatcher;
         return uiDispatcher.CheckAccess()
@@ -248,7 +277,16 @@ public sealed class GameRuntimeService
     /// <summary>
     /// 关闭游戏。截图器会在下一次调度时发现游戏已退出并自动停止
     /// </summary>
-    public void CloseGame() => _provider.CloseGame(Current);
+    public void CloseGame()
+    {
+        _isClosingGame = true;
+        _provider.CloseGame(Current);
+    }
+
+    /// <summary>
+    /// 已主动要求关闭游戏，随后的退出不算失去连接
+    /// </summary>
+    private volatile bool _isClosingGame;
 
     private async Task<GameRuntime?> StartCoreAsync(CancellationToken ct, long stopVersion, bool desktopStartupFocus = false)
     {
@@ -271,17 +309,19 @@ public sealed class GameRuntimeService
                 return current;
             }
 
+            LastStartError = null;
+            IsLost = false;
             if (!CheckTriggerInterval())
             {
                 return null;
             }
 
-            GameRuntime? runtime;
+            GameRuntimeAcquisition acquisition;
             SetStarting(true);
             try
             {
                 // Only the explicit task-gated entry reaches this intent, after stop cleanup and the start lock.
-                runtime = desktopStartupFocus
+                acquisition = desktopStartupFocus
                     ? await (_provider as Win32RuntimeProvider
                         ?? throw new InvalidOperationException("DesktopDc startup requires the Win32 provider."))
                         .AcquireForDesktopAutomationAsync(ct)
@@ -297,8 +337,9 @@ public sealed class GameRuntimeService
                 SetStarting(false);
             }
 
-            if (runtime is null)
+            if (acquisition.Runtime is not { } runtime)
             {
+                ReportStartFailure(acquisition.FailureReason);
                 return null;
             }
 
@@ -312,6 +353,12 @@ public sealed class GameRuntimeService
 
             Bind(runtime);
             return runtime;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // 例如分辨率不合规、游戏窗口最小化；记录后继续向上抛出，由调用方提示
+            ReportStartFailure(ex.Message);
+            throw;
         }
         finally
         {
@@ -346,8 +393,23 @@ public sealed class GameRuntimeService
         }
 
         Current = runtime;
+        // 手动选窗不经过 StartCoreAsync，在这里统一清除上次的失败原因
+        LastStartError = null;
+        IsLost = false;
+        _isClosingGame = false;
         _logger.LogDebug("Game runtime bound: {Kind}, window handle {Handle}", runtime.Kind, runtime.Window.Handle);
         Started?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// 记录启动失败的原因并通知
+    /// </summary>
+    /// <param name="reason">原因</param>
+    private void ReportStartFailure(string? reason)
+    {
+        LastStartError = reason;
+        _logger.LogWarning("Could not start capture. {Reason}", reason);
+        StartFailed?.Invoke(this, EventArgs.Empty);
     }
 
     private void SetStarting(bool value)
@@ -383,7 +445,9 @@ public sealed class GameRuntimeService
             return true;
         }
 
-        ThemedMessageBox.Error(I18nService.Instance.Translate("触发器触发频率必须大于0"));
+        string reason = I18nService.Instance.Translate("触发器触发频率必须大于0");
+        ReportStartFailure(reason);
+        _ = ThemedMessageBox.ErrorAsync(reason);
         return false;
     }
 
@@ -394,7 +458,13 @@ public sealed class GameRuntimeService
     {
         try
         {
-            await StopAsync();
+            if (!_isClosingGame)
+            {
+                IsLost = true;
+                Lost?.Invoke(this, EventArgs.Empty);
+            }
+
+            await StopAnywayAsync();
         }
         catch (Exception ex)
         {

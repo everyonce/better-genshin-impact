@@ -24,6 +24,23 @@ desktop. After a failed connection, Windows can still report the id of a
 session it has removed. BetterGI checks that Windows can find the session
 and preserves disconnected desktops that may contain a running game.
 
+### Measuring pauses between requests
+
+Use `--settled-receipts` on `run-rdp-patrol.py` or `run-rdp-route.py` to
+test a shorter wait between requests. The pilot acknowledges a completed
+request after it releases its controls and finishes any automatic pause.
+The route worker confirms the same id, frame and idle state over the
+existing authenticated pipe. Without that evidence it uses the usual
+settling interval. The option is off by default.
+
+Read `records[].settlement` in each leg's `progress.json`. A true
+`nativeAck` means the worker used the acknowledgement. `waitMs` includes
+the settlement and final ownership checks. It starts after reading the
+terminal receipt. To compare the total gap between requests, subtract
+the previous receipt's `timestamp` from the next request's `createdAt`.
+Compare like actions and check the game images, controller results
+and verified lap counts before enabling the trial for longer runs.
+
 ## Approve stable launch shortcuts once
 
 The optional approved launcher uses one fixed Windows scheduled task, `\BetterGI Automation\StartHost`. Its action is an administrator-owned helper in `C:\Program Files\BetterGI Automation`, running with the current user's `InteractiveToken` and highest available privilege. It accepts no caller arguments, stores no password, and launches only the newest verified numbered BetterGI package from this workspace with `--automation --desktopClone`. It never invokes workspace PowerShell/Python scripts while elevated. Protected helper/config/task ownership belongs to Administrators; the ordinary user receives read/execute permission.
@@ -260,6 +277,8 @@ The required full solution verification always uses Debug. For an optimized runt
 ```powershell
 & tools/rdp-automation/build-runtime.ps1 -PublishConfiguration Release
 ```
+
+Numbered releases pick up the English map editor and script browser from `Build/EnglishWeb/dist` in the build checkout or its shared artifacts workspace. Use `-WebAssetsRoot` for a different prebuilt copy. Build the two pages locally with [the English web build](../../Build/EnglishWeb/README.md) if they are missing.
 
 Copy the current local settings separately into the new package:
 
@@ -798,11 +817,16 @@ The accepted four-leg experiment demonstrates automatic continuation across this
 
 ## Coordinated root and child upgrade (explicit, scheduling held)
 
-This opt-in path requires a build containing `rootUpgradeVersion: 1`. It has no deployment or live qualification merely because its inactive tests pass. Keep the current root/child/game unchanged until live work is authorized.
+Use this path to switch both BetterGI processes while keeping the same game alive. Park between laps first. The authenticated bootstrap child must report `rootUpgradeVersion` 1, its runtime must be detached, and game input must be released.
 
-1. Publish two distinct, verified sibling releases with the same new binaries: an endpoint-only bootstrap and the final root package. Reuse the existing **idle-only, endpoint-only** child replacement into the bootstrap; never interrupt a task. The original root stays connected/minimized and its game/session stays alive.
-2. Gather the actual fresh bootstrap PID/session/nonce and protected game PID/native creation FILETIME. Require idle/detached input and runtime, the original connected root and explicit restart opt-ins. Do not infer these identities from old logs or another session's access denial.
-3. Invoke the new bounded transaction, replacing every placeholder with those actual values:
+Choose the bootstrap that matches your **current host**.
+
+| Current host | Bootstrap | Final release |
+|---|---|---|
+| Supports named accounts | Publish two verified sibling releases with identical binaries. Start the first as the bootstrap. | Launch the second as the held host and child. |
+| Predates named accounts and reports `rootUpgradeVersion` 0 | Keep the verified v1 child. It can register with the v1 host and retire it safely. | Pin all three releases using `--account-transition`. The new host and child switch to the account protocol together. |
+
+Use idle-only child replacement with control-endpoint startup to prepare the bootstrap. Read its fresh PID, session and nonce, then confirm that the game's PID and native creation time still match. Substitute these values in the command below.
 
 ```powershell
 python tools/rdp-automation/rdp_control.py upgrade-root-child `
@@ -811,6 +835,15 @@ python tools/rdp-automation/rdp_control.py upgrade-root-child `
   --game-started-file-time <native-filetime> `
   --target-directory <final-release-directory> --job-dir <new-evidence-directory> --timeout 180
 ```
+
+Two options apply to this command only.
+
+- Use `--rdp-process-handles` when the game and worker can be inspected only from RDP. The ordinary command runner opens them there. The caller checks both copied handles and retains them through the restart. The helper exits as soon as it receives an acknowledgment or its deadline expires.
+- For the first named-account upgrade, use `--account-transition` followed by the SHA-256 hashes of the host EXE, host DLL, bootstrap EXE, bootstrap DLL, final EXE and final DLL, in that order. Use the manifests for the releases you tested.
+
+On a pre-account installation, the new host verifies the original RDP session and game before assigning the first BetterGI profile to Virtual Desktop. Existing profiles take precedence. Windows and HoYoverse credentials stay unchanged.
+
+When publishing from a linked worktree, the client uses the original workspace's registered launcher. The worktrees must share a Git repository and matching launcher source. The installed task and helper hashes are still verified.
 
 Before retiring anything, the client verifies the actual existing approved task definition, enabled state, user/repository/artifacts binding and installed fixed-helper bytes through `start-host.ps1 -ValidateApprovedTask`. This neither installs nor repairs a task. Historical failed registration or a successful warm-host reuse proves nothing about this cold-launch prerequisite. Failure stops before retirement.
 

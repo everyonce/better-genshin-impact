@@ -2,10 +2,12 @@ using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Input;
 using System.Windows.Threading;
+using BetterGenshinImpact.Pulonia.Models;
+using BetterGenshinImpact.Service.GameHosting;
 using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.View.Controls;
+using BetterGenshinImpact.ViewModel.Games;
 using Xunit;
 
 namespace BetterGenshinImpact.EnglishTest;
@@ -54,24 +56,35 @@ public sealed class DynamicControlTests
         Drain();
     });
 
+    /// <summary>Keep local and background game actions identifiable across a language switch.</summary>
     [Fact]
-    public void TwoStateButtonTranslatesDefaultsAndRefreshesOnWorkerLanguageChange() => RunSta(() =>
+    public void HomeActionsUseTheCurrentLanguageAndKeepTheirCommandIds() => RunSta(() =>
     {
-        I18nService.Instance.ChangeLanguage("en");
-        var enableCommand = new RoutedCommand();
-        var disableCommand = new RoutedCommand();
-        var button = new TwoStateButton
-        {
-            EnableCommand = enableCommand,
-            DisableCommand = disableCommand
-        };
+        var report = new GameReport { IsRunning = true, IsWindowVisible = true };
+        var local = new AccountGame("test", GamePlace.Local, report);
+        var cloud = local with { Place = GamePlace.Cloud };
+        var hidden = cloud with { Report = report with { IsWindowVisible = false } };
 
-        button.IsChecked = true;
-        Assert.Equal("Stop", button.Content);
-        Assert.Same(disableCommand, button.Command);
-        button.IsChecked = false;
-        Assert.Equal("Start", button.Content);
-        Assert.Same(enableCommand, button.Command);
+        // Exercise the same status projection the home page binds after each refresh.
+        void CheckActions(string start, string stop, string close, string hide, string description, string show)
+        {
+            var open = Assert.Single(GameStatusView.Create(null, GamePlace.Local).Actions);
+            Assert.Equal((GameActionKind.Open, start), (open.Kind, open.Text));
+
+            var running = GameStatusView.Create(local, GamePlace.Local).Actions;
+            Assert.Collection(running,
+                action => Assert.Equal((GameActionKind.Detach, stop), (action.Kind, action.Text)),
+                action => Assert.Equal((GameActionKind.Close, close), (action.Kind, action.Text)));
+
+            var hideAction = GameStatusView.Create(cloud, GamePlace.Cloud).Actions[0];
+            Assert.Equal((GameActionKind.Hide, hide, description),
+                (hideAction.Kind, hideAction.Text, hideAction.Description));
+            var showAction = GameStatusView.Create(hidden, GamePlace.Cloud).Actions[0];
+            Assert.Equal((GameActionKind.Show, show), (showAction.Kind, showAction.Text));
+        }
+
+        I18nService.Instance.ChangeLanguage("en");
+        CheckActions("Start", "Stop", "Close Game", "Hide Screen", "Tasks keep running", "Show Screen");
 
         Exception? workerFailure = null;
         var worker = new Thread(() =>
@@ -83,16 +96,10 @@ public sealed class DynamicControlTests
         Assert.True(worker.Join(TimeSpan.FromSeconds(5)));
         if (workerFailure != null) ExceptionDispatchInfo.Capture(workerFailure).Throw();
         Drain();
+        CheckActions("启动", "停止", "关闭游戏", "收起画面", "任务照常进行", "显示画面");
 
-        Assert.Equal("启动", button.Content);
-        Assert.Same(enableCommand, button.Command);
-        button.IsChecked = true;
-        Assert.Equal("停止", button.Content);
-        Assert.Same(disableCommand, button.Command);
         I18nService.Instance.ChangeLanguage("en");
-        Drain();
-        Assert.Equal("Stop", button.Content);
-        Assert.Same(disableCommand, button.Command);
+        CheckActions("Start", "Stop", "Close Game", "Hide Screen", "Tasks keep running", "Show Screen");
     });
 
     private static void Drain() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);

@@ -27,7 +27,7 @@
       FontFamily="{StaticResource TextThemeFontFamily}"
       Foreground="{DynamicResource TextFillColorPrimaryBrush}"
       mc:Ignorable="d">
-    <Page.Resources><ResourceDictionary><ResourceDictionary.MergedDictionaries><ResourceDictionary Source="/BetterGI;component/View/Controls/Resin/ResinUsageResources.xaml" /></ResourceDictionary.MergedDictionaries></ResourceDictionary></Page.Resources>
+    <Page.Resources><ResourceDictionary><ResourceDictionary.MergedDictionaries><ResourceDictionary Source="/BetterGI;component/View/Controls/Resin/ResinUsageResources.xaml" /><ResourceDictionary Source="/BetterGI;component/View/Controls/DomainSourceResources.xaml" /></ResourceDictionary.MergedDictionaries></ResourceDictionary></Page.Resources>
 
     <StackPanel Margin="{StaticResource PagePadding}">
         <TextBlock Margin="0,0,0,12"
@@ -79,6 +79,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="打牌 卡牌"
                                   Text="{i18n:T 自动七圣召唤}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -127,7 +128,7 @@
                                Content="{i18n:T 脚本仓库}"
                                Command="{Binding OpenLocalScriptRepoCommand}"
                                Icon="{ui:SymbolIcon Archive24}" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="2"
                               Width="180"
@@ -190,6 +191,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="砍树 木头 木材"
                                   Text="{i18n:T 自动伐木}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -420,6 +422,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="连招 打法"
                                   Text="{i18n:T 选择战斗策略}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -479,6 +482,7 @@
                                 <ui:TextBlock Grid.Row="0"
                                               Grid.Column="0"
                                               FontTypography="Body"
+                                              behavior:SettingSearch.Keywords="打完不停"
                                               Text="{i18n:T 自动检测战斗结束}"
                                               TextWrapping="Wrap" />
                                 <ui:TextBlock Grid.Row="1"
@@ -818,10 +822,10 @@
                         </StackPanel>
                     </ui:CardExpander>
                 </Grid>
-
+                
                 <Separator Margin="-18,0"
                            BorderThickness="0,1,0,0" />
-
+                
                 <Grid Margin="16,10,52,0">
                     <!-- 战斗中视觉识别配置 -->
                     <ui:CardExpander Margin="0,0,0,12"
@@ -941,10 +945,10 @@
                         </StackPanel>
                     </ui:CardExpander>
                 </Grid>
-
+                
                 <Separator Margin="-18,0"
                            BorderThickness="0,1,0,0" />
-
+                
                 <ui:CardExpander Margin="16,10,52,12"
                                  ContentPadding="0"
                                  IsExpanded="False">
@@ -971,7 +975,7 @@
                                           TextWrapping="Wrap" />
                         </Grid>
                     </ui:CardExpander.Header>
-
+                        
                     <Grid Margin="16">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
@@ -996,7 +1000,7 @@
                                 </Style.Triggers>
                             </Style>
                         </Grid.Resources>
-
+                        
                         <ui:TextBlock Grid.Row="0"
                                       Grid.Column="0"
                                       FontTypography="Body"
@@ -1007,8 +1011,8 @@
                                       Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                       Text="{i18n:T 实时检测盾奶位战技CD}"
                                       TextWrapping="Wrap" />
-
-                        <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                        
+                        <ComboBox Grid.Row="0"
                                   Grid.RowSpan="2"
                                   Grid.Column="1"
                                   MinWidth="80"
@@ -1016,7 +1020,7 @@
                                   VerticalContentAlignment="Center"
                                   Margin="10,0,10,0"
                                   ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.AvatarIndexList}}"
-                                  SelectedItem="{Binding Config.AutoFightConfig.GuardianAvatar, Mode=TwoWay}" />
+                                  SelectedItem="{Binding Config.AutoFightConfig.GuardianAvatar, Mode=TwoWay}" i18n:OptionDisplay.Path="" />
 
                         <ui:TextBlock Grid.Row="0"
                                       Grid.Column="2"
@@ -1035,7 +1039,7 @@
                                       Text="{i18n:T 自动释放E或Q战技}"
                                       TextWrapping="Wrap"
                                       Style="{StaticResource GuardianVisibilityStyle}"/>
-
+                        
                         <ui:TextBlock  Grid.Row="0"
                                        Grid.RowSpan="2"
                                        Grid.Column="3"
@@ -1052,7 +1056,7 @@
                                          Grid.Column="3"
                                          Margin="0,0,5,0"
                                          IsChecked="{Binding Config.AutoFightConfig.GuardianCombatSkip, Mode=TwoWay}">
-
+                            
                             <ui:ToggleSwitch.Style>
                                 <Style TargetType="ui:ToggleSwitch" BasedOn="{StaticResource {x:Type ui:ToggleSwitch}}">
                                     <Setter Property="Visibility" Value="Visible"/>
@@ -1064,7 +1068,7 @@
                                 </Style>
                             </ui:ToggleSwitch.Style>
                         </ui:ToggleSwitch>
-
+                        
                         <ui:TextBlock  Grid.Row="0"
                                        Grid.RowSpan="2"
                                        Grid.Column="4"
@@ -1075,13 +1079,13 @@
                                        Text="{i18n:T Q爆发}"
                                        TextWrapping="Wrap"
                                        Style="{StaticResource GuardianVisibilityStyle}"/>
-
+                        
                         <ui:ToggleSwitch Grid.Row="0"
                                          Grid.RowSpan="2"
                                          Grid.Column="4"
                                          Margin="0,0,5,0"
                                          IsChecked="{Binding Config.AutoFightConfig.BurstEnabled, Mode=TwoWay}">
-
+                            
                             <ui:ToggleSwitch.Style>
                                 <Style TargetType="ui:ToggleSwitch" BasedOn="{StaticResource {x:Type ui:ToggleSwitch}}">
                                     <Setter Property="Visibility" Value="Visible"/>
@@ -1093,24 +1097,24 @@
                                 </Style>
                             </ui:ToggleSwitch.Style>
                         </ui:ToggleSwitch>
-
+                        
                         <ui:TextBlock Grid.Row="2"
-                                      Grid.Column="0"
+                                      Grid.Column="0" 
                                       Grid.ColumnSpan="4"
                                       Margin="0,10,10,0"
                                       FontTypography="Body"
                                       HorizontalAlignment="Right"
                                       VerticalAlignment="Center"
                                       Text="{i18n:T 检测盾奶位战技短按或长按，禁用:短按 / 启用:长按}"
-                                      TextWrapping="Wrap"
+                                      TextWrapping="Wrap" 
                                       Style="{StaticResource GuardianVisibilityStyle}"/>
-
+                        
                         <ui:ToggleSwitch Grid.Row="2"
                                          Grid.Column="4"
-                                         Margin="0,10,36,0"
+                                         Margin="0,10,36,0" 
                                          VerticalAlignment="Center"
                                          IsChecked="{Binding Config.AutoFightConfig.GuardianAvatarHold,Mode=TwoWay}">
-
+                            
                             <ui:ToggleSwitch.Style>
                                 <Style TargetType="ui:ToggleSwitch" BasedOn="{StaticResource {x:Type ui:ToggleSwitch}}">
                                     <Setter Property="Visibility" Value="Visible"/>
@@ -1124,10 +1128,10 @@
                         </ui:ToggleSwitch>
                  </Grid>
                 </ui:CardExpander>
-
+                
                 <Separator Margin="-18,0"
                            BorderThickness="0,1,0,0" />
-
+                
                 <Grid Margin="16,10,52,0">
 
                     <ui:CardExpander Margin="0,0,0,12"
@@ -1282,7 +1286,7 @@
                                 Margin="10,0,20,0"
                                 MinWidth="50"
                                 Text="{Binding Config.AutoFightConfig.Timeout}"/>
-
+                    
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="2"
                                   FontTypography="Body"
@@ -1303,7 +1307,7 @@
             </StackPanel>
         </ui:CardExpander>
 
-
+        
         <!--  自动刷本  -->
         <ui:CardExpander Margin="0,0,0,12" ContentPadding="0">
             <ui:CardExpander.Icon>
@@ -1357,6 +1361,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="连招 打法"
                                   Text="{i18n:T 选择战斗策略}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -1394,58 +1399,56 @@
                                 Text="{Binding Config.AutoDomainConfig.PartyName, Mode=TwoWay}" />
                 </Grid>
 
+                <!--  秘境来源：跟随培养计划与指定秘境二选一，下方只显示所选来源下生效的设置；跟随培养计划仍保存为秘境名的提升指南选项值  -->
                 <Grid Margin="16">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <ui:TextBlock Grid.Row="0"
-                                  Grid.Column="0"
-                                  FontTypography="Body"
-                                  Text="{i18n:T 指定要前往的秘境}"
-                                  TextWrapping="Wrap" />
-                    <ui:TextBlock Grid.Row="1"
-                                  Grid.Column="0"
-                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="{i18n:T 自动传送到刷取的秘境}"
-                                  TextWrapping="Wrap" />
-                    <vio:CascadingComboBox Grid.Row="0"
-                              Grid.RowSpan="2"
-                              Grid.Column="1"
-                              Width="180"
-                              Margin="0,0,36,0"
-                              behavior:DomainCascadingComboBoxBehavior.ClearValue="{Binding Config.AutoDomainConfig.DomainName, Mode=TwoWay}"
-                              behavior:DomainCascadingComboBoxBehavior.UseFullLabelsWhenOpen="True"
-                              ItemsSource="{x:Static helpers:DomainCascadingItems.Items}"
-                              SelectedCascadingItem="{Binding Config.AutoDomainConfig.DomainName, Mode=TwoWay, Converter={StaticResource DomainNameConverter}}" />
+                    <StackPanel Grid.Column="0"
+                                Margin="0,0,16,0"
+                                VerticalAlignment="Center">
+                        <ui:TextBlock FontTypography="Body"
+                                      Text="{i18n:T 秘境来源}"
+                                      TextWrapping="Wrap" />
+                        <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                      Text="{i18n:T 按游戏内养成计划，从提升指南中选择秘境}"
+                                      TextWrapping="Wrap"
+                                      Visibility="{Binding AutoDomainSource.IsTrainingPlan, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                        <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                      Text="{i18n:T 传送到选定的秘境刷取；未选择时从当前秘境门口开始}"
+                                      TextWrapping="Wrap"
+                                      Visibility="{Binding AutoDomainSource.IsManualDomain, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1"
+                                Margin="0,0,36,0"
+                                VerticalAlignment="Center"
+                                Orientation="Horizontal">
+                        <RadioButton Margin="0"
+                                     Content="{i18n:T 跟随培养计划}"
+                                     IsChecked="{Binding AutoDomainSource.IsTrainingPlan, Mode=TwoWay}"
+                                     Style="{StaticResource DomainSourceRadio}" />
+                        <RadioButton Content="{i18n:T 指定秘境}"
+                                     IsChecked="{Binding AutoDomainSource.IsManualDomain, Mode=TwoWay}"
+                                     Style="{StaticResource DomainSourceRadio}" />
+                    </StackPanel>
                 </Grid>
 
-                <ui:CardExpander Margin="16,8,16,16" ContentPadding="0">
-                    <ui:CardExpander.Icon>
-                        <ui:FontIcon Glyph="&#xf3e0;" Style="{StaticResource FaFontIconStyle}" />
-                    </ui:CardExpander.Icon>
-                    <ui:CardExpander.Header>
-                        <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <ui:TextBlock Grid.Row="0"
-                                          FontTypography="Body"
-                                          FontWeight="SemiBold"
-                                          Text="{i18n:T 培养计划刷取设置}"
-                                          TextWrapping="Wrap" />
-                            <ui:TextBlock Grid.Row="1"
-                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          Text="{i18n:T 仅在选择“自动选择-提升指南”时启用}"
-                                          TextWrapping="Wrap" />
-                        </Grid>
-                    </ui:CardExpander.Header>
+                <!--  跟随培养计划：培养计划设置。“自动计算今日刷取次数”关闭时只刷提升指南中的第一个秘境，缩进的设置不生效  -->
+                <Border Margin="16,0,16,8"
+                        Style="{StaticResource DomainSourceGroup}"
+                        Visibility="{Binding AutoDomainSource.IsTrainingPlan, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
                     <StackPanel>
+                        <StackPanel Margin="16,12,16,4">
+                            <ui:TextBlock FontTypography="Body"
+                                          FontWeight="SemiBold"
+                                          Text="{i18n:T 培养计划设置}"
+                                          TextWrapping="Wrap" />
+                            <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                          Text="{i18n:T 需求以游戏内养成计划为准，请先把要培养的角色加入养成计划}"
+                                          TextWrapping="Wrap" />
+                        </StackPanel>
+
                         <Grid Margin="16">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
@@ -1463,7 +1466,7 @@
                             <ui:TextBlock Grid.Row="1"
                                           Grid.Column="0"
                                           Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          Text="{i18n:T 在秘境入口读取培养材料并自动刷取，完成后使用备选秘境}"
+                                          Text="{i18n:T 在秘境入口读取培养材料并计算次数，可连续刷多个秘境；关闭时只刷提升指南中的第一个秘境，下方缩进的设置不生效}"
                                           TextWrapping="Wrap" />
                             <ui:ToggleSwitch Grid.Row="0"
                                              Grid.RowSpan="2"
@@ -1472,144 +1475,151 @@
                                              IsChecked="{Binding Config.AutoDomainConfig.TrainingGuideCalculateRunsEnabled, Mode=TwoWay}" />
                         </Grid>
 
-                        <Separator Margin="16,0" BorderThickness="0,1,0,0" />
-
-                        <Grid Margin="16">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <ui:TextBlock Grid.Row="0"
-                                          Grid.Column="0"
-                                          FontTypography="Body"
-                                          Text="{i18n:T 启用奖励识别}"
-                                          TextWrapping="Wrap" />
-                            <ui:TextBlock Grid.Row="1"
-                                          Grid.Column="0"
-                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          Text="{i18n:T 默认开启，用于动态调整刷取次数；关闭后不更新库存，按初始预计体力刷取，实际材料可能有偏差}"
-                                          TextWrapping="Wrap" />
-                            <ui:ToggleSwitch Grid.Row="0"
-                                             Grid.RowSpan="2"
-                                             Grid.Column="1"
-                                             Margin="16,0,20,0"
-                                             IsChecked="{Binding Config.AutoDomainConfig.TrainingGuideRewardRecognitionEnabled, Mode=TwoWay}" />
-                        </Grid>
-
-                        <Grid Margin="32,0,16,16"
-                              IsEnabled="{Binding Config.AutoDomainConfig.TrainingGuideRewardRecognitionEnabled}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
+                        <!--  以下设置只在自动计算次数时使用  -->
+                        <Border IsEnabled="{Binding Config.AutoDomainConfig.TrainingGuideCalculateRunsEnabled, Mode=OneWay}"
+                                Style="{StaticResource DomainSourceDependent}">
                             <StackPanel>
-                                <ui:TextBlock FontTypography="Body" Text="{i18n:T 识别失败时按固定预算继续}" />
-                                <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                              Text="{i18n:T 默认关闭，奖励识别失败即结束任务。开启后，当前材料按原预规划树脂预算继续，不再动态估算}"
-                                              TextWrapping="Wrap" />
-                            </StackPanel>
-                            <ui:ToggleSwitch Grid.Column="1" Margin="16,0,20,0"
-                                             IsChecked="{Binding Config.AutoDomainConfig.TrainingGuideRewardFailureBudgetEnabled, Mode=TwoWay}" />
-                        </Grid>
-
-                        <Separator Margin="16,0" BorderThickness="0,1,0,0" />
-
-                        <StackPanel Margin="16">
-                            <ui:TextBlock FontTypography="Body"
-                                          Text="{i18n:T 刷取偏好}"
-                                          TextWrapping="Wrap" />
-                            <ComboBox Margin="0,8,20,0"
-                                      HorizontalAlignment="Stretch"
-                                      SelectedIndex="{Binding Config.AutoDomainConfig.TrainingGuideRunPreference, Mode=TwoWay}">
-                                <ComboBoxItem Content="{i18n:T 适量刷取，依靠合成天赋收益补足材料}" />
-                                <ComboBoxItem Content="{i18n:T 充分刷取，直到满足培养计划需求}" />
-                            </ComboBox>
-                        </StackPanel>
-
-                        <Separator Margin="16,0" BorderThickness="0,1,0,0" />
-
-                        <Grid Margin="16">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <ui:TextBlock Grid.Row="0"
-                                          Grid.Column="0"
-                                          FontTypography="Body"
-                                          Text="{i18n:T 合成收益预留率}"
-                                          TextWrapping="Wrap" />
-                            <ui:TextBlock Grid.Row="1"
-                                          Grid.Column="0"
-                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          Text="{i18n:T 默认 7%，可设置 0%～20%；0% 最保守；数值越高越依赖合成天赋收益，预计刷取次数越少，但也更可能需要补刷}"
-                                          TextWrapping="Wrap" />
-                            <StackPanel Grid.Row="0"
-                                        Grid.RowSpan="2"
-                                        Grid.Column="1"
-                                        Margin="16,0,20,0"
-                                        VerticalAlignment="Center"
-                                        Orientation="Horizontal">
-                                <ui:NumberBox Width="130"
-                                              Minimum="0"
-                                              Maximum="20"
-                                              MaxDecimalPlaces="0"
-                                              SmallChange="1"
-                                              LargeChange="5"
-                                              ClearButtonEnabled="False"
-                                              SpinButtonPlacementMode="Compact"
-                                              ValidationMode="InvalidInputOverwritten"
-                                              Value="{Binding Config.AutoDomainConfig.TrainingGuideCraftingBonusReservePercent, Mode=TwoWay}" />
-                                <ui:TextBlock Margin="8,0,0,0"
-                                              VerticalAlignment="Center"
-                                              Text="%" />
-                            </StackPanel>
-                        </Grid>
-
-                        <Separator Margin="16,0" BorderThickness="0,1,0,0" />
-
-                        <StackPanel Margin="16">
-                            <ui:TextBlock FontTypography="Body"
-                                          Text="{i18n:T 备选秘境}"
-                                          TextWrapping="Wrap" />
-                            <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          Text="{i18n:T 培养计划完成或无可刷秘境时使用}"
-                                          TextWrapping="Wrap" />
-                            <Grid Margin="0,8,20,0">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <vio:CascadingComboBox Grid.Column="0"
-                                                       MinWidth="180"
-                                                       HorizontalAlignment="Stretch"
-                                                       behavior:DomainCascadingComboBoxBehavior.ClearValue="{Binding Config.AutoDomainConfig.TrainingGuideFallbackDomainName, Mode=TwoWay}"
-                                                       behavior:DomainCascadingComboBoxBehavior.UseFullLabelsWhenOpen="True"
-                                                       ItemsSource="{x:Static training:TrainingGuideDomainOptions.Items}"
-                                                       SelectedCascadingItem="{Binding Config.AutoDomainConfig.TrainingGuideFallbackDomainName, Mode=TwoWay, Converter={StaticResource DomainNameConverter}}" />
-                                <StackPanel Grid.Column="1" Margin="16,0,12,0">
+                                <StackPanel Margin="16,8,16,16">
                                     <ui:TextBlock FontTypography="Body"
-                                                  Text="{i18n:T 周日或限时}"
+                                                  Text="{i18n:T 刷取偏好}"
+                                                  TextWrapping="Wrap" />
+                                    <ComboBox Margin="0,8,20,0"
+                                              HorizontalAlignment="Stretch"
+                                              SelectedIndex="{Binding Config.AutoDomainConfig.TrainingGuideRunPreference, Mode=TwoWay}">
+                                        <ComboBoxItem Content="{i18n:T 适量刷取，依靠合成天赋收益补足材料}" />
+                                        <ComboBoxItem Content="{i18n:T 充分刷取，直到满足培养计划需求}" />
+                                    </ComboBox>
+                                </StackPanel>
+
+                                <Separator Margin="16,0" BorderThickness="0,1,0,0" />
+
+                                <!--  充分刷取时任务固定按 0% 预留，此项不生效  -->
+                                <Grid Margin="16"
+                                      IsEnabled="{Binding IsTrainingGuideReservePercentEditable, Mode=OneWay}">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <ui:TextBlock Grid.Row="0"
+                                                  Grid.Column="0"
+                                                  FontTypography="Body"
+                                                  Text="{i18n:T 合成收益预留率}"
+                                                  TextWrapping="Wrap" />
+                                    <ui:TextBlock Grid.Row="1"
+                                                  Grid.Column="0"
+                                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                                  Text="{i18n:T 默认 7%，可设置 0%～20%；0% 最保守；数值越高越依赖合成天赋收益，预计刷取次数越少，但也更可能需要补刷}"
+                                                  TextWrapping="Wrap" />
+                                    <StackPanel Grid.Row="0"
+                                                Grid.RowSpan="2"
+                                                Grid.Column="1"
+                                                Margin="16,0,20,0"
+                                                VerticalAlignment="Center"
+                                                Orientation="Horizontal">
+                                        <ui:NumberBox Width="130"
+                                                      Minimum="0"
+                                                      Maximum="20"
+                                                      MaxDecimalPlaces="0"
+                                                      SmallChange="1"
+                                                      LargeChange="5"
+                                                      ClearButtonEnabled="False"
+                                                      SpinButtonPlacementMode="Compact"
+                                                      ValidationMode="InvalidInputOverwritten"
+                                                      Value="{Binding Config.AutoDomainConfig.TrainingGuideCraftingBonusReservePercent, Mode=TwoWay}" />
+                                        <ui:TextBlock Margin="8,0,0,0"
+                                                      VerticalAlignment="Center"
+                                                      Text="%" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <Separator Margin="16,0" BorderThickness="0,1,0,0" />
+
+                                <Grid Margin="16">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <ui:TextBlock Grid.Row="0"
+                                                  Grid.Column="0"
+                                                  FontTypography="Body"
+                                                  Text="{i18n:T 按领奖结果更新养成库存}"
+                                                  TextWrapping="Wrap" />
+                                    <ui:TextBlock Grid.Row="1"
+                                                  Grid.Column="0"
+                                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                                  Text="{i18n:T 默认开启，用于动态调整刷取次数；关闭后不更新库存，按初始预计体力刷取，实际材料可能有偏差}"
+                                                  TextWrapping="Wrap" />
+                                    <ui:ToggleSwitch Grid.Row="0"
+                                                     Grid.RowSpan="2"
+                                                     Grid.Column="1"
+                                                     Margin="16,0,20,0"
+                                                     IsChecked="{Binding Config.AutoDomainConfig.TrainingGuideRewardRecognitionEnabled, Mode=TwoWay}" />
+                                </Grid>
+
+                                <Grid Margin="32,0,16,16"
+                                      IsEnabled="{Binding Config.AutoDomainConfig.TrainingGuideRewardRecognitionEnabled, Mode=OneWay}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <ui:TextBlock FontTypography="Body" Text="{i18n:T 识别失败时按固定预算继续}" />
+                                        <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                                      Text="{i18n:T 默认关闭，奖励识别失败即结束任务。开启后，当前材料按原预规划树脂预算继续，不再动态估算}"
+                                                      TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ui:ToggleSwitch Grid.Column="1" Margin="16,0,20,0"
+                                                     IsChecked="{Binding Config.AutoDomainConfig.TrainingGuideRewardFailureBudgetEnabled, Mode=TwoWay}" />
+                                </Grid>
+
+                                <Separator Margin="16,0" BorderThickness="0,1,0,0" />
+
+                                <StackPanel Margin="16">
+                                    <ui:TextBlock FontTypography="Body"
+                                                  Text="{i18n:T 备选秘境}"
                                                   TextWrapping="Wrap" />
                                     <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                                  Text="{i18n:T 选择序号}"
+                                                  Text="{i18n:T 培养计划完成或无可刷秘境时使用}"
                                                   TextWrapping="Wrap" />
+                                    <Grid Margin="0,8,20,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <vio:CascadingComboBox Grid.Column="0"
+                                                               MinWidth="180"
+                                                               HorizontalAlignment="Stretch"
+                                                               behavior:DomainCascadingComboBoxBehavior.ClearValue="{Binding Config.AutoDomainConfig.TrainingGuideFallbackDomainName, Mode=TwoWay}"
+                                                               behavior:DomainCascadingComboBoxBehavior.UseFullLabelsWhenOpen="True"
+                                                               ItemsSource="{x:Static training:TrainingGuideDomainOptions.Items}"
+                                                               SelectedCascadingItem="{Binding Config.AutoDomainConfig.TrainingGuideFallbackDomainName, Mode=TwoWay, Converter={StaticResource DomainNameConverter}}" />
+                                        <StackPanel Grid.Column="1" Margin="16,0,12,0">
+                                            <ui:TextBlock FontTypography="Body"
+                                                          Text="{i18n:T 周日或限时}"
+                                                          TextWrapping="Wrap" />
+                                            <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                                          Text="{i18n:T 选择序号}"
+                                                          TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <ComboBox Grid.Column="2"
+                                                  Width="72"
+                                                  HorizontalContentAlignment="Center"
+                                                  ItemsSource="{x:Static training:TrainingGuideDomainOptions.RewardSelectionIndices}"
+                                                  SelectedItem="{Binding Config.AutoDomainConfig.TrainingGuideFallbackSundaySelectedValue, Mode=TwoWay}" />
+                                    </Grid>
                                 </StackPanel>
-                                <ComboBox Grid.Column="2"
-                                          Width="72"
-                                          HorizontalContentAlignment="Center"
-                                          ItemsSource="{x:Static training:TrainingGuideDomainOptions.RewardSelectionIndices}"
-                                          SelectedItem="{Binding Config.AutoDomainConfig.TrainingGuideFallbackSundaySelectedValue, Mode=TwoWay}" />
-                            </Grid>
-                        </StackPanel>
+                            </StackPanel>
+                        </Border>
+
                         <Separator Margin="16,0" BorderThickness="0,1,0,0" />
                         <Grid Margin="16">
                             <Grid.ColumnDefinitions>
@@ -1617,7 +1627,7 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel>
-                                <ui:TextBlock FontTypography="Body" Text="{i18n:T 低世界等级适配}" />
+                                <ui:TextBlock FontTypography="Body" Text="{i18n:T 低冒险等阶适配}" />
                                 <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                               Text="{i18n:T 默认关闭，适用于秘境难度未解锁时自动选择可用难度}"
                                               TextWrapping="Wrap" />
@@ -1626,7 +1636,11 @@
                                              IsChecked="{Binding Config.AutoDomainConfig.TrainingGuideLowARAdaptationEnabled, Mode=TwoWay}" />
                         </Grid>
                         <Separator Margin="16,0" BorderThickness="0,1,0,0" />
-                        <ui:CardExpander Margin="16" ContentPadding="0" IsExpanded="False">
+                        <!--  诊断只记录自动计算次数的过程  -->
+                        <ui:CardExpander Margin="16"
+                                         ContentPadding="0"
+                                         IsEnabled="{Binding Config.AutoDomainConfig.TrainingGuideCalculateRunsEnabled, Mode=OneWay}"
+                                         IsExpanded="False">
                             <ui:CardExpander.Header>
                                 <ui:TextBlock Text="{i18n:T 开发者工具}" FontTypography="Body" />
                             </ui:CardExpander.Header>
@@ -1648,7 +1662,86 @@
                             </StackPanel>
                         </ui:CardExpander>
                     </StackPanel>
-                </ui:CardExpander>
+                </Border>
+
+                <!--  指定秘境：只列出秘境的选择框，以及依赖所选秘境掉落表的材料目标  -->
+                <Border Margin="16,0,16,8"
+                        Style="{StaticResource DomainSourceGroup}"
+                        Visibility="{Binding AutoDomainSource.IsManualDomain, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
+                    <StackPanel>
+                        <Grid Margin="16">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ui:TextBlock Grid.Row="0"
+                                          Grid.Column="0"
+                                          FontTypography="Body"
+                                          Text="{i18n:T 秘境}"
+                                          TextWrapping="Wrap" />
+                            <ui:TextBlock Grid.Row="1"
+                                          Grid.Column="0"
+                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                          Text="{i18n:T 自动传送到刷取的秘境}"
+                                          TextWrapping="Wrap" />
+                            <vio:CascadingComboBox Grid.Row="0"
+                                                   Grid.RowSpan="2"
+                                                   Grid.Column="1"
+                                                   Width="220"
+                                                   Margin="16,0,20,0"
+                                                   behavior:DomainCascadingComboBoxBehavior.ClearValue="{Binding Config.AutoDomainConfig.DomainName, Mode=TwoWay}"
+                                                   behavior:DomainCascadingComboBoxBehavior.UseFullLabelsWhenOpen="True"
+                                                   ItemsSource="{x:Static helpers:DomainCascadingItems.Items}"
+                                                   SelectedCascadingItem="{Binding Config.AutoDomainConfig.DomainName, Mode=TwoWay, Converter={StaticResource DomainNameConverter}}" />
+                        </Grid>
+
+                        <Separator Margin="16,0" BorderThickness="0,1,0,0" />
+
+                        <Grid Margin="16">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ui:TextBlock Grid.Row="0"
+                                          Grid.Column="0"
+                                          FontTypography="Body"
+                                          Text="{i18n:T 按材料数量提前结束}"
+                                          TextWrapping="Wrap" />
+                            <ui:TextBlock Grid.Row="1"
+                                          Grid.Column="0"
+                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                          Text="{i18n:T 达到全部目标后停止任务}"
+                                          TextWrapping="Wrap" />
+                            <ui:ToggleSwitch Grid.Row="0"
+                                             Grid.RowSpan="2"
+                                             Grid.Column="1"
+                                             Margin="16,0,20,0"
+                                             IsEnabled="{Binding AutoDomainTargetItems.HasChoices, Mode=OneWay}"
+                                             IsChecked="{Binding AutoDomainTargetItems.IsTargetModeEnabled, Mode=TwoWay}" />
+                        </Grid>
+                        <ui:TextBlock Margin="16,0,16,12"
+                                      Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                      Text="{i18n:T 当前秘境没有可用的奖励材料，请先选择秘境}"
+                                      TextWrapping="Wrap"
+                                      Visibility="{Binding AutoDomainTargetItems.IsUnavailable, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                        <Border Margin="16,0,16,16"
+                                BorderThickness="1"
+                                BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
+                                Background="{ui:ThemeResource ControlFillColorSecondaryBrush}"
+                                CornerRadius="8"
+                                Visibility="{Binding AutoDomainTargetItems.IsTargetModeEnabled, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <controls:TargetItemListEditorView Margin="12" DataContext="{Binding AutoDomainTargetItems, Mode=OneWay}" />
+                        </Border>
+                    </StackPanel>
+                </Border>
 
                 <Grid Margin="16">
                     <Grid.ColumnDefinitions>
@@ -1656,7 +1749,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                        <ui:TextBlock FontTypography="Body" Text="{i18n:T 树脂使用}" TextWrapping="Wrap" />
+                        <ui:TextBlock FontTypography="Body" behavior:SettingSearch.Keywords="体力" Text="{i18n:T 树脂使用}" TextWrapping="Wrap" />
                         <ContentControl Content="{Binding DomainResin, Mode=OneWay}" ContentTemplate="{StaticResource ResinUsageSummaryTemplate}"
                                         Foreground="{DynamicResource TextFillColorTertiaryBrush}"
                                         HorizontalContentAlignment="Stretch" Focusable="False" />
@@ -1665,45 +1758,6 @@
                                Command="{Binding DomainResin.EditCommand, Mode=OneWay}" AutomationProperties.Name="{i18n:T 设置树脂使用}"
                                ToolTip="{Binding DomainResin.Summary, Mode=OneWay}" />
                 </Grid>
-                <Grid Margin="16">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <ui:TextBlock Grid.Row="0"
-                                  Grid.Column="0"
-                                  FontTypography="Body"
-                                  Text="{i18n:T 按材料数量提前结束}"
-                                  TextWrapping="Wrap" />
-                    <ui:TextBlock Grid.Row="1"
-                                  Grid.Column="0"
-                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="{i18n:T 达到全部目标后停止任务}"
-                                  TextWrapping="Wrap" />
-                    <ui:ToggleSwitch Grid.Row="0"
-                                     Grid.RowSpan="2"
-                                     Grid.Column="1"
-                                     Margin="0,0,36,0"
-                                     IsEnabled="{Binding AutoDomainTargetItems.HasChoices, Mode=OneWay}"
-                                     IsChecked="{Binding AutoDomainTargetItems.IsTargetModeEnabled, Mode=TwoWay}" />
-                </Grid>
-                <ui:TextBlock Margin="16,0,16,8"
-                              Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                              Text="{i18n:T 当前秘境没有可用的奖励材料，请先选择秘境}"
-                              TextWrapping="Wrap"
-                              Visibility="{Binding AutoDomainTargetItems.IsUnavailable, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
-                <Border Margin="16,8,16,16"
-                        BorderThickness="1"
-                        BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
-                        Background="{ui:ThemeResource ControlFillColorSecondaryBrush}"
-                        CornerRadius="8"
-                        Visibility="{Binding AutoDomainTargetItems.IsTargetModeEnabled, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
-                    <controls:TargetItemListEditorView Margin="12" DataContext="{Binding AutoDomainTargetItems, Mode=OneWay}" />
-                </Border>
 
                 <Grid Margin="16">
                     <Grid.RowDefinitions>
@@ -1718,6 +1772,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="狗粮"
                                   Text="{i18n:T 结束后自动分解圣遗物}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -1725,13 +1780,13 @@
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   Text="{i18n:T 需要快速分解圣遗物的最高星级}"
                                   TextWrapping="Wrap" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="1"
                               Width="80"
                               Margin="0,0,10,0"
                               ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.ArtifactSalvageStarList}}"
-                              SelectedItem="{Binding Config.AutoArtifactSalvageConfig.MaxArtifactStar, Mode=TwoWay}">
+                              SelectedItem="{Binding Config.AutoArtifactSalvageConfig.MaxArtifactStar, Mode=TwoWay}" i18n:OptionDisplay.Path="">
                     </ComboBox>
                     <ui:ToggleSwitch Grid.Row="0"
                                      Grid.RowSpan="2"
@@ -1855,6 +1910,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="回血 加血 营养袋"
                                   Text="{i18n:T 自动吃药}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -1885,7 +1941,7 @@
                     <ui:TextBlock Grid.Row="1"
                                   Grid.Column="0"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="{i18n:T 每轮领取后识别奖励名称与数量，测试功能，如有问题请提交截图反馈}"
+                                  Text="{i18n:T 每轮领取后识别奖励名称与数量，随通知发送明细，任务结束发送汇总。测试功能，如有问题请提交截图反馈}"
                                   TextWrapping="Wrap" />
                     <ui:ToggleSwitch Grid.Row="0"
                                      Grid.RowSpan="2"
@@ -1969,6 +2025,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="连招 打法"
                                   Text="{i18n:T 选择战斗策略}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -2043,7 +2100,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                        <ui:TextBlock FontTypography="Body" Text="{i18n:T 树脂使用}" TextWrapping="Wrap" />
+                        <ui:TextBlock FontTypography="Body" behavior:SettingSearch.Keywords="体力" Text="{i18n:T 树脂使用}" TextWrapping="Wrap" />
                         <ContentControl Content="{Binding BossResin, Mode=OneWay}" ContentTemplate="{StaticResource ResinUsageSummaryTemplate}"
                                         Foreground="{DynamicResource TextFillColorTertiaryBrush}"
                                         HorizontalContentAlignment="Stretch" Focusable="False" />
@@ -2178,7 +2235,7 @@
                                   AcceptsExpression="False"
                                   Value="{Binding Config.AutoBossConfig.ReviveRetryCount, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                 </Grid>
-
+                
                 <Grid Margin="16">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -2267,6 +2324,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="连招 打法"
                                   Text="{i18n:T 选择战斗策略}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -2276,7 +2334,7 @@
                                   TextWrapping="Wrap" />
                     <combat:CombatStrategyPicker Grid.Row="0" Grid.RowSpan="2" Grid.Column="3" Margin="0,0,36,0" Width="288" VerticalAlignment="Center" AllowedKinds="WithoutCombo" Strategy="{Binding Config.AutoStygianOnslaughtConfig.StrategyName, Mode=TwoWay}" />
                 </Grid>
-
+                
                 <Grid Margin="16">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -2297,13 +2355,13 @@
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   Text="{i18n:T 从上到下战场一、二、三}"
                                   TextWrapping="Wrap" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="1"
                               Width="80"
                               Margin="0,0,36,0"
                               ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.BossNumList}}"
-                              SelectedItem="{Binding Config.AutoStygianOnslaughtConfig.BossNum, Mode=TwoWay}">
+                              SelectedItem="{Binding Config.AutoStygianOnslaughtConfig.BossNum, Mode=TwoWay}" i18n:OptionDisplay.Path="">
                     </ComboBox>
 
                 </Grid>
@@ -2332,7 +2390,7 @@
                                 Grid.Column="1"
                                 Width="200"
                                 Margin="0,0,36,0"
-                                Text="{Binding Config.AutoStygianOnslaughtConfig.FightTeamName, Mode=TwoWay}"
+                                Text="{Binding Config.AutoStygianOnslaughtConfig.FightTeamName, Mode=TwoWay}" 
                                 PlaceholderText="{i18n:T 例如：队伍1}" />
                 </Grid>
 
@@ -2342,7 +2400,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                        <ui:TextBlock FontTypography="Body" Text="{i18n:T 树脂使用}" TextWrapping="Wrap" />
+                        <ui:TextBlock FontTypography="Body" behavior:SettingSearch.Keywords="体力" Text="{i18n:T 树脂使用}" TextWrapping="Wrap" />
                         <ContentControl Content="{Binding StygianResin, Mode=OneWay}" ContentTemplate="{StaticResource ResinUsageSummaryTemplate}"
                                         Foreground="{DynamicResource TextFillColorTertiaryBrush}"
                                         HorizontalContentAlignment="Stretch" Focusable="False" />
@@ -2365,6 +2423,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="狗粮"
                                   Text="{i18n:T 结束后自动分解圣遗物}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -2372,13 +2431,13 @@
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   Text="{i18n:T 需要快速分解圣遗物的最高星级}"
                                   TextWrapping="Wrap" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="1"
                               Width="80"
                               Margin="0,0,10,0"
                               ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.ArtifactSalvageStarList}}"
-                              SelectedItem="{Binding Config.AutoArtifactSalvageConfig.MaxArtifactStar, Mode=TwoWay}">
+                              SelectedItem="{Binding Config.AutoArtifactSalvageConfig.MaxArtifactStar, Mode=TwoWay}" i18n:OptionDisplay.Path="">
                     </ComboBox>
                     <ui:ToggleSwitch Grid.Row="0"
                                      Grid.RowSpan="2"
@@ -2464,7 +2523,7 @@
                 </Grid>
             </StackPanel>
         </ui:CardExpander>-->
-
+        
         <!-- 自动钓鱼 -->
         <ui:CardExpander Margin="0,0,0,12" ContentPadding="0">
             <ui:CardExpander.Icon>
@@ -2523,13 +2582,13 @@
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   Text="选择需要钓的鱼，如果不选择则默认为所有鱼"
                                   TextWrapping="Wrap" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="1"
                               Width="80"
                               Margin="0,0,36,0"
                               ItemsSource="{Binding AutoMusicLevelList}"
-                              SelectedItem="{Binding Config.AutoFishingConfig.XXXXX, Mode=TwoWay}"
+                              SelectedItem="{Binding Config.AutoFishingConfig.XXXXX, Mode=TwoWay}" 
                               SelectedIndex="0" />
                 </Grid>-->
                 <Grid Margin="16">
@@ -2666,6 +2725,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="经验书 摩拉"
                                   Text="{i18n:T 自动地脉花}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -2705,12 +2765,12 @@
                                   Grid.Column="0"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   TextWrapping="Wrap" Text="{i18n:T 选择刷取的地脉花，启示之花（经验书）或藏金之花（摩拉）。}" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="1"
                               Width="150"
                               Margin="0,0,36,0"
-                              ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropTypeList}}"
+                              ItemTemplate="{StaticResource LeyLineTypeTemplate}" ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropTypeList}}"
                               SelectedItem="{Binding Config.AutoLeyLineOutcropConfig.LeyLineOutcropType, Mode=TwoWay}" />
                 </Grid>
                 <Grid Margin="16">
@@ -2731,12 +2791,12 @@
                                   Grid.Column="0"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   TextWrapping="Wrap" Text="{i18n:T 按国家选择刷取对应的地脉花。}" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="1"
                               Width="120"
                               Margin="0,0,36,0"
-                              ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropCountryList}}"
+                              ItemTemplate="{StaticResource TaskRegionTemplate}" ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropCountryList}}"
                               SelectedItem="{Binding Config.AutoLeyLineOutcropConfig.Country, Mode=TwoWay}" />
                 </Grid>
                 <Grid Margin="16">
@@ -2753,6 +2813,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="连招 打法"
                                   Text="{i18n:T 选择战斗策略}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -2993,7 +3054,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                        <ui:TextBlock FontTypography="Body" Text="{i18n:T 树脂使用}" TextWrapping="Wrap" />
+                        <ui:TextBlock FontTypography="Body" behavior:SettingSearch.Keywords="体力" Text="{i18n:T 树脂使用}" TextWrapping="Wrap" />
                         <ContentControl Content="{Binding LeyLineResin, Mode=OneWay}" ContentTemplate="{StaticResource ResinUsageSummaryTemplate}"
                                         Foreground="{DynamicResource TextFillColorTertiaryBrush}"
                                         HorizontalContentAlignment="Stretch" Focusable="False" />
@@ -3128,7 +3189,7 @@
                 </Grid>
             </StackPanel>
         </ui:CardExpander>
-
+        
         <!--  自动音游专辑  -->
         <ui:CardExpander Margin="0,0,0,12" ContentPadding="0"
                          Icon="{ui:SymbolIcon MusicNote224}">
@@ -3145,6 +3206,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="音乐 音游 弹琴"
                                   Text="{i18n:T 自动千音雅集}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -3267,14 +3329,14 @@
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   Text="{i18n:T 设置为【传说】，【大师】即可获取所有奖励，设置【所有】则会对乐曲的所有难度进行自动演奏}"
                                   TextWrapping="Wrap" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="1"
                               Width="80"
                               Margin="0,0,36,0"
                               ItemsSource="{Binding AutoMusicLevelList}"
                               SelectedItem="{Binding Config.AutoMusicGameConfig.MusicLevel, Mode=TwoWay}"
-                              SelectedIndex="0" />
+                              SelectedIndex="0" i18n:OptionDisplay.Path="" />
                 </Grid>
                 <Grid Margin="16">
                     <Grid.RowDefinitions>
@@ -3303,7 +3365,7 @@
                 </Grid>
             </StackPanel>
         </ui:CardExpander>
-
+        
         <ui:CardExpander Margin="0,0,0,12" ContentPadding="0">
             <ui:CardExpander.Icon>
                 <ui:FontIcon Glyph="&#xe43f;" Style="{StaticResource FaFontIconStyle}" />
@@ -3393,7 +3455,7 @@
                 </Grid>
             </StackPanel>
         </ui:CardExpander>
-
+        
         <!-- 自动连招 -->
         <ui:CardExpander Margin="0,0,0,12" ContentPadding="0">
             <ui:CardExpander.Icon>
@@ -3418,13 +3480,12 @@
                     <ui:TextBlock Grid.Row="1"
                                   Grid.Column="0"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="{i18n:T 启动本任务后识别队伍，构建连招行为树}"
-                                  TextWrapping="Wrap" />
+                                  TextWrapping="Wrap" Text="{i18n:T 启动本任务后识别队伍，构建连招行为树}" />
                     <ui:Button Grid.Row="0"
                                Grid.RowSpan="2"
                                Grid.Column="1"
                                Margin="0,0,12,0"
-                               Content="{Binding SwitchAutoComboRunButtonText}"
+                               Content="{Binding SwitchAutoComboRunButtonText, Mode=OneWay}"
                                Command="{Binding SwitchAutoComboRunCommand}"
                                Icon="{ui:SymbolIcon Play24}" />
                     <controls:SoloTaskButton Grid.Row="0"
@@ -3467,11 +3528,14 @@
                               SelectedValuePath="Tag">
                         <ComboBoxItem Tag="{x:Static combobuild:AutoComboLlmProvider.OpenAiCompatible}"
                                       Content="{i18n:T OpenAI 兼容}" />
+                        <ComboBoxItem Tag="{x:Static combobuild:AutoComboLlmProvider.FishRelief}"
+                                      Content="{i18n:T FishRelief 发鱼站}" />
                         <ComboBoxItem Tag="{x:Static combobuild:AutoComboLlmProvider.Anthropic}"
                                       Content="Anthropic" />
                     </ComboBox>
                 </Grid>
-                <Grid Margin="16">
+                <Grid Margin="16"
+                      Visibility="{Binding IsAutoComboFishRelief, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -3484,8 +3548,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
-                                  Text="{i18n:T 决策LLM服务地址}"
-                                  TextWrapping="Wrap" />
+                                  TextWrapping="Wrap" Text="{i18n:T 决策LLM服务地址}" />
                     <ui:TextBlock Grid.Row="2"
                                   Grid.Column="0"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
@@ -3512,7 +3575,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
-                                  TextWrapping="Wrap"><Run Text="{i18n:T LLM模型名}" /></ui:TextBlock>
+                                  TextWrapping="Wrap" Text="{i18n:T LLM模型名}" />
                     <!-- 下拉与按钮放在同一个固定宽度的容器里：容器与其余各行的值控件对齐，
                          内部用 * 吸收按钮宽度的变化，避免按钮文字长度反过来把下拉挤扁。 -->
                     <Grid Grid.Row="0"
@@ -3533,13 +3596,14 @@
                                   IsTextSearchEnabled="True"
                                   ItemsSource="{Binding AutoComboModelNameList}"
                                   Text="{Binding Config.AutoComboBuildConfig.ModelName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                  ToolTip="{Binding Mode=OneWay, Path=Config.AutoComboBuildConfig.ModelName}" />
+                                  ToolTip="{Binding Config.AutoComboBuildConfig.ModelName, Mode=OneWay}" />
                         <ui:Button Grid.Column="1"
                                    Content="{i18n:T 拉取模型列表}"
                                    Command="{Binding FetchAutoComboModelListCommand}" />
                     </Grid>
                 </Grid>
-                <Grid Margin="16">
+                <Grid Margin="16"
+                      Visibility="{Binding IsAutoComboFishRelief, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -3551,8 +3615,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
-                                  Text="{i18n:T LLM服务密钥}"
-                                  TextWrapping="Wrap" />
+                                  TextWrapping="Wrap" Text="{i18n:T LLM服务密钥}" />
                     <ui:TextBlock Grid.Row="1"
                                   Grid.Column="0"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
@@ -3566,7 +3629,8 @@
                                     Margin="0,0,36,0"
                                     Password="{Binding Config.AutoComboBuildConfig.ApiKey, Mode=TwoWay}" />
                 </Grid>
-                <Grid Margin="16">
+                <Grid Margin="16"
+                      Visibility="{Binding IsAutoComboFishRelief, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -3578,8 +3642,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
-                                  Text="{i18n:T 额外提示词}"
-                                  TextWrapping="Wrap" />
+                                  TextWrapping="Wrap" Text="{i18n:T 额外提示词}" />
                     <ui:TextBlock Grid.Row="1"
                                   Grid.Column="0"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
@@ -3598,7 +3661,8 @@
                                 VerticalContentAlignment="Top"
                                 VerticalScrollBarVisibility="Auto" />
                 </Grid>
-                <Grid Margin="16">
+                <Grid Margin="16"
+                      Visibility="{Binding IsAutoComboFishRelief, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -3610,8 +3674,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
-                                  Text="{i18n:T 主建树提示词}"
-                                  TextWrapping="Wrap" />
+                                  TextWrapping="Wrap" Text="{i18n:T 主建树提示词}" />
                     <ui:TextBlock Grid.Row="1"
                                   Grid.Column="0"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
@@ -3630,7 +3693,8 @@
                                 VerticalContentAlignment="Top"
                                 VerticalScrollBarVisibility="Auto" />
                 </Grid>
-                <Grid Margin="16">
+                <Grid Margin="16"
+                      Visibility="{Binding IsAutoComboFishRelief, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -3642,8 +3706,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
-                                  Text="{i18n:T 兜底建树提示词}"
-                                  TextWrapping="Wrap" />
+                                  TextWrapping="Wrap" Text="{i18n:T 兜底建树提示词}" />
                     <ui:TextBlock Grid.Row="1"
                                   Grid.Column="0"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
@@ -3662,15 +3725,15 @@
                                 VerticalContentAlignment="Top"
                                 VerticalScrollBarVisibility="Auto" />
                 </Grid>
-                <Grid Margin="16,0,16,8">
+                <Grid Margin="16,0,16,8"
+                      Visibility="{Binding IsAutoComboFishRelief, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0">
                         <ui:TextBlock FontTypography="Body"
-                                      Text="{i18n:T 角色提示词覆盖}"
-                                      TextWrapping="Wrap" />
+                                      TextWrapping="Wrap" Text="{i18n:T 角色提示词覆盖}" />
                         <ui:TextBlock Margin="0,4,0,0"
                                       Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                       Text="{i18n:T 自定义角色的战术描述，未覆盖的角色使用内置描述；删除行即恢复内置描述；如重复只取第一个}"
@@ -3683,6 +3746,7 @@
                                Content="{i18n:T 添加角色}" />
                 </Grid>
                 <ItemsControl Margin="16,0,36,16"
+                              Visibility="{Binding IsAutoComboFishRelief, Converter={StaticResource BooleanToVisibilityRevertConverter}}"
                               ItemsSource="{Binding Config.AutoComboBuildConfig.AvatarDescriptionOverrides}">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
@@ -3692,10 +3756,10 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Column="0"
+                                <ComboBox Grid.Column="0"
                                           VerticalAlignment="Center"
                                           ItemsSource="{x:Static pages:TaskSettingsPageViewModel.CombatAvatarNameList}"
-                                          SelectedItem="{Binding Name, Mode=TwoWay}" />
+                                          SelectedItem="{Binding Name, Mode=TwoWay}" i18n:OptionDisplay.Path="" />
                                 <TextBox Grid.Column="1"
                                          Height="44"
                                          Margin="8,0,0,0"
@@ -3735,6 +3799,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="狗粮"
                                   Text="{i18n:T 自动分解圣遗物}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -3796,7 +3861,7 @@
                                   Grid.Column="0"
                                   FontTypography="Body"
                                   TextWrapping="Wrap">
-                        JavaScript -
+                        JavaScript - 
                         <Hyperlink Command="{Binding GoToArtifactSalvageUrlCommand}"
                                    Foreground="{ui:ThemeResource TextFillColorSecondaryBrush}">
                             <Run Text="{i18n:T 点击查看使用教程}" />
@@ -3871,13 +3936,13 @@
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   Text="{i18n:T 先会进行一次快速分解选择}"
                                   TextWrapping="Wrap" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="1"
                               Width="80"
                               Margin="0,0,36,0"
                               ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.ArtifactSalvageStarList}}"
-                              SelectedItem="{Binding Config.AutoArtifactSalvageConfig.MaxArtifactStar, Mode=TwoWay}">
+                              SelectedItem="{Binding Config.AutoArtifactSalvageConfig.MaxArtifactStar, Mode=TwoWay}" i18n:OptionDisplay.Path="">
                     </ComboBox>
                 </Grid>
                 <Grid Margin="16" Cursor="">
@@ -3938,7 +4003,7 @@
                 </Grid>
             </StackPanel>
         </ui:CardExpander>
-
+        
         <!-- 自动使用兑换码 -->
         <ui:CardExpander Margin="0,0,0,12" ContentPadding="0" Icon="{ui:SymbolIcon BarcodeScanner24}">
             <ui:CardExpander.Header>
@@ -4205,13 +4270,14 @@
                             <Run Text="{i18n:T 打开目录}" />
                         </Hyperlink>
                     </ui:TextBlock>
-                    <ComboBox i18n:OptionDisplay.Path="Value" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="1"
                               Width="120"
                               Margin="0,0,12,0"
                               ItemsSource="{Binding InventoryCountComparisonTargetDict}"
-                              SelectedItem="{Binding InventoryCountComparisonTarget, Converter={StaticResource EnumToKVPConverter}, Mode=TwoWay}" />
+                              SelectedItem="{Binding InventoryCountComparisonTarget, Converter={StaticResource EnumToKVPConverter}, Mode=TwoWay}"
+                              i18n:OptionDisplay.Path="Value" />
                     <controls:SoloTaskButton Grid.Row="0"
                                              Grid.RowSpan="2"
                                              Grid.Column="2"
@@ -4221,7 +4287,7 @@
                 </Grid>
             </StackPanel>
         </ui:CardExpander>
-
+        
         <!--<ui:CardExpander Margin="0,0,0,12" ContentPadding="0" Icon="{ui:SymbolIcon Accessibility24}">
             <ui:CardExpander.Header>
                 <Grid>

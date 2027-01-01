@@ -1,6 +1,7 @@
 using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Markup;
 using System.Windows.Threading;
@@ -31,7 +32,10 @@ public sealed class OneDragonDisplayTests
     private static T LoadDisplay<T>(XElement productionElement) where T : FrameworkElement
     {
         var element = new XElement(productionElement);
-        element.RemoveNodes();
+        // Keep the production picker template while excluding styles and page event handlers.
+        element.Elements().Where(child => child.Name != Wpf + "ComboBox.ItemTemplate").Remove();
+        element.SetAttributeValue(XNamespace.Xmlns + "pages", "clr-namespace:BetterGenshinImpact.ViewModel.Pages;assembly=BetterGI");
+        element.SetAttributeValue(XNamespace.Xmlns + "x", Xaml.NamespaceName);
         const string localNamespace = "clr-namespace:BetterGenshinImpact.Service.I18n";
         XNamespace assemblyNamespace = localNamespace + ";assembly=BetterGI";
         foreach (var attribute in element.Attributes().Where(a => a.Name.NamespaceName == localNamespace).ToList())
@@ -52,8 +56,8 @@ public sealed class OneDragonDisplayTests
             .Single(e => (string?)e.Attribute(Xaml + "Name") == "ScriptGroupItemsControl");
         var checkboxMarkup = popup.Descendants(Wpf + "CheckBox").Single();
         var taskLabelMarkup = page.Descendants(Wpf + "TextBlock")
-            .Single(e => (string?)e.Attribute("Text") is "{i18n:TB Name}" or "{Binding Name}");
-        string[] expected = ["Claim Mail", "Craft Resin", "Auto Domain", "Auto Boss Hunt",
+            .Single(e => (string?)e.Attribute(Xaml + "Name") == "TaskNameText");
+        string[] expected = ["Redeem Codes and Claim Mail", "Craft Resin", "Auto Domain", "Auto Boss Hunt",
             "Auto Stygian Onslaught", "Auto Ley Line Blossom", "Claim Daily Rewards", "Claim Serenitea Pot Rewards"];
         Assert.Equal(expected.Length, OneDragonFlowViewModel.BuiltInTaskNames.Count);
         foreach (var (rawName, english) in OneDragonFlowViewModel.BuiltInTaskNames.Zip(expected))
@@ -78,29 +82,61 @@ public sealed class OneDragonDisplayTests
             Drain();
             Assert.Equal(english, checkbox.Content);
         }
-        var custom = LoadDisplay<CheckBox>(checkboxMarkup);
-        custom.DataContext = new ScriptGroup { Name = "My evening routes" };
-        Drain();
-        Assert.Equal("My evening routes", custom.Content);
+        // A custom group may have the same name as a translated menu item.
+        foreach (var name in new[] { "My evening routes", "启动" })
+        {
+            var custom = LoadDisplay<CheckBox>(checkboxMarkup);
+            custom.DataContext = new ScriptGroup { Name = name };
+            var customLabel = LoadDisplay<TextBlock>(taskLabelMarkup);
+            customLabel.DataContext = new OneDragonTaskItem(name);
+            Drain();
+            Assert.Equal(name, custom.Content);
+            Assert.Equal(name, customLabel.Text);
+        }
     });
 
-    [Fact]
-    public void ActualConfigPickerDisplaysEnglishDefaultAndPreservesSelectedObject() => RunSta(() =>
+    /// <summary>Checks the visible label and the bound, plan-specific name announced by a screen reader.</summary>
+    [Theory]
+    [InlineData("跟随培养计划", "Follow Level-Up Plan")]
+    [InlineData("指定秘境", "Specify Domain")]
+    public void PlanDomainChoicesShareTheirEnglishNameWithScreenReaders(string source, string expected) => RunSta(() =>
+    {
+        I18nService.Instance.ChangeLanguage("en");
+        var resources = XDocument.Load(Path.Combine(AppContext.BaseDirectory,
+            "ValidationSources", "PuloniaOneDragonParameterResources.xaml"));
+        var markup = resources.Descendants(Wpf + "RadioButton")
+            .Single(e => (string?)e.Attribute("Content") == "{i18n:T " + source + "}" &&
+                         e.Attribute("AutomationProperties.Name") is not null);
+
+        var option = LoadDisplay<RadioButton>(markup);
+        Assert.Equal(expected, option.Content);
+        foreach (var name in new[] { "Mondstadt", "Liyue" })
+        {
+            option.DataContext = new { DisplayName = name };
+            option.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal($"{expected} for {name}", AutomationProperties.GetName(option));
+        }
+    });
+
+    [Theory]
+    [InlineData("默认配置", "Default Configuration")]
+    [InlineData("启动", "启动")]
+    public void ActualConfigPickerTranslatesOnlyTheDefaultNameAndPreservesSelection(string name, string displayName) => RunSta(() =>
     {
         I18nService.Instance.ChangeLanguage("en");
         var markup = Page().Descendants(Wpf + "ComboBox")
             .Single(e => (string?)e.Attribute("ItemsSource") == "{Binding ConfigList}");
         var picker = LoadDisplay<ComboBox>(markup);
-        var config = new { Name = "默认配置" };
+        var config = new { Name = name };
         picker.DataContext = new PickerState { ConfigList = [config], SelectedConfig = config };
         Drain();
         picker.ItemTemplate.Seal();
         var label = Assert.IsType<TextBlock>(picker.ItemTemplate.LoadContent());
         label.DataContext = picker.SelectedItem;
         Drain();
-        Assert.Equal("Default Configuration", label.Text);
+        Assert.Equal(displayName, label.Text);
         Assert.Same(config, picker.SelectedItem);
-        Assert.Equal("默认配置", config.Name);
+        Assert.Equal(name, config.Name);
     });
 
     private static void Drain() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);

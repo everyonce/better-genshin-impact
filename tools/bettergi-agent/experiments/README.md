@@ -1,24 +1,14 @@
-# Offline P2P three-arm replay
+# Reproduce the P2P history experiment
 
-This package contains the source needed to reproduce the bounded, sequential
-history-sensitivity experiment from a fresh fork checkout. It runs **CPU preflight
-by default**. Only `--execute-gpu` loads the policy. It has no game, capture, pipe,
-controller, resident-session or training path.
+Run `p2p_replay_forward_sequential.py` from a fresh checkout to compare how three different image histories affect the next action. The default CPU preflight checks the inputs. Pass `--execute-gpu` to run the policy. Neither mode captures the screen, sends game input or trains a model.
 
-The supported entrypoint is `p2p_replay_forward_sequential.py`. The other two replay
-modules preserve numerical helpers and their original historical entrypoints;
-those older entrypoints are not the packaged workflow and may require their
-original experiment artifacts. The sequential helper is byte-identical to the
-validated source. Tests compare every retained numerical function/class against
-the source-segment hashes in `historical-provenance.json`.
+## How to verify a replay
 
-This is a newly packaged source artifact, **not** the runner that already produced
-the historical result. Changes are limited to decoder-path resolution, explicit
-hash-bound goal-file relocation, dependency metadata and historical-summary
-loading. The validated replay, sampler, exact parity checks and publication gates
-are unchanged. The small historical JSON contains hashes and gate summaries,
-not the original report, images, weights or NPZ arrays. Its gates are never counted
-as validation of a new run.
+The preparer and both replay loaders use `policy_rgb_archive.py` to read plain or compressed recording journals. This is the only change inside the two historical `load_case` functions. The identity test checks that exact reader substitution and compares the rest of each function to its original hash. It also checks the recorded hashes of the numerical functions and the exact bytes of the sequential helper.
+
+Each new run records the journal reader’s hash alongside the policy source hashes and performs its own parity checks. The summary in `historical-provenance.json` describes the original experiment, including its failed parity check. Its results do not validate a new run.
+
+The forward sequential entrypoint supports relocated decoder tools and goal files. The older entrypoints are included for historical replay and may need the original inputs.
 
 ## Inputs and dependencies
 

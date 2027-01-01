@@ -1,8 +1,8 @@
+using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.Helpers.Extensions;
 using BetterGenshinImpact.Service;
-using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.View.Behavior;
 using BetterGenshinImpact.View.Windows;

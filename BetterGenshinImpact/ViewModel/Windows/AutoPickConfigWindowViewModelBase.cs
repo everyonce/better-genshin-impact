@@ -1,3 +1,4 @@
+using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.GameTask.AutoPick;
 using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.View.Windows;

@@ -43,20 +43,15 @@ public partial class PuloniaTaskPlanDocumentViewModel
         var storedPath = node.IsLeaf && model.Resource is null && path != model.Path
             ? (string.IsNullOrWhiteSpace(path) ? null : path.Trim())
             : model.Path;
-        var pathChanged = storedPath != model.Path;
         if (model.Name == name && model.IsEnabled == isEnabled && model.RepeatCount == storedRepeat
-            && !pathChanged && parameterChanges.Count == 0)
+            && model.Path == storedPath && parameterChanges.Count == 0)
             return false;
 
         // 2. 先完整校验参数，避免名称等字段写入后参数才失败
         if (parameterChanges.Count > 0)
             ValidateParameterChanges(node, parameterChanges);
 
-        // 3. 路径变化后旧路径的资源检查结果失效，需在内容变更通知前清除
-        if (pathChanged)
-            node.ResetResourceCheck();
-
-        // 4. 全部字段在同一次变更中写入，撤销时整体恢复
+        // 3. 全部字段在同一次变更中写入，撤销时整体恢复
         ApplyMutation(() =>
         {
             model.Name = name;
@@ -67,6 +62,34 @@ public partial class PuloniaTaskPlanDocumentViewModel
                 model.Parameters[field.Name] = field.Value.DeepClone();
         }, node);
         node.NotifySettingsApplied();
+        return true;
+    }
+
+    /// <summary>取得节点能力的资源根目录，用于解析本地资源的相对路径；与运行构建共用同一能力查找规则。</summary>
+    /// <param name="node">目标节点。</param>
+    /// <returns>资源根目录；未注册能力时为空。</returns>
+    internal string? GetResourceBaseDirectory(PuloniaTaskNodeViewModel node) => GetDefinition(node.Model)?.ResourceBaseDirectory;
+
+    /// <summary>
+    /// 用脚本设置弹窗确认的完整 settings 对象替换 JS 叶子节点的脚本自定义设置，作为一次可撤销编辑提交。
+    /// 与当前有效值相同时不写入，保持预设或分组设置的继承。
+    /// </summary>
+    /// <param name="node">JS 叶子节点。</param>
+    /// <param name="settings">完整的脚本 settings 对象。</param>
+    /// <returns>设置确有变化并已提交时返回 true。</returns>
+    /// <exception cref="InvalidOperationException">节点已经移除或不是 JS 任务。</exception>
+    /// <exception cref="PuloniaTaskValidationException">合并后的参数不符合 Schema。</exception>
+    internal bool ApplyJavaScriptSettings(PuloniaTaskNodeViewModel node, JObject settings)
+    {
+        EnsureEditableNode(node);
+        if (!node.IsLeaf || node.TaskType != "javascript")
+            throw new InvalidOperationException("只有 JS 脚本任务可以编辑脚本自定义设置。");
+        if (JToken.DeepEquals(GetOneDragonParameters(node)["settings"], settings))
+            return false;
+
+        var changes = new JObject { ["settings"] = settings.DeepClone() };
+        ValidateParameterChanges(node, changes);
+        ApplyMutation(() => node.Model.Parameters["settings"] = settings.DeepClone(), node);
         return true;
     }
 
@@ -91,7 +114,7 @@ public partial class PuloniaTaskPlanDocumentViewModel
         var probe = new PuloniaTask
         {
             Id = node.Model.Id, Name = node.Model.Name, TaskType = node.Model.TaskType, Path = node.Model.Path,
-            Resource = node.Model.Resource, PresetId = node.Model.PresetId, Parameters = parameters
+            Resource = node.Model.Resource, Parameters = parameters
         };
         var resolution = ResolveParameters(probe, GetAncestorModels(node.Parent));
         resolution.RequireCompatible();

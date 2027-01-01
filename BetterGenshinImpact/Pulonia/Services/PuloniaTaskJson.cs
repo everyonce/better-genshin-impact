@@ -20,8 +20,9 @@ public static class PuloniaTaskJson
     public static PuloniaTaskPlan ReadPlan(string json) => ReadPlan(json, out _, out _);
 
     /// <summary>
-    /// Project only legacy node presentation fields. A non-null collapsed list also marks an explicitly
-    /// all-expanded legacy plan; the store persists that initialization before replacing the plan.
+    /// Return the replacement document only if the schema or embedded fold choices changed.
+    /// Even an all-expanded legacy tree has a non-null list. Its view state must be
+    /// published before the plan loses its embedded choices.
     /// </summary>
     internal static PuloniaTaskPlan ReadPlan(string json, out List<string>? legacyCollapsedIds,
         out string? projectedJson)
@@ -31,16 +32,18 @@ public static class PuloniaTaskJson
         var found = false;
         var count = 0;
         // Unknown versions and noncanonical locations retain the ordinary strict serializer rejection.
-        if (token["schema_version"] is { Type: JTokenType.Integer } version
-            && version.Value<long>() == PuloniaTaskPlan.CurrentSchemaVersion
-            && token["root_task"] is JObject root)
+        var version = token["schema_version"] is { Type: JTokenType.Integer } value ? value.Value<long>() : -1;
+        var upgrade = version == PuloniaPlanV2.SchemaVersion;
+        if ((upgrade || version == PuloniaTaskPlan.CurrentSchemaVersion) && token["root_task"] is JObject root)
             ProjectNodePresentation(root, 0, ref count, collapsed, ref found);
+        if (upgrade) PuloniaPlanV2.Upgrade(token);
         var plan = token.ToObject<PuloniaTaskPlan>(JsonSerializer.Create(CreateSettings()))
                    ?? throw new JsonSerializationException("Plan must be an object.");
         PuloniaTaskValidator.ValidatePlan(plan);
+        if (upgrade) PuloniaPlanV2.CheckPurpose(plan);
         legacyCollapsedIds = found ? collapsed : null;
         // Keep all executable tokens, including omitted defaults, rather than reserializing the model.
-        projectedJson = found ? token.ToString(Formatting.Indented) : null;
+        projectedJson = found || upgrade ? token.ToString(Formatting.Indented) : null;
         return plan;
     }
 
@@ -76,25 +79,6 @@ public static class PuloniaTaskJson
     }
 
     /// <summary>
-    /// 从 JSON 读取并校验参数预设。
-    /// </summary>
-    public static PuloniaTaskPreset ReadPreset(string json)
-    {
-        var preset = Read<PuloniaTaskPreset>(json);
-        PuloniaTaskValidator.ValidatePreset(preset);
-        return preset;
-    }
-
-    /// <summary>
-    /// 校验后输出预设 JSON。
-    /// </summary>
-    public static string WritePreset(PuloniaTaskPreset preset)
-    {
-        PuloniaTaskValidator.ValidatePreset(preset);
-        return Write(preset);
-    }
-
-    /// <summary>
     /// 深复制计划，保留全部稳定 ID；运行准备使用此入口。
     /// 只在序列化前校验一次：通过校验的计划经 JSON 往返内容不变，副本无需再校验。
     /// </summary>
@@ -109,12 +93,9 @@ public static class PuloniaTaskJson
         copy.Id = PuloniaId.NewPlanId();
         copy.Revision = 0;
 
-        // 节点身份改变后，账号预设选择和触发目标必须同步指向副本节点。
+        // 节点身份改变后，触发目标必须同步指向副本节点。
         var taskIds = new Dictionary<string, string>(StringComparer.Ordinal);
         AssignNewIds(copy.RootTask, taskIds);
-        foreach (var account in copy.Accounts)
-            account.PresetSelections = account.PresetSelections.ToDictionary(
-                item => taskIds[item.Key], item => item.Value, StringComparer.Ordinal);
         foreach (var trigger in copy.Triggers)
         {
             trigger.Id = PuloniaId.NewTriggerId();
@@ -127,14 +108,21 @@ public static class PuloniaTaskJson
     }
 
     /// <summary>
-    /// 读取运行准备样例的显式选项，业务模型与选项使用相同 JSON 类型规则。
-    /// </summary>
-    public static PuloniaTaskBuildOptions ReadBuildOptions(string json) => Read<PuloniaTaskBuildOptions>(json);
-
-    /// <summary>
     /// 从历史记录恢复提交时固定的不可变运行快照。
     /// </summary>
     public static PuloniaTaskSnapshot ReadSnapshot(string json) => Read<PuloniaTaskSnapshot>(json);
+
+    /// <summary>
+    /// 读取运行的快照；还没有开始，或没有开始就结束的运行没有快照，返回 null。
+    /// </summary>
+    /// <param name="run">运行。</param>
+    public static PuloniaTaskSnapshot? FindSnapshot(PuloniaTaskRunView run)
+        => string.IsNullOrWhiteSpace(run.SnapshotJson) || run.SnapshotJson == EmptySnapshot ? null : ReadSnapshot(run.SnapshotJson);
+
+    /// <summary>
+    /// 没有开始就结束的运行，执行记录中的快照内容。
+    /// </summary>
+    internal const string EmptySnapshot = "{}";
 
     /// <summary>
     /// 读取并校验当前运行状态文件；仅允许完全空的旧状态进行无损升级。
@@ -145,23 +133,11 @@ public static class PuloniaTaskJson
         var state = Read<PuloniaTaskState>(json);
         if (state.SchemaVersion != PuloniaTaskState.CurrentSchemaVersion)
             throw new PuloniaTaskValidationException("state.json",
-                $"Unsupported state schema {state.SchemaVersion}; preserve all state and history for migration.");
-        if (state.Sequence < 0 || state.PendingRequests is null || state.PendingArchives is null
-            || state.Ledger is null || state.TriggerStates is null)
+                $"Unsupported state schema {state.SchemaVersion}. Preserve all state and history for migration.");
+        if (state.Sequence < 0 || state.PendingRequests is null || state.PendingArchives is null)
             throw new PuloniaTaskValidationException("state.json", "运行状态内容不完整或序列无效。");
-        if (state.PendingRequests.Count > 10000 || state.PendingArchives.Count > 10000
-            || state.Ledger.Count > 100000 || state.TriggerStates.Count > 10000)
+        if (state.PendingRequests.Count > 10000 || state.PendingArchives.Count > 10000)
             throw new PuloniaTaskValidationException("state.json", "运行状态集合超过支持上限。");
-        var triggerKeys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var trigger in state.TriggerStates)
-        {
-            if (trigger is null || !triggerKeys.Add(trigger.PlanId + "/" + trigger.TriggerId))
-                throw new PuloniaTaskValidationException("state.json/trigger_states", "触发器状态为空或重复。");
-            PuloniaTaskValidator.ValidateId(trigger.PlanId, "trigger_state/plan_id");
-            PuloniaTaskValidator.ValidateId(trigger.TriggerId, "trigger_state/trigger_id");
-            if (trigger.TriggerActivatedAtUtc == default)
-                throw new PuloniaTaskValidationException("state.json/trigger_states", "触发器配置版本无效。");
-        }
         var runIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var record in state.PendingRequests)
         {
@@ -184,15 +160,6 @@ public static class PuloniaTaskJson
                 or PuloniaTaskRunStatus.Cancelling)
                 throw new PuloniaTaskValidationException("state.json", "待归档运行尚未结束。");
             AddRunIdentity(record, runIds, "state.json");
-        }
-        var eventKeys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var entry in state.Ledger)
-        {
-            if (string.IsNullOrWhiteSpace(entry.EventKey) || !eventKeys.Add(entry.EventKey)
-                || string.IsNullOrWhiteSpace(entry.ScopeKey) || string.IsNullOrWhiteSpace(entry.EffectKey)
-                || string.IsNullOrWhiteSpace(entry.WindowKey) || entry.Units <= 0
-                || string.IsNullOrWhiteSpace(entry.TaskRunId) || entry.Evidence is null)
-                throw new PuloniaTaskValidationException("state.json/ledger", "账本项字段无效或事件键重复。");
         }
         return state;
     }
@@ -225,25 +192,20 @@ public static class PuloniaTaskJson
         if (record.Request is null
             || string.IsNullOrWhiteSpace(record.PlanName) || string.IsNullOrWhiteSpace(record.SnapshotJson)
             || string.IsNullOrWhiteSpace(record.Message) || record.NodeResults is null
-            || record.CompletedTaskAddresses is null || record.ConfirmedEffects is null)
+            || record.RouteCompletions is null)
             throw new PuloniaTaskValidationException(path, "运行记录必要字段缺失。");
         PuloniaTaskValidator.ValidateId(record.RunId, path + "/run_id");
-        if (record.ResumedFromRunId is { } resumedFrom)
-            PuloniaTaskValidator.ValidateId(resumedFrom, path + "/resumed_from_run_id");
+        PuloniaInstanceKey.Validate(record.Instance);
         PuloniaTaskValidator.ValidateId(record.Request.PlanId, path + "/plan_id");
-        if (record.Request.ParameterOverrides is null)
-            throw new PuloniaTaskValidationException(path, "运行请求参数覆盖不能为空。");
-        var eventKeys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var effect in record.ConfirmedEffects)
+        if (record.AccountId is not null)
+            PuloniaTaskValidator.ValidateId(record.AccountId, path + "/account_id");
+        var attempts = new HashSet<(string, int)>();
+        foreach (var completion in record.RouteCompletions)
         {
-            // 已保存的确认事实不能缺失身份或证据。
-            if (effect is null || string.IsNullOrWhiteSpace(effect.TaskAddress) || effect.Attempt <= 0
-                || effect.Entry is null || string.IsNullOrWhiteSpace(effect.Entry.EventKey)
-                || string.IsNullOrWhiteSpace(effect.Entry.EffectKey) || string.IsNullOrWhiteSpace(effect.Entry.ScopeKey)
-                || effect.Entry.Units <= 0 || effect.Entry.Evidence is null
-                || effect.Entry.TaskRunId != $"{record.RunId}:{effect.TaskAddress}"
-                || !eventKeys.Add(effect.Entry.EventKey))
-                throw new PuloniaTaskValidationException(path, "运行确认事件身份、额度或证据无效。");
+            // 本次完成的路线必须属于本次运行，同一节点同一次尝试只有一条。
+            PuloniaTaskStore.ValidateRouteCompletion(completion, path + "/route_completions");
+            if (completion.RunId != record.RunId || !attempts.Add((completion.TaskAddress, completion.Attempt)))
+                throw new PuloniaTaskValidationException(path, "本次完成的路线不属于本次运行，或同一节点同一次尝试重复。");
         }
     }
 
@@ -273,9 +235,13 @@ public static class PuloniaTaskJson
     /// 读取单一对象，拒绝重复键、额外根值、未知属性与过深 JSON。
     /// </summary>
     /// <param name="json">JSON 文本。</param>
-    internal static T Read<T>(string json)
-        => ReadObject(json).ToObject<T>(JsonSerializer.Create(CreateSettings()))
+    internal static T Read<T>(string json, Action<JObject>? checkHeader = null)
+    {
+        var token = ReadObject(json);
+        checkHeader?.Invoke(token);
+        return token.ToObject<T>(JsonSerializer.Create(CreateSettings()))
            ?? throw new JsonSerializationException("JSON 对象不能为空。");
+    }
 
     /// <summary>Parse the shared strict single-object envelope before any typed projection.</summary>
     private static JObject ReadObject(string json)

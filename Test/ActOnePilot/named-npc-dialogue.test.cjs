@@ -255,6 +255,94 @@ function guildFarewell() {
     ]};
 }
 
+test('reread both damaged UID labels after walking away from Katheryne',async()=>{
+    // Preserve the two readings and their positions, with a synthetic account.
+    const id='000000001';
+    function corner(scene, words=[[1686,1054,'UID: '+id]]){
+        return {...scene,ocr:[
+            ...scene.ocr.filter(r=>r.x<=1600||r.y<=1020),
+            ...words.map(([x,y,text])=>({x,y,text,width:118,height:19}))
+        ]};
+    }
+    const damaged=corner(prompt,[
+        [1686,1054,'UID:'],[1717,1045,'0:'+id],[1683,1052,'UD:'+id]
+    ]);
+    const menu=corner(guildMenu(['Claim Daily Commission Rewards','Dispatch Character on Expedition','Goodbye.']));
+    const exit=[menu,menu,menu,corner(fadingGuildMenu()),corner(guildFarewell()),damaged];
+    const options={expectedUid:id};
+    const {result,keys}=await replay([...exit,corner(prompt)],'Katheryne',6000,options);
+    assert.equal(result.status,'completed');
+    assert.deepEqual(keys.map(e=>e[0]),['choice','VK_SPACE']);
+
+    const conflict=corner(prompt);
+    conflict.ocr.push({x:1683,y:1052,text:'UD:000000002'});
+    for(const last of [conflict,{...damaged,hud:{...damaged.hud,hostileDirectionArrow:true}}]){
+        const stop=await replay([damaged,last,corner(menu)],'Katheryne',6000,options);
+        assert.equal(stop.result.status,'stopped');
+        assert.deepEqual(stop.keys,[]);
+    }
+
+    const timeout=await replay(exit,'Katheryne',6000,options);
+    assert.equal(timeout.result.status,'stopped');
+    assert.deepEqual(timeout.keys,keys);
+});
+
+test('a repeated capture cannot confirm the player, even if its number becomes readable',async()=>{
+    const menu=guildMenu(['Goodbye.']);
+    const faded={...menu,ocr:[]};
+    const cached={...menu,hud:{...menu.hud,captureStamp:{
+        session,frameId:2,capturedAt:1000,source:'game-capture-start'
+    }}};
+    const {result,keys}=await replay([faded,cached,menu],'Katheryne');
+    assert.equal(result.status,'stopped');
+    assert.match(result.reason,/fresh image/);
+    assert.deepEqual(keys,[]);
+});
+
+test('check the health bar once more when its maximum changes during the Guild farewell',async()=>{
+    const counter=structuredClone(prompt);
+    counter.ocr.find(r=>r.text==='Amber' && r.y>=450 && r.y<=620).text='Katheryne';
+    counter.hud.health={current:4015,max:4015};
+    const menu=guildMenu(['Claim Daily Commission Rewards','Dispatch Character on Expedition','Goodbye.']);
+
+    // The late frame after Katheryne said farewell showed 4015/40115 while the HUD faded in.
+    const fading=structuredClone(counter);
+    fading.hud.lowHealth=true;
+    fading.hud.health.max=40115;
+    fading.processingMs=1922;
+    const talk=(exit,next)=>replay([counter,menu,menu,guildFarewell(),exit,next],'Katheryne',10000);
+
+    const {result,keys}=await talk(fading,counter);
+    assert.equal(result.status,'completed',result.reason);
+    assert.equal(result.worldFrameId,6);
+    assert.deepEqual(keys.map(([command])=>command),['VK_F','choice','VK_SPACE']);
+    assert.deepEqual(keys[0],['VK_F',1]);
+    assert.deepEqual(keys[1],['choice','Goodbye.']);
+    assert.equal(fading.hud.health.max,40115);
+
+    // Either view can veto completion. No retry can repeat the choice or advance another line.
+    for(const [reason,change] of Object.entries({
+        damage:f=>--f.hud.health.current,
+        threat:f=>f.hud.hostileDirectionArrow=true,
+        drift:f=>f.map.x+=3,
+        account:f=>f.ocr=f.ocr.filter(r=>!r.text.includes(uid)),
+        reward:f=>f.hud.characterAcquired=true
+    })) {
+        for(const index of [0,1]) {
+            const exit=structuredClone([fading,counter]);
+            change(exit[index]);
+            const refusal=await talk(...exit);
+            assert.equal(refusal.result.status,'stopped',reason);
+            assert.deepEqual(refusal.keys,keys,reason);
+        }
+    }
+    for(const next of [fading,{...counter,processingMs:1001}]) {
+        const refusal=await talk(fading,next);
+        assert.equal(refusal.result.status,'stopped');
+        assert.deepEqual(refusal.keys,keys);
+    }
+});
+
 test('close the verified farewell after the menu fades and return to the world',async()=>{
     const menu=guildMenu(['Claim Daily Commission Rewards','Dispatch Character on Expedition','Goodbye.']);
     const fading=guildFarewell();
@@ -550,9 +638,15 @@ test('resumed pointer menu rejects changed account, speaker, options and ordinar
         assert.equal(result.status,'stopped');assert.deepEqual(keys,[]);
     }
 });
-test('only an actual single F glyph from the enlarged same-image crop can recover the prompt highlight',()=>{
+// Use the real image adapter without initializing capture or sending input.
+function npcImageHelpers() {
     const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),context={};
     vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js'),'utf8'),context);
+    return context;
+}
+
+test('only an actual single F glyph from the enlarged same-image crop can recover the prompt highlight',()=>{
+    const context=npcImageHelpers();
     const req={mission:'dialogue',talkTo:'Katheryne',expectedUid:uid,session:pointerMenu.session};
     const rows=pointerMenu.ocr, glyph={text:'F',x:(1214-1175)*3,y:(639-600)*3,width:31*3,height:29*3};
     assert.equal(mission.keyboardFarewell(pointerMenu,req),null);
@@ -561,6 +655,32 @@ test('only an actual single F glyph from the enlarged same-image crop can recove
     assert.equal(proof.labels[proof.active],'Claim Adventure Rank Rewards');assert.equal(proof.labels[proof.exit],'Goodbye.');
     assert.equal(context.actOneNamedMenuMarker(rows,req,()=>[glyph,glyph]),rows);
     assert.equal(context.actOneNamedMenuMarker(rows,{mission:'observe'},()=>assert.fail('unrelated crop')),rows);
+});
+
+test('confirm the exit label independently when OCR joins the door icon to the word',()=>{
+    const cropLabel=npcImageHelpers().actOneGuildExitLabel;
+    const glyph={text:'\u65e5Goodbye.',x:1281,y:775,width:183,height:53};
+    const read=()=>[{text:'Goodbye.',x:3,y:52,width:423,height:119}];
+    const rows=pointerMenu.ocr.map(o=>o.text==='Goodbye.'?glyph:o);
+    assert.equal(rows.includes(glyph),true);
+    const updated=cropLabel(rows,(...roi)=>{
+        assert.deepEqual(roi,[1320,767,500,72]);
+        return read();
+    });
+    const word=updated.find(o=>o.text==='Goodbye.');
+    assert.deepEqual({...word},{text:'Goodbye.',x:1321,y:784,width:141,height:40});
+
+    // Don't re-read normal menus or repair an unanchored piece of text.
+    const unexpected=()=>{throw new Error('unnecessary crop');};
+    assert.equal(cropLabel(pointerMenu.ocr,unexpected),pointerMenu.ocr);
+    const alone=[glyph],duplicate=rows.concat(glyph);
+    for(const sample of [alone,duplicate])assert.equal(cropLabel(sample,unexpected),sample);
+
+    const line=read()[0];
+    for(const crop of [[],[{...line,text:'Claim rewards'}],[line,line],
+        [{...line,x:line.x+60}],[{...line,y:line.y+60}]]){
+        assert.equal(cropLabel(rows,()=>crop),rows);
+    }
 });
 
 test('a tutorial reached during a named conversation does not start the tutorial or claim a world return',async()=>{

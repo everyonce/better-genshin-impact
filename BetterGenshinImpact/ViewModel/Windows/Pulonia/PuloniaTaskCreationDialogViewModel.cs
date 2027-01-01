@@ -32,7 +32,7 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
     private readonly PuloniaTaskResourceCatalog _resourceCatalog;
 
     /// <summary>
-    /// 校验参数、固定资源版本并建立任务树的服务；弹窗只负责收集输入。
+    /// 校验参数并建立任务树的服务；弹窗只负责收集输入。
     /// </summary>
     private readonly PuloniaTaskCreationService _creationService;
 
@@ -40,6 +40,11 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
     /// 尚未过滤的本地资源索引。
     /// </summary>
     private IReadOnlyList<PuloniaTaskResourceDescriptor> _allResources = [];
+
+    /// <summary>
+    /// 尚未过滤的资源索引，供派生的添加窗口建立自己的列表；每次重新读取都会换成新的实例。
+    /// </summary>
+    protected IReadOnlyList<PuloniaTaskResourceDescriptor> AllResources => _allResources;
 
     /// <summary>
     /// 防止较早的异步预览覆盖用户后来选择的资源。
@@ -81,7 +86,7 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
     /// </summary>
     public IReadOnlyList<PuloniaDirectoryImportModeOption> DirectoryImportModes { get; } =
     [
-        new(PuloniaTaskDirectoryImportMode.Reference, "引用目录（推荐）", "保存固定目录版本，资源清单在运行准备时展开；计划树保持简洁。"),
+        new(PuloniaTaskDirectoryImportMode.Reference, "引用目录（推荐）", "资源清单在每次运行前展开，目录内新增或移除的文件自动生效；计划树保持简洁。"),
         new(PuloniaTaskDirectoryImportMode.Structured, "展开为任务并保留目录", "把当前文件清单写成可逐项编辑的任务树，并保留子目录结构。"),
         new(PuloniaTaskDirectoryImportMode.Flat, "展开为扁平任务", "把当前文件清单写入一个分组，不保留子目录层级。")
     ];
@@ -91,8 +96,16 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
     /// </summary>
     public ObservableCollection<PuloniaTaskParameterFieldViewModel> ParameterFields { get; } = [];
 
-    /// <summary>地图追踪采集 CD 的独立创建草稿，不修改全局或旧配置组设置。</summary>
-    public PuloniaCollectionCooldownViewModel CollectionCooldown { get; } = new();
+    /// <summary>
+    /// 选中地图追踪资源的路线 CD 识别结果：文件显示刷新规则，目录显示识别与未识别的数量；其他类型为空。
+    /// 添加时不填写路线 CD，规则沿用所在分组，添加后在共享设置中修改。
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasCooldownHint))]
+    private string? _cooldownHint;
+
+    /// <summary>是否显示路线 CD 识别结果。</summary>
+    public bool HasCooldownHint => !string.IsNullOrEmpty(CooldownHint);
 
     /// <summary>
     /// 当前 JS 项目从 manifest.settings_ui 解析出的自定义设置字段。
@@ -118,7 +131,6 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
         "javascript" => "添加 JS 脚本任务",
         "keymouse" => "添加录制回放任务",
         "shell" => "添加 Shell 任务",
-        "csharp" => "添加进程内 C# 任务",
         _ => "添加任务"
     };
 
@@ -146,6 +158,26 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
     /// 当前 JS 项目是否声明了可展示的自定义设置项。
     /// </summary>
     public bool HasJavaScriptSettings => JavaScriptSettingFields.Count > 0;
+
+    /// <summary>
+    /// 任务计划新增弹窗是否展示能力参数：地图追踪与 JS 的运行设置添加后在“编辑配置”中修改；
+    /// 录制回放的“按录制延时回放”暂无其他可视化入口，仍在添加时设置。新一条龙弹窗不使用此属性，照常展示全部字段。
+    /// </summary>
+    public bool ShowCreationParameters => SelectedDefinition?.TaskType == "keymouse";
+
+    /// <summary>
+    /// 任务计划新增弹窗的运行设置提示：说明地图追踪与 JS 的运行设置去向，以及 JS 自定义设置会在添加后弹窗填写。
+    /// 录制回放没有需要说明的设置，返回空字符串。
+    /// </summary>
+    public string RunSettingsHint => SelectedDefinition?.TaskType switch
+    {
+        "pathing" => "队伍、拾取、战斗与路线 CD 等共享设置沿用所在分组或计划的设置，添加后可在“编辑配置 → 共享设置”中单独修改。",
+        "javascript" => (HasJavaScriptSettings
+                            ? "此脚本提供自定义设置，点击“添加任务”后会弹出设置窗口。"
+                            : JavaScriptSettingsMessage)
+                        + "\n队伍、拾取与战斗等共享设置沿用所在分组或计划的设置，添加后可在“编辑配置 → 共享设置”中单独修改。",
+        _ => string.Empty
+    };
 
     /// <summary>
     /// 当前资源详情区标题；JS 详情只展示 README.md。
@@ -218,10 +250,22 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
     private ObservableCollection<PuloniaTaskResourceDescriptor> _filteredResources = [];
 
     /// <summary>
-    /// 过滤后展示的地图追踪目录树。
+    /// 过滤后的地图追踪目录树根节点；只保存层级与展开状态，界面显示 <see cref="VisibleResourceNodes"/>。
+    /// </summary>
+    private IReadOnlyList<PuloniaTaskResourceTreeNodeViewModel> _resourceTreeRoots = [];
+
+    /// <summary>
+    /// 地图追踪目录树按展开状态平铺后的可见节点。
+    /// 嵌套 TreeView 的分层虚拟化在数千条路线时展开和滚动明显卡顿；平铺后列表按行虚拟化，展开、折叠只插入或移除对应的行。
     /// </summary>
     [ObservableProperty]
-    private ObservableCollection<PuloniaTaskResourceTreeNodeViewModel> _filteredResourceTree = [];
+    private ObservableCollection<PuloniaTaskResourceTreeNodeViewModel> _visibleResourceNodes = [];
+
+    /// <summary>
+    /// 当前目录树对应的搜索关键字；按新关键字重建列表后才改变，视图据此滚动到选中项或列表顶部。
+    /// </summary>
+    [ObservableProperty]
+    private string _resourceTreeKeyword = string.Empty;
 
     /// <summary>
     /// 地图追踪目录树中当前选中的节点。
@@ -253,9 +297,20 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
     private PuloniaTaskResourcePreview? _currentPreview;
 
     /// <summary>
+    /// 当前显示的资源预览；正在读取或读取失败时为空。
+    /// </summary>
+    protected PuloniaTaskResourcePreview? CurrentPreview => _currentPreview;
+
+    /// <summary>
+    /// 最近一次资源详情读取；失败和取消都写入界面状态，等待它不会抛出异常。
+    /// </summary>
+    protected Task ResourcePreviewTask { get; private set; } = Task.CompletedTask;
+
+    /// <summary>
     /// 当前 JS 项目自定义设置的加载状态或空状态说明。
     /// </summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RunSettingsHint))]
     private string _javaScriptSettingsMessage = "请选择一个 JS 项目。";
 
     /// <summary>
@@ -408,19 +463,23 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
             var required = new HashSet<string>(
                 (value.ParameterSchema["required"] as JArray ?? new JArray()).Values<string>()
                 .Where(name => name is not null).Cast<string>(), StringComparer.Ordinal);
+            var sharedRoots = value.SettingBindings.Values.Select(path => path.Split('.')[0]).ToHashSet(StringComparer.Ordinal);
             foreach (var property in properties.Properties())
             {
                 if (property.Value is not JObject fieldSchema)
                     continue;
-                if (value.TaskType == "pathing" && property.Name == PuloniaCollectionCooldown.ParameterName)
+                if (value.TaskType == "pathing" && property.Name == PuloniaRouteCooldown.ParameterName)
+                    continue;
+                // 战斗队伍默认跟随计划，创建后在任务设置中选择；适配这台电脑的参数在高级设置中修改
+                if (value.CombatSetupPaths.Contains(property.Name) || value.AdvancedParameters.Contains(property.Name))
                     continue;
                 // JS 的 settings 对象由所选项目自己的 settings_ui 表单生成，不显示通用 JSON 编辑框。
                 if (value.TaskType == "javascript" && property.Name == "settings")
                     continue;
-                // 创建时保留常用选项；完整行走、战斗、食物和 Shell 设置通过节点配置的专用表单编辑。
-                if (PuloniaTaskCommonSettings.IsCommonParameter(value.TaskType, property.Name)
-                    && property.Name is not ("party_name" or "skip_party_switch" or "auto_pick_enabled"
-                        or "auto_fight_enabled" or "auto_skip_enabled"))
+                // 共享设置覆盖的参数默认沿用插入位置的继承值，创建后在共享设置中修改；
+                // 只保留少数常用项，填写后写成新任务自身的共享设置。
+                if (sharedRoots.Contains(property.Name)
+                    && property.Name is not ("party_name" or "skip_party_switch" or "auto_pick_enabled" or "auto_skip_enabled" or "with_delay"))
                     continue;
                 var defaultProperty = value.DefaultParameters.Property(property.Name);
                 ParameterFields.Add(new PuloniaTaskParameterFieldViewModel(property.Name,
@@ -438,6 +497,8 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
         OnPropertyChanged(nameof(IsPathingResourceSelector));
         OnPropertyChanged(nameof(IsJavaScriptTask));
         OnPropertyChanged(nameof(HasJavaScriptSettings));
+        OnPropertyChanged(nameof(ShowCreationParameters));
+        OnPropertyChanged(nameof(RunSettingsHint));
         OnPropertyChanged(nameof(ResourcePreviewTitle));
         OnPropertyChanged(nameof(ShowMarkdownPreview));
         OnPropertyChanged(nameof(ShowTextResourcePreview));
@@ -470,7 +531,7 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
     /// </summary>
     partial void OnSelectedResourceChanged(PuloniaTaskResourceDescriptor? value)
     {
-        CollectionCooldown.SetResource(value?.FullPath, value?.Resource, value?.IsDirectory == true);
+        CooldownHint = DescribeCooldownRule(value);
         OnPropertyChanged(nameof(IsDirectoryImport));
         var generation = ++_previewGeneration;
         _previewCancellationTokenSource?.Cancel();
@@ -480,6 +541,7 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
         JavaScriptSettingsMessage = IsJavaScriptTask ? "正在读取脚本设置…" : string.Empty;
         OnPropertyChanged(nameof(HasParameters));
         OnPropertyChanged(nameof(HasJavaScriptSettings));
+        OnPropertyChanged(nameof(RunSettingsHint));
         if (value is null)
         {
             IsResourceDetailsLoading = false;
@@ -492,7 +554,63 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
         SetSuggestedName(value.DisplayName);
         var cancellationTokenSource = new CancellationTokenSource();
         _previewCancellationTokenSource = cancellationTokenSource;
-        _ = LoadResourcePreviewAsync(value, generation, cancellationTokenSource);
+        ResourcePreviewTask = LoadResourcePreviewAsync(value, generation, cancellationTokenSource);
+    }
+
+    /// <summary>
+    /// 按目录自动识别选中地图追踪资源的刷新规则，只读取索引中的路径，不读取路线正文。
+    /// </summary>
+    /// <param name="resource">选中的资源。</param>
+    /// <returns>识别说明；不是地图追踪资源时为空。</returns>
+    private string? DescribeCooldownRule(PuloniaTaskResourceDescriptor? resource)
+    {
+        if (resource is null || SelectedDefinition?.TaskType != "pathing")
+            return null;
+        try
+        {
+            return DescribeCooldownRuleCore(resource);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            // 路径无法规范化时不显示识别结果，不影响添加。
+            return null;
+        }
+    }
+
+    /// <summary>按文件或目录生成识别说明。</summary>
+    private string? DescribeCooldownRuleCore(PuloniaTaskResourceDescriptor resource)
+    {
+        if (!resource.IsDirectory)
+        {
+            var policy = PuloniaRouteCooldown.Resolve(resource.FullPath, resource.Resource, new JObject());
+            return policy.Source == PuloniaRouteRefreshRuleSource.Unmatched
+                ? "路线 CD：未识别刷新规则，成功后不会跳过；添加后可在“共享设置 → 路线 CD”中选择自定义周期。"
+                : $"路线 CD：{policy.MaterialName} · {policy.Description}";
+        }
+        // 目录：统计索引中目录下的路线文件按自动识别的结果。
+        // 只按路径识别材料，不逐个建立刷新规则；选中整个仓库时也要统计数千条路线，需在点击时即时完成。
+        var prefix = resource.RelativePath.TrimEnd('/', '\\').Replace('\\', '/') + "/";
+        var fileCount = 0;
+        var unmatched = 0;
+        var materialCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var item in _allResources)
+        {
+            if (item.IsDirectory || !item.RelativePath.Replace('\\', '/').StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                continue;
+            fileCount++;
+            if (PuloniaRouteCooldown.TryRecognizeMaterial(item.FullPath, item.Resource, out var materialName))
+                materialCounts[materialName] = materialCounts.GetValueOrDefault(materialName) + 1;
+            else
+                unmatched++;
+        }
+        if (fileCount == 0)
+            return null;
+        // 数量相同时保持首次出现的顺序
+        var groups = materialCounts.OrderByDescending(pair => pair.Value).ToArray();
+        var recognized = string.Join("、", groups.Take(4).Select(pair => $"{pair.Key} {pair.Value}")) + (groups.Length > 4 ? " 等" : "");
+        return $"路线 CD：{fileCount} 个路线文件，识别 {fileCount - unmatched} 个"
+               + (recognized.Length > 0 ? $"（{recognized}）" : string.Empty)
+               + (unmatched > 0 ? $"，{unmatched} 个未识别刷新规则（成功后不会跳过）" : string.Empty) + "。";
     }
 
     /// <summary>
@@ -581,7 +699,7 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
             StatusMessage = "脚本设置文件解析失败，请修复脚本配置或选择其他脚本。";
             return;
         }
-        // 仓库资源尚未提取到本地目录，由固定版本读取和提取校验确认存在性；传统资源仍检查磁盘。
+        // 仓库资源由执行时读取本机仓库确认存在性；传统资源在这里检查磁盘。
         if (SelectedResource is { Resource: null } resource
             && resource.IsDirectory != Directory.Exists(resource.FullPath))
         {
@@ -610,16 +728,10 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
                 if (scriptSettings.Count > 0)
                     overrides["settings"] = scriptSettings;
             }
-            if (SelectedDefinition.TaskType == "pathing")
-            {
-                var cooldown = CollectionCooldown.BuildValue();
-                if (!JToken.DeepEquals(cooldown, PuloniaCollectionCooldown.CreateDefaults()))
-                    overrides[PuloniaCollectionCooldown.ParameterName] = cooldown;
-            }
 
-            // 参数合并校验、资源版本固定和任务树建立由服务完成；服务先校验参数，失败时不会读取资源。
+            // 参数合并校验和任务树建立由服务完成；服务先校验参数，失败时不会读取资源。
             IsBusy = true;
-            StatusMessage = RequiresResource ? "正在固定资源版本…" : "正在创建任务…";
+            StatusMessage = "正在创建任务…";
             var task = await _creationService.BuildAsync(new PuloniaTaskCreationRequest
                 {
                     Name = name,
@@ -628,10 +740,12 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
                     Overrides = overrides,
                     DirectoryImportMode = SelectedDirectoryImportMode?.Mode ?? PuloniaTaskDirectoryImportMode.Reference,
                     IncludeSubdirectories = IncludeSubdirectories
-                },
-                (current, total) => StatusMessage = $"正在固定资源版本（{current}/{total}）…");
+                });
             if (_isClosed) return;
-            Result = new PuloniaTaskCreationResult(task);
+            // 设置定义只是内存对象，不依赖随弹窗释放的预览目录；任务计划据此在添加后弹出脚本设置窗口。
+            var isJavaScript = SelectedDefinition.TaskType == "javascript";
+            Result = new PuloniaTaskCreationResult(task, isJavaScript ? _currentPreview?.JavaScriptSettingItems : null,
+                isJavaScript && _currentPreview?.HasSettingsHtml == true);
             StatusMessage = string.Empty;
             IsBusy = false;
             RequestClose?.Invoke(this, true);
@@ -675,25 +789,33 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
     }
 
     /// <summary>
-    /// 使用缓存索引完成不区分大小写的名称和路径过滤。
+    /// 使用缓存索引完成不区分大小写的名称和路径过滤；重新读取索引后也会调用。
     /// </summary>
-    private void ApplyResourceFilter()
+    protected virtual void ApplyResourceFilter()
     {
         var keyword = SearchText.Trim();
         if (IsPathingResourceSelector)
         {
             var selectedRelativePath = SelectedResource?.RelativePath;
             FilteredResources = [];
-            FilteredResourceTree = BuildPathingResourceTree(keyword);
-            var selectedNode = FindTreeNode(FilteredResourceTree, selectedRelativePath);
+            _resourceTreeRoots = BuildPathingResourceTree(keyword);
+            var selectedNode = FindTreeNode(_resourceTreeRoots, selectedRelativePath);
+            // 恢复的选中项可能位于折叠的目录中（例如清空搜索后），展开其上级，让它在列表中可见并保持选中
+            for (var parent = selectedNode?.Parent; parent is not null; parent = parent.Parent)
+                parent.IsExpanded = true;
+            // 先换列表再恢复选中：列表控件只能选中已在列表中的节点
+            VisibleResourceNodes = new ObservableCollection<PuloniaTaskResourceTreeNodeViewModel>(
+                FlattenVisibleNodes(_resourceTreeRoots));
             SelectedResourceTreeNode = selectedNode;
             if (selectedNode is null)
                 SelectedResource = null;
+            ResourceTreeKeyword = keyword;
             return;
         }
 
         SelectedResourceTreeNode = null;
-        FilteredResourceTree = [];
+        _resourceTreeRoots = [];
+        VisibleResourceNodes = [];
         var matches = string.IsNullOrWhiteSpace(keyword)
             ? _allResources
             : _allResources.Where(resource => resource.SearchText.Contains(keyword,
@@ -747,15 +869,22 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
             _currentPreview = preview;
             ResourcePreview = preview.Text;
             ReadmeFilePath = preview.MarkdownFilePath;
-            foreach (var item in preview.JavaScriptSettingItems)
-                JavaScriptSettingFields.Add(new PuloniaJsScriptSettingFieldViewModel(item));
+            // 声明了 HTML 设置页时不显示基础表单，点击“添加任务”后打开设置页面
+            if (!preview.HasSettingsHtml)
+            {
+                foreach (var item in preview.JavaScriptSettingItems)
+                    JavaScriptSettingFields.Add(new PuloniaJsScriptSettingFieldViewModel(item));
+            }
             JavaScriptSettingsMessage = preview.JavaScriptSettingsError
-                                        ?? (JavaScriptSettingFields.Count == 0
-                                            ? "此脚本未提供自定义设置。"
-                                            : string.Empty);
+                                        ?? (preview.HasSettingsHtml
+                                            ? "此脚本提供设置页面，点击“添加任务”后会打开。"
+                                            : JavaScriptSettingFields.Count == 0
+                                                ? "此脚本未提供自定义设置。"
+                                                : string.Empty);
             _javaScriptSettingsLoadFailed = !string.IsNullOrWhiteSpace(preview.JavaScriptSettingsError);
             OnPropertyChanged(nameof(HasParameters));
             OnPropertyChanged(nameof(HasJavaScriptSettings));
+            OnPropertyChanged(nameof(RunSettingsHint));
             if (!string.IsNullOrWhiteSpace(preview.SuggestedName))
                 SetSuggestedName(preview.SuggestedName);
         }
@@ -800,9 +929,118 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
     }
 
     /// <summary>
+    /// 切换目录的展开状态：点击展开箭头或双击目录时使用；路线文件没有子项，不处理。
+    /// </summary>
+    [RelayCommand]
+    private void ToggleResourceNode(PuloniaTaskResourceTreeNodeViewModel? node)
+    {
+        if (node is not null)
+            SetResourceNodeExpanded(node, !node.IsExpanded);
+    }
+
+    /// <summary>
+    /// 展开目录：在列表中按方向键右时使用。
+    /// </summary>
+    [RelayCommand]
+    private void ExpandResourceNode(PuloniaTaskResourceTreeNodeViewModel? node)
+    {
+        if (node is not null)
+            SetResourceNodeExpanded(node, true);
+    }
+
+    /// <summary>
+    /// 折叠目录：在列表中按方向键左时使用。
+    /// 暂不像 TreeView 那样在文件上按左键跳到上级目录：列表的键盘焦点不会跟随选中项移动，跳转后上下键会从原位置继续。
+    /// </summary>
+    [RelayCommand]
+    private void CollapseResourceNode(PuloniaTaskResourceTreeNodeViewModel? node)
+    {
+        if (node is not null)
+            SetResourceNodeExpanded(node, false);
+    }
+
+    /// <summary>
+    /// 修改目录的展开状态，只在列表中插入或移除它下面的可见行，其余行和滚动位置保持不变。
+    /// </summary>
+    private void SetResourceNodeExpanded(PuloniaTaskResourceTreeNodeViewModel node, bool isExpanded)
+    {
+        if (!node.HasChildren || node.IsExpanded == isExpanded)
+            return;
+        var index = VisibleResourceNodes.IndexOf(node);
+        if (isExpanded)
+        {
+            node.IsExpanded = true;
+            if (index < 0)
+                return;
+            // 子目录保留各自的展开状态，重新展开时恢复原来的层级
+            var rows = new List<PuloniaTaskResourceTreeNodeViewModel>();
+            AppendVisibleDescendants(node, rows);
+            for (var i = 0; i < rows.Count; i++)
+                VisibleResourceNodes.Insert(index + 1 + i, rows[i]);
+            return;
+        }
+
+        // 1. 选中项在被折叠的目录中时改为选中该目录，与原目录树一致，避免选中项从列表中消失
+        if (IsDescendantOf(SelectedResourceTreeNode, node))
+            SelectedResourceTreeNode = node;
+        node.IsExpanded = false;
+        if (index < 0)
+            return;
+        // 2. 紧随其后、层级更深的连续行就是它的可见后代，从后往前移除
+        var end = index + 1;
+        while (end < VisibleResourceNodes.Count && VisibleResourceNodes[end].Depth > node.Depth)
+            end++;
+        for (var i = end - 1; i > index; i--)
+            VisibleResourceNodes.RemoveAt(i);
+    }
+
+    /// <summary>
+    /// 判断节点是否位于指定目录之下。
+    /// </summary>
+    private static bool IsDescendantOf(PuloniaTaskResourceTreeNodeViewModel? node, PuloniaTaskResourceTreeNodeViewModel ancestor)
+    {
+        for (var parent = node?.Parent; parent is not null; parent = parent.Parent)
+        {
+            if (ReferenceEquals(parent, ancestor))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 按展开状态把目录树平铺为列表中的可见行，顺序与目录树自上而下一致。
+    /// </summary>
+    private static List<PuloniaTaskResourceTreeNodeViewModel> FlattenVisibleNodes(
+        IEnumerable<PuloniaTaskResourceTreeNodeViewModel> roots)
+    {
+        var rows = new List<PuloniaTaskResourceTreeNodeViewModel>();
+        foreach (var root in roots)
+        {
+            rows.Add(root);
+            AppendVisibleDescendants(root, rows);
+        }
+        return rows;
+    }
+
+    /// <summary>
+    /// 追加展开节点下当前可见的后代；折叠的节点不追加其子项。
+    /// </summary>
+    private static void AppendVisibleDescendants(PuloniaTaskResourceTreeNodeViewModel node,
+        List<PuloniaTaskResourceTreeNodeViewModel> rows)
+    {
+        if (!node.IsExpanded)
+            return;
+        foreach (var child in node.Children)
+        {
+            rows.Add(child);
+            AppendVisibleDescendants(child, rows);
+        }
+    }
+
+    /// <summary>
     /// 从轻量资源索引建立地图追踪目录树，并在搜索时保留命中项的祖先链。
     /// </summary>
-    private ObservableCollection<PuloniaTaskResourceTreeNodeViewModel> BuildPathingResourceTree(string keyword)
+    private IReadOnlyList<PuloniaTaskResourceTreeNodeViewModel> BuildPathingResourceTree(string keyword)
     {
         var childrenByParent = new Dictionary<string, List<PuloniaTaskResourceDescriptor>>(
             StringComparer.OrdinalIgnoreCase);
@@ -826,10 +1064,10 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
             children.Add(resource);
         }
 
-        var result = new ObservableCollection<PuloniaTaskResourceTreeNodeViewModel>();
+        var result = new List<PuloniaTaskResourceTreeNodeViewModel>();
         foreach (var root in roots)
         {
-            var node = BuildFilteredTreeNode(root, childrenByParent, keyword, includeCompleteSubtree: false);
+            var node = BuildFilteredTreeNode(root, null, childrenByParent, keyword, includeCompleteSubtree: false);
             if (node is not null)
                 result.Add(node);
         }
@@ -840,32 +1078,31 @@ public partial class PuloniaTaskCreationDialogViewModel : ViewModel
     /// 递归建立一个筛选后的树节点；目录自身命中时展示其完整子树。
     /// </summary>
     private static PuloniaTaskResourceTreeNodeViewModel? BuildFilteredTreeNode(
-        PuloniaTaskResourceDescriptor resource,
+        PuloniaTaskResourceDescriptor resource, PuloniaTaskResourceTreeNodeViewModel? parent,
         IReadOnlyDictionary<string, List<PuloniaTaskResourceDescriptor>> childrenByParent,
         string keyword, bool includeCompleteSubtree)
     {
         var currentMatches = string.IsNullOrWhiteSpace(keyword)
                              || resource.SearchText.Contains(keyword, StringComparison.OrdinalIgnoreCase);
         var includeAllChildren = includeCompleteSubtree || currentMatches;
-        var childNodes = new List<PuloniaTaskResourceTreeNodeViewModel>();
+        // 先建立当前节点，子节点才能记录上一级；没有命中的分支随后整体丢弃。
+        // 搜索时展开全部命中目录，否则只展开仓库根目录。
+        var node = new PuloniaTaskResourceTreeNodeViewModel(resource, parent,
+            resource.IsRootDirectory || !string.IsNullOrWhiteSpace(keyword));
         var relativePath = NormalizeRelativePath(resource.RelativePath);
         if (childrenByParent.TryGetValue(relativePath, out var children))
         {
             foreach (var child in children.OrderByDescending(item => item.IsDirectory)
                          .ThenBy(item => item.DisplayName, StringComparer.OrdinalIgnoreCase))
             {
-                var childNode = BuildFilteredTreeNode(child, childrenByParent, keyword, includeAllChildren);
+                var childNode = BuildFilteredTreeNode(child, node, childrenByParent, keyword, includeAllChildren);
                 if (childNode is not null)
-                    childNodes.Add(childNode);
+                    node.Children.Add(childNode);
             }
         }
 
-        if (!includeCompleteSubtree && !currentMatches && childNodes.Count == 0)
+        if (!includeCompleteSubtree && !currentMatches && node.Children.Count == 0)
             return null;
-        var node = new PuloniaTaskResourceTreeNodeViewModel(resource,
-            resource.IsRootDirectory || !string.IsNullOrWhiteSpace(keyword));
-        foreach (var childNode in childNodes)
-            node.Children.Add(childNode);
         return node;
     }
 

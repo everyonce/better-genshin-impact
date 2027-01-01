@@ -21,6 +21,9 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoFishingTests
         /// <summary>Counts simulated region clicks without sending input.</summary>
         public int LeftButtonDownCount { get; private set; }
 
+        /// <summary>Number of task input releases received by this backend.</summary>
+        public int ReleaseCount { get; private set; }
+
         /// <summary>The fake backend owns no device resources.</summary>
         public void Dispose() { }
 
@@ -34,9 +37,7 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoFishingTests
 
         IInputChannel IInputChannel.Sleep(int ms) => this;
 
-        public void ReleaseAll()
-        {
-        }
+        public void ReleaseAll() => ReleaseCount++;
 
         public IKeyboardInput KeyDown(User32.VK key) => this;
 

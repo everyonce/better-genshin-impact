@@ -1,3 +1,4 @@
+using BetterGenshinImpact.GameTask.I18n;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.Core.Recognition.OCR;
@@ -18,7 +19,6 @@ using BetterGenshinImpact.Helpers.Extensions;
 using BetterGenshinImpact.Core.Mask;
 using Microsoft.ClearScript;
 using Microsoft.ClearScript.V8;
-using Microsoft.Extensions.Localization;
 using Microsoft.Extensions.Logging;
 using Microsoft.ML.OnnxRuntime;
 using OpenCvSharp;
@@ -135,24 +135,25 @@ public class AutoArtifactSalvageTask : ISoloTask<AutoArtifactSalvageTaskParam, N
     }
 
     /// <summary>
-    /// 按参数中的游戏语言和本地化器初始化识别用的本地化字符串。
+    /// 按参数中的游戏语言初始化识别用的游戏文本。
     /// </summary>
-    /// <param name="param">提供游戏语言与本地化器的参数</param>
+    /// <param name="param">提供游戏语言的参数</param>
     private void ApplyLocalization(AutoArtifactSalvageTaskParam param)
     {
-        var stringLocalizer = param.StringLocalizer;
         this.cultureInfo = param.GameCultureInfo;
-        quickSelectLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "快速选择");
+        var gameText = GameTextService.Instance;
+        var language = param.GameCultureInfo.Name;
+        quickSelectLocalizedString = gameText.Get(GameTextKeys.Artifact.QuickSelect, language);
         numOfStarLocalizedString =
         [
-            stringLocalizer.WithCultureGet(cultureInfo, "1星圣遗物"),
-            stringLocalizer.WithCultureGet(cultureInfo, "2星圣遗物"),
-            stringLocalizer.WithCultureGet(cultureInfo, "3星圣遗物"),
-            stringLocalizer.WithCultureGet(cultureInfo, "4星圣遗物")
+            gameText.Get(GameTextKeys.Artifact.Star1, language),
+            gameText.Get(GameTextKeys.Artifact.Star2, language),
+            gameText.Get(GameTextKeys.Artifact.Star3, language),
+            gameText.Get(GameTextKeys.Artifact.Star4, language)
         ];
 
-        _artifactAffixUnactivatedFlagStr = stringLocalizer.WithCultureGet(cultureInfo, "待激活");
-        artifactAffixStrDic = ArtifactAffix.DefaultStrDic.Select(kvp => new KeyValuePair<ArtifactAffixType, string>(kvp.Key, stringLocalizer.WithCultureGet(cultureInfo, kvp.Value))).ToFrozenDictionary();
+        _artifactAffixUnactivatedFlagStr = gameText.Get(GameTextKeys.Artifact.AffixUnactivated, language);
+        artifactAffixStrDic = ArtifactAffix.GameTextKeyDic.Select(kvp => new KeyValuePair<ArtifactAffixType, string>(kvp.Key, gameText.Get(kvp.Value, language))).ToFrozenDictionary();
     }
 
     /// <summary>
@@ -329,25 +330,26 @@ public class AutoArtifactSalvageTask : ISoloTask<AutoArtifactSalvageTaskParam, N
             return SoloTaskResult.Failed(SoloTaskReasons.PageNotReached, "Could not find the artifact salvage button");
         }
 
-        // 快速选择
-        using var ra3 = _runtime.CaptureToRectArea();
-        var ocrList = ra3.FindMulti(RecognitionObject.Ocr(ra3.ToRect().CutLeftBottom(0.25, 0.1)));
-        bool quickSelectBtnFound = false;
-        foreach (var ocr in ocrList)
+        // 快速选择（按钮出现可能较慢，重试识别，最多 10 次）
+        var quickSelectBtnFound = await NewRetry.WaitForAction(_runtime, () =>
         {
-            if (Regex.IsMatch(ocr.Text, quickSelectLocalizedString))
+            using var ra3 = _runtime.CaptureToRectArea();
+            var quickSelectBtn = ra3.FindMulti(RecognitionObject.Ocr(ra3.ToRect().CutLeftBottom(0.25, 0.1)))
+                .FirstOrDefault(ocr => Regex.IsMatch(ocr.Text, quickSelectLocalizedString));
+            if (quickSelectBtn == null)
             {
-                quickSelectBtnFound = true;
-                ocr.Click();
-                await _runtime.Delay(500, ct);
-                break;
+                return false;
             }
-        }
+
+            quickSelectBtn.Click();
+            return true;
+        }, ct, retryTimes: 10, delayMs: 500);
         if (!quickSelectBtnFound)
         {
-            logger.LogError("Could not find a button matching {regex}; stopping salvage", quickSelectLocalizedString);
+            logger.LogError("Salvage stopped. No button matched {regex} in 10 attempts.", quickSelectLocalizedString);
             return SoloTaskResult.Failed(SoloTaskReasons.PageNotReached, $"没有找到可匹配{quickSelectLocalizedString}的按钮，终止分解");
         }
+        await _runtime.Delay(500, ct);
 
         // 确认选择
         // 5.5 变成反选
@@ -474,7 +476,7 @@ public class AutoArtifactSalvageTask : ISoloTask<AutoArtifactSalvageTaskParam, N
 
             // 逐一点选查看面板筛选
             await Salvage5Star();
-            logger.LogInformation("筛选完毕，请复查并手动分解");
+            logger.LogInformation("Filtering is complete. Review the selection before salvaging.");
             return SoloTaskResult.Unverified("筛选完毕，请复查并手动分解");
         }
         else

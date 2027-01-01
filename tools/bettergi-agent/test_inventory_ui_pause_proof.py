@@ -58,15 +58,19 @@ class InventoryUiProofTests(unittest.TestCase):
         """Allocate only a disposable test tree inside the explicitly selected TEMP."""
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name).resolve()
+        self.case_number = 0
+
+    def next_sandbox(self):
+        """Give each replay its own installation so source mutations stay local."""
+        self.case_number += 1
+        self.root = Path(self.temporary.name).resolve() / str(self.case_number)
         self.live = self.root / 'artifacts/live'
         self.live.mkdir(parents=True)
         self.harness = SimpleNamespace(root=self.root, live=self.live)
-        self.case_number = 0
 
     def fixture(self, operation):
         """Upgrade a legacy inert fixture into a fully joined UI-only transition."""
-        self.case_number += 1
+        self.next_sandbox()
         folder = ui_transition_fixture(self.harness, operation, suffix='-ui-' + str(self.case_number))
         report = json.loads((folder / 'result.json').read_bytes())
         owner = json.loads((folder / 'owner-after-stop.json').read_bytes())
@@ -105,7 +109,7 @@ class InventoryUiProofTests(unittest.TestCase):
 
     def legacy_fixture(self, operation):
         """Keep legacy fixture paths distinct across provenance mutations."""
-        self.case_number += 1
+        self.next_sandbox()
         folder = ui_transition_fixture(self.harness, operation, suffix='-legacy-' + str(self.case_number))
         owner = json.loads((folder / 'owner-after-stop.json').read_bytes())
         return folder, Path(owner['child']['appDirectory']) / 'User/JsScript/ActOnePilot'
@@ -316,6 +320,7 @@ class InventoryUiProofTests(unittest.TestCase):
 
     def test_legacy_proof_did_allow_the_same_unknown_source_prefix(self):
         """The existing V1 proof accepted a healthy before-frame without promoting its later B source."""
+        self.next_sandbox()
         folder = ui_transition_fixture(self.harness, 'pause', suffix='-legacy-fallback')
         owner = json.loads((folder / 'owner-after-stop.json').read_bytes())
         pilot = Path(owner['child']['appDirectory']) / 'User/JsScript/ActOnePilot'

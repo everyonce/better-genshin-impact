@@ -151,69 +151,72 @@ internal static class ChildSessionNativeMethods
     /// <summary>Return the current child id only if Windows can still find its session.</summary>
     internal static uint? TryGetChildSessionId()
     {
-        if (!WTSGetChildSessionId(out var sessionId))
-            return MissingSessionOrThrow(Marshal.GetLastPInvokeError());
+        return ReadSession(out var sessionId, out var error)
+            ? sessionId
+            : MissingSessionOrThrow(error);
+    }
 
-        if (sessionId == NoChildSessionId)
-            return null;
+    // 查询失败时无法判断会话归属，不能将其视为「连接前没有子会话」。
+    internal static bool TryGetChildSessionId(out uint? sessionId)
+    {
+        return ReadSession(out sessionId, out _);
+    }
+
+    /// <summary>Return false when Windows cannot tell us whether a session exists.</summary>
+    private static bool ReadSession(out uint? sessionId, out int error)
+    {
+        sessionId = null;
+        error = 0;
+        if (!WTSGetChildSessionId(out var id))
+        {
+            error = Marshal.GetLastPInvokeError();
+            return SessionMissing(error);
+        }
+        if (id == NoChildSessionId)
+        {
+            return true;
+        }
 
         // Windows can keep the parent's child id after a failed sign-in. Ask for
         // its state to check existence. A disconnected child may have a running game.
         const int wtsConnectState = 8;
-        if (!WTSQuerySessionInformation(CurrentServerHandle, sessionId, wtsConnectState, out var buffer, out _))
-            return MissingSessionOrThrow(Marshal.GetLastPInvokeError());
+        if (!WTSQuerySessionInformation(CurrentServerHandle, id, wtsConnectState, out var buffer, out _))
+        {
+            error = Marshal.GetLastPInvokeError();
+            return SessionMissing(error);
+        }
 
         WTSFreeMemory(buffer);
-        return sessionId;
+        sessionId = id;
+        return true;
+    }
+
+    /// <summary>Recognize Windows return codes for a nonexistent session.</summary>
+    private static bool SessionMissing(int error)
+    {
+        const int fileNotFound = 2;
+        const int stationNotFound = 7022;
+        return error is fileNotFound or ErrorNotFound or stationNotFound;
     }
 
     /// <summary>Only an explicit missing-session error allows a fresh launch.</summary>
     internal static uint? MissingSessionOrThrow(int error)
     {
-        const int fileNotFound = 2;
-        const int stationNotFound = 7022;
-        if (error is fileNotFound or ErrorNotFound or stationNotFound)
-            return null;
-
-        throw new Win32Exception(error, $"Windows could not verify the RDP child session (error {error}).");
+        return SessionMissing(error) ? null
+            : throw new Win32Exception(error, $"Windows could not verify the RDP child session (error {error}).");
     }
 
-    internal static uint? TerminateChildSession()
+    internal static uint? TerminateChildSession(uint expectedSessionId, bool wait)
     {
-        return TerminateChildSession(expectedSessionId: null, wait: true);
-    }
+        var childSessionId = TryGetChildSessionId();
 
-    internal static uint? TerminateChildSession(bool wait)
-    {
-        return TerminateChildSession(expectedSessionId: null, wait: wait);
-    }
-
-    /// <summary>
-    /// 仅当当前 Child Session 与预期标识一致时注销会话，避免旧界面操作误伤新会话。
-    /// </summary>
-    /// <param name="expectedSessionId">用户请求关闭的 Child Session 标识。</param>
-    internal static uint? TerminateChildSession(uint expectedSessionId)
-    {
-        return TerminateChildSession(expectedSessionId, wait: true);
-    }
-
-    /// <summary>
-    /// 查询并注销当前 Child Session，可选校验预期会话标识。
-    /// </summary>
-    /// <param name="expectedSessionId">需要匹配的会话标识；为空时注销当前 Child Session。</param>
-    /// <param name="wait">是否等待注销操作完成。</param>
-    private static uint? TerminateChildSession(uint? expectedSessionId, bool wait)
-    {
-        if (TryGetChildSessionId() is not uint childSessionId)
-            return null;
-
-        if (expectedSessionId is { } expected && childSessionId != expected)
+        // 断开 RDP 到实际注销之间，其他程序可能已创建了新的子会话。
+        if (childSessionId != expectedSessionId)
         {
-            throw new InvalidOperationException(
-                $"桌面分身会话已从 {expected} 变更为 {childSessionId}，已取消注销操作。");
+            return null;
         }
 
-        if (!WTSLogoffSession(CurrentServerHandle, childSessionId, wait))
+        if (!WTSLogoffSession(CurrentServerHandle, expectedSessionId, wait))
         {
             throw CreateLastWin32Exception($"Could not sign out of child session {childSessionId}.");
         }

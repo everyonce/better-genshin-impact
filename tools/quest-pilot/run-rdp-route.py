@@ -49,7 +49,7 @@ def helpers():
 
 def read(path):
     """Read one retained JSON document, including existing UTF-8 BOM files."""
-    return json.loads(Path(path).read_text(encoding='utf-8-sig'))
+    return FILE_PROTOCOL.read(path)
 
 
 def save(path, value):
@@ -135,6 +135,8 @@ def route_argv(config, session, route, progress, previous_progress=None, *, cont
     for key, option in [('allowFieldCombat', '--allow-field-combat'), ('allowDialogue', '--allow-dialogue')]:
         if config[key]:
             argv.append(option)
+    if config.get('settledReceipts') is True:
+        argv.append('--settled-receipts')
     for objective in config['continueObjectives']:
         argv.extend(['--continue-objective', objective])
     for stop in config['stopFiles']:
@@ -150,9 +152,11 @@ def route_argv(config, session, route, progress, previous_progress=None, *, cont
 def continuous_mode(config, index, current):
     """Authorize a world handoff only when the next verified route can start on foot."""
     def walking(route):
-        """The repeat patrol also allows the surveyed Katheryne visit and farewell."""
+        """Only the surveyed Guild visit can hand off from a named conversation."""
         npc = route.get('talkTo')
-        guild = npc == 'Katheryne' and config.get('patrolLaps') and config.get('allowDialogue') is True
+        points = route.get('waypoints')
+        guild = (npc == 'Katheryne' and config.get('allowDialogue') is True
+                 and points and points[-1] == PATHS.GUILD_COUNTER)
         return (route.get('objective') == 'Explore for Adventure Rank'
                 and (not npc or guild) and not (route.get('resumeNamedDialogue') or route.get('resumeGuildLine')))
     if not config.get('continuous') or not walking(current):
@@ -162,6 +166,12 @@ def continuous_mode(config, index, current):
         data=Path(following['path']).read_bytes()
         require(hashlib.sha256(data).hexdigest()==following['sha256'],'Successor route snapshot changed before world handoff.')
         next_route=json.loads(data.decode('utf-8-sig'))
+        if current.get('talkTo'):
+            # Dialogue may finish anywhere within two units of the desk.
+            start = next_route.get('startNear') or {}
+            if (any(start.get(k) != v for k, v in PATHS.GUILD_COUNTER.items())
+                    or start.get('radius', 0) < 2):
+                return 'park'
         if walking(next_route) and not next_route.get('teleportTo'):
             return 'world'
     return 'park'
@@ -218,7 +228,7 @@ def foreground_game(app, windows_session_id):
 class GpuRouteAdviser:
     """Own one optional image-only adviser and its exact session-scoped native config."""
 
-    def __init__(self, output, pilot, identity, goal_embedding=None, *, minimum_tap_ms=0):
+    def __init__(self, output, pilot, identity, goal_embedding=None, *, minimum_tap_ms=0, record_frames=False):
         self.goal_embedding = goal_embedding
         self.output = output / 'gpu-adviser'
         self.pilot = pilot
@@ -230,6 +240,7 @@ class GpuRouteAdviser:
         self.created_output = False
         self.summary = dict(status='starting', output=str(self.output))
         self.minimum_tap_ms = minimum_tap_ms
+        self.record_frames = record_frames
         if minimum_tap_ms:
             self.summary['minimumTapMs'] = minimum_tap_ms
         if goal_embedding is not None:
@@ -262,6 +273,8 @@ class GpuRouteAdviser:
                 '--launcher-pid', str(os.getpid()), '--max-runtime-seconds', str(runtime)]
         if self.minimum_tap_ms:
             argv.extend(['--minimum-tap-ms', str(self.minimum_tap_ms)])
+        if self.record_frames:
+            argv.append('--record-frames')
         if self.goal_embedding is not None:
             snapshot = self.output.parent / 'gpu-goal-embedding.json'
             with snapshot.open('rb') as stream:
@@ -594,14 +607,28 @@ def run_worker(config, *, control, rdp, execute=execute_route, game_probe=foregr
                             gameProcessId=game['processId'], expectedUid=config['expectedUid'])
             if config.get('measureMovingFrames') is True:
                 identity['measureMovingFrames'] = True
+            if config.get('overlapBridgeReads') is True:
+                identity['overlapBridgeReads'] = True
+            if config.get('observeForwardAdvice') is True:
+                identity['observeForwardAdvice'] = True
             if config.get('measureReleaseFrames') is True:
                 identity['measureReleaseFrames'] = True
             if config.get('readAfterRelease') is True:
                 identity['readAfterRelease'] = True
                 if config.get('compareStepTiming') is True:
                     identity['compareStepTiming'] = True
+            if config.get('compareBowControls') is True:
+                identity['compareBowControls'] = True
+            if 'cameraPixelsPerDegree' in config:
+                identity['cameraPixelsPerDegree'] = config['cameraPixelsPerDegree']
+            if config.get('checkBowRelease') is True:
+                identity['checkBowRelease'] = True
+            if config.get('compareImageWrites') is True:
+                identity['compareImageWrites'] = True
             goal = config.get('gpuGoalEmbedding')
             calibration = dict(minimum_tap_ms=200) if config.get('patrolLaps') else {}
+            if config.get('recordAdviserFrames') is True:
+                calibration['record_frames'] = True
             goal_args = () if goal is None else (goal,)
             adviser = adviser_factory(output, pilot, identity, *goal_args, **calibration)
             state['gpuAdviser'] = adviser.summary
@@ -794,9 +821,25 @@ def parse_args(argv=None):
     parser.add_argument('--progress', type=Path, required=True)
     parser.add_argument('--expected-uid', required=True)
     parser.add_argument('--allow-field-combat', action='store_true')
+    parser.add_argument('--settled-receipts', action='store_true',
+                        help='Allow the exact native release acknowledgement to end the post-request wait.')
+    parser.add_argument('--check-bow-release', action='store_true',
+                        help='Check for loss of aim just before each arrow release.')
+    parser.add_argument('--camera-pixels-per-degree', type=int, choices=(8, 9, 10),
+                        help='Calibrate the mouse distance for walking turns. Does not affect bow aiming.')
+    parser.add_argument('--compare-bow-controls', action='store_true',
+                        help='Compare reading bow controls from the full screen with the enlarged OCR crop.')
+    parser.add_argument('--compare-image-writes', action='store_true',
+                        help='Measure the effect of reading the oldest screenshot during PNG encoding.')
     timing = parser.add_mutually_exclusive_group()
     timing.add_argument('--measure-moving-frames', action='store_true',
                         help='Sample the HUD and position during forward movement. Does not change steering.')
+    timing.add_argument('--overlap-bridge-reads', action='store_true',
+                        help='Read the next straight bridge step while W is still held.')
+    parser.add_argument('--observe-forward-advice', action='store_true',
+                        help='Log the proposed W holds without applying them.')
+    parser.add_argument('--record-adviser-frames', action='store_true',
+                        help='Save the exact sequence seen by the GPU model for local replay (one lap, up to 1 GiB).')
     timing.add_argument('--measure-release-frames', action='store_true',
                         help='Compare early and settled minimap positions after key release. Does not change steering.')
     timing.add_argument('--read-after-release', action='store_true',
@@ -1242,11 +1285,29 @@ def run(args, *, expected_owner=None, dependencies=None):
     use_gpu = getattr(args, 'gpu_adviser', False)
     moving_samples = getattr(args, 'measure_moving_frames', False)
     require(not moving_samples or use_gpu, '--measure-moving-frames requires --gpu-adviser.')
+    bridge_reads = getattr(args, 'overlap_bridge_reads', False)
+    observe_advice = getattr(args, 'observe_forward_advice', False)
+    require(not bridge_reads or use_gpu, '--overlap-bridge-reads requires --gpu-adviser.')
+    require(not observe_advice or use_gpu, '--observe-forward-advice requires --gpu-adviser.')
+    record = getattr(args, 'record_adviser_frames', False)
+    require(not record or (use_gpu and (getattr(args, 'patrol_laps', 0) or 0) <= 1),
+            '--record-adviser-frames requires the GPU adviser and at most one lap.')
     release_samples = getattr(args, 'measure_release_frames', False)
     require(not release_samples or use_gpu, '--measure-release-frames requires --gpu-adviser.')
     early_read = getattr(args, 'read_after_release', False)
     require(not early_read or use_gpu, '--read-after-release requires --gpu-adviser.')
     compare = getattr(args, 'compare_step_timing', False)
+    bow_trial = getattr(args, 'compare_bow_controls', False)
+    require(not bow_trial or (use_gpu and args.allow_field_combat),
+            '--compare-bow-controls requires GPU advice and field combat.')
+    turn_gain = getattr(args, 'camera_pixels_per_degree', None)
+    require(turn_gain is None or (use_gpu and type(turn_gain) is int and turn_gain in (8, 9, 10)),
+            'Camera calibration requires GPU advice and a value from 8 to 10.')
+    release_check = getattr(args, 'check_bow_release', False)
+    require(not release_check or (use_gpu and args.allow_field_combat),
+            '--check-bow-release requires GPU advice and field combat.')
+    image_trial = getattr(args, 'compare_image_writes', False)
+    require(not image_trial or use_gpu, '--compare-image-writes requires --gpu-adviser.')
     require(not compare or use_gpu, '--compare-step-timing requires --gpu-adviser.')
     require(sum((moving_samples, release_samples, early_read, compare)) <= 1, 'Choose one frame timing experiment per run.')
     goal_file = getattr(args, 'gpu_goal_embedding', None)
@@ -1302,12 +1363,28 @@ def run(args, *, expected_owner=None, dependencies=None):
         config['gpuGoalEmbedding'] = goal
     if moving_samples:
         config['measureMovingFrames'] = True
+    if bridge_reads:
+        config['overlapBridgeReads'] = True
+    if observe_advice:
+        config['observeForwardAdvice'] = True
+    if record:
+        config['recordAdviserFrames'] = True
     if release_samples:
         config['measureReleaseFrames'] = True
     if early_read or compare:
         config['readAfterRelease'] = True
     if compare:
         config['compareStepTiming'] = True
+    if bow_trial:
+        config['compareBowControls'] = True
+    if turn_gain is not None:
+        config['cameraPixelsPerDegree'] = turn_gain
+    if release_check:
+        config['checkBowRelease'] = True
+    if image_trial:
+        config['compareImageWrites'] = True
+    if getattr(args, 'settled_receipts', False):
+        config['settledReceipts'] = True
     if warm:
         config.update(patrolPaths=args.patrol_paths, brokerDeadline=time.monotonic() + PATHS.BROKER_SECONDS)
     if 'patrolLaps' in config:

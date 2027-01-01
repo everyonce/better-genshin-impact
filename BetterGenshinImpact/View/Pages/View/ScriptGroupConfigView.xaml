@@ -112,6 +112,31 @@
                                          Grid.Column="1"
                                          IsChecked="{Binding PathingConfig.AutoEatEnabled}" />
                     </Grid>
+                    <!--  Pulonia 新增任务时不再填写运行设置，原添加界面中的“自动跳过剧情”在此编辑；旧调度器不展示  -->
+                    <Grid Margin="16" Visibility="{Binding IsPulonia, Converter={StaticResource BooleanToVisibilityConverter}}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ui:TextBlock Grid.Row="0"
+                                      Grid.Column="0"
+                                      FontTypography="Body"
+                                      Text="{i18n:T 自动跳过剧情}"
+                                      TextWrapping="Wrap" />
+                        <ui:TextBlock Grid.Row="1"
+                                      Grid.Column="0"
+                                      Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                      Text="{i18n:T 行走途中意外进入剧情时自动脱离}"
+                                      TextWrapping="Wrap" />
+                        <ui:ToggleSwitch Grid.Row="0"
+                                         Grid.RowSpan="2"
+                                         Grid.Column="1"
+                                         IsChecked="{Binding PathingConfig.AutoSkipEnabled, Mode=TwoWay}" />
+                    </Grid>
                     <Grid Margin="16">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
@@ -136,6 +161,31 @@
                                     Grid.Column="1"
                                     MinWidth="200"
                                     Text="{Binding PathingConfig.PartyName}" />
+                    </Grid>
+                    <!--  Pulonia 新增任务时不再填写运行设置，原添加界面中的“跳过队伍切换”在此编辑；旧调度器不展示  -->
+                    <Grid Margin="16" Visibility="{Binding IsPulonia, Converter={StaticResource BooleanToVisibilityConverter}}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ui:TextBlock Grid.Row="0"
+                                      Grid.Column="0"
+                                      FontTypography="Body"
+                                      Text="{i18n:T 跳过队伍切换}"
+                                      TextWrapping="Wrap" />
+                        <ui:TextBlock Grid.Row="1"
+                                      Grid.Column="0"
+                                      Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                      Text="{i18n:T 开启后不切换队伍，直接使用当前队伍执行}"
+                                      TextWrapping="Wrap" />
+                        <ui:ToggleSwitch Grid.Row="0"
+                                         Grid.RowSpan="2"
+                                         Grid.Column="1"
+                                         IsChecked="{Binding PathingConfig.SkipPartySwitch, Mode=TwoWay}" />
                     </Grid>
                     <Grid Margin="16">
                         <Grid.RowDefinitions>
@@ -180,12 +230,12 @@
                                       Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                       Text="{i18n:T 开盾/回血的角色位置，推荐琦良良、莱依拉}"
                                       TextWrapping="Wrap" />
-                        <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                        <ComboBox Grid.Row="0"
                                   Grid.RowSpan="2"
                                   Grid.Column="1"
                                   MinWidth="100"
                                   ItemsSource="{Binding PathingConfig.AvatarIndexList}"
-                                  SelectedItem="{Binding PathingConfig.GuardianAvatarIndex}" />
+                                  SelectedItem="{Binding PathingConfig.GuardianAvatarIndex}" i18n:OptionDisplay.Path="" />
                     </Grid>
                     <Grid Margin="16">
                         <Grid.RowDefinitions>
@@ -257,12 +307,12 @@
                                       Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                       Text="{i18n:T 推荐和生存位相同，没有特殊需求无需配置}"
                                       TextWrapping="Wrap" />
-                        <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                        <ComboBox Grid.Row="0"
                                   Grid.RowSpan="2"
                                   Grid.Column="1"
                                   MinWidth="100"
                                   ItemsSource="{Binding PathingConfig.AvatarIndexList}"
-                                  SelectedItem="{Binding PathingConfig.MainAvatarIndex}" />
+                                  SelectedItem="{Binding PathingConfig.MainAvatarIndex}" i18n:OptionDisplay.Path="" />
                     </Grid>
 
                     <Grid Margin="16">
@@ -420,12 +470,12 @@
                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                               Text="{i18n:T 空选：不进行赶路动作。选择具体角色：使用对应角色。选择自动：优先选择行走位跑图，行走位不支持时尝试使用其他角色。支持的角色列表：玛薇卡、闲云、桑多涅、恰斯卡、流浪者、伊法、希诺宁、法尔伽、夜兰}"
                                               TextWrapping="Wrap" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                                <ComboBox Grid.Row="0"
                                           Grid.RowSpan="2"
                                           Grid.Column="1"
                                           MinWidth="120"
                                           ItemsSource="{Binding PathingConfig.HurryOnAvatarList}"
-                                          SelectedItem="{Binding PathingConfig.HurryOnAvatar}" />
+                                          SelectedItem="{Binding PathingConfig.HurryOnAvatar}" i18n:OptionDisplay.Path="" />
                             </Grid>
 
                             <!-- 覆写赶路帧间隔 -->
@@ -477,12 +527,12 @@
                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                               Text="{i18n:T 精准靠近：适合采集，节点间减速 / 连续赶路：适合锄地}"
                                               TextWrapping="Wrap" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                                <ComboBox Grid.Row="0"
                                           Grid.RowSpan="2"
                                           Grid.Column="1"
                                           Width="120"
                                           ItemsSource="{Binding PathingConfig.TravelModeList}"
-                                          SelectedItem="{Binding PathingConfig.TravelMode}" />
+                                          SelectedItem="{Binding PathingConfig.TravelMode}" i18n:OptionDisplay.Path="" />
                             </Grid>
 
                             <!-- 赶路启用距离 -->
@@ -885,15 +935,15 @@
                                                Content="{i18n:T 计算}"
                                                Icon="{ui:SymbolIcon Archive24}" />
                                    </Grid>
-
+                               
                             </StackPanel>
                         </ui:CardExpander>
 
                     </Grid>
+                                       
+                                       
 
-
-
-
+                                       
                 </StackPanel>
             </ui:CardExpander>
             <ui:CardExpander Margin="0,0,0,12"
@@ -1118,7 +1168,7 @@
                                         </ui:CardExpander>
                                     </Grid>
                                 </Grid>
-
+                                
                             <!-- 敌人可见时跳过战斗结束检查 -->
                             <Grid Margin="16,0,16,16">
                                 <Grid.ColumnDefinitions>
@@ -1291,7 +1341,7 @@
                                                  IsEnabled="{Binding PathingConfig.AutoFightConfig.FinishDetectConfig.RotateFindEnemyEnabled, Mode=TwoWay}"
                                                  IsChecked="{Binding PathingConfig.AutoFightConfig.FinishDetectConfig.IsFirstCheck, Mode=TwoWay}" />
                             </Grid>
-
+                                
                                 <Grid Margin="16">
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto" />
@@ -1346,7 +1396,7 @@
                             </StackPanel>
                         </ui:CardExpander>
                     </Grid>
-
+                    
                     <Grid Margin="16,10,52,0">
                     <!-- 战斗中视觉识别配置 -->
                     <ui:CardExpander Margin="0,0,0,12"
@@ -1466,7 +1516,7 @@
                         </StackPanel>
                     </ui:CardExpander>
                     </Grid>
-
+                    
                     <Grid Margin="16,10,52,0">
                     <!-- 盾奶位角色优先释放技能 -->
                     <ui:CardExpander Margin="0,0,0,12"
@@ -1494,7 +1544,7 @@
                                           TextWrapping="Wrap" />
                         </Grid>
                     </ui:CardExpander.Header>
-
+                        
                     <Grid Margin="16">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
@@ -1520,7 +1570,7 @@
                                 </Style.Triggers>
                             </Style>
                         </Grid.Resources>
-
+                        
                         <ui:TextBlock Grid.Row="0"
                                       Grid.Column="0"
                                       FontTypography="Body"
@@ -1531,8 +1581,8 @@
                                       Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                       Text="{i18n:T 实时检测盾奶位技能情况}"
                                       TextWrapping="Wrap" />
-
-                        <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                        
+                        <ComboBox Grid.Row="0"
                                   Grid.RowSpan="2"
                                   Grid.Column="1"
                                   MinWidth="80"
@@ -1540,7 +1590,7 @@
                                   VerticalContentAlignment="Center"
                                   Margin="10,0,10,0"
                                   ItemsSource="{Binding PathingConfig.AvatarIndexList}"
-                                  SelectedItem="{Binding PathingConfig.AutoFightConfig.GuardianAvatar, Mode=TwoWay}" />
+                                  SelectedItem="{Binding PathingConfig.AutoFightConfig.GuardianAvatar, Mode=TwoWay}" i18n:OptionDisplay.Path="" />
 
                            <ui:TextBlock Grid.Row="0"
                                       Grid.Column="2"
@@ -1559,7 +1609,7 @@
                                       Text="{i18n:T 自动释放E或Q战技}"
                                       TextWrapping="Wrap"
                                       Style="{StaticResource GuardianVisibilityStyle}"/>
-
+                        
                         <ui:TextBlock  Grid.Row="0"
                                        Grid.RowSpan="2"
                                        Grid.Column="3"
@@ -1576,7 +1626,7 @@
                                          Grid.Column="3"
                                          Margin="0,0,5,0"
                                          IsChecked="{Binding PathingConfig.AutoFightConfig.GuardianCombatSkip, Mode=TwoWay}">
-
+                            
                             <ui:ToggleSwitch.Style>
                                 <Style TargetType="ui:ToggleSwitch" BasedOn="{StaticResource {x:Type ui:ToggleSwitch}}">
                                     <Setter Property="Visibility" Value="Visible"/>
@@ -1588,7 +1638,7 @@
                                 </Style>
                             </ui:ToggleSwitch.Style>
                         </ui:ToggleSwitch>
-
+                        
                         <ui:TextBlock  Grid.Row="0"
                                        Grid.RowSpan="2"
                                        Grid.Column="4"
@@ -1599,13 +1649,13 @@
                                        Text="{i18n:T Q爆发}"
                                        TextWrapping="Wrap"
                                        Style="{StaticResource GuardianVisibilityStyle}"/>
-
+                        
                         <ui:ToggleSwitch Grid.Row="0"
                                          Grid.RowSpan="2"
                                          Grid.Column="4"
                                          Margin="0,0,5,0"
                                          IsChecked="{Binding PathingConfig.AutoFightConfig.BurstEnabled, Mode=TwoWay}">
-
+                            
                             <ui:ToggleSwitch.Style>
                                 <Style TargetType="ui:ToggleSwitch" BasedOn="{StaticResource {x:Type ui:ToggleSwitch}}">
                                     <Setter Property="Visibility" Value="Visible"/>
@@ -1616,25 +1666,25 @@
                                     </Style.Triggers>
                                 </Style>
                             </ui:ToggleSwitch.Style>
-                        </ui:ToggleSwitch>
-
+                        </ui:ToggleSwitch>                       
+                        
                         <ui:TextBlock Grid.Row="2"
-                                      Grid.Column="0"
+                                      Grid.Column="0" 
                                       Grid.ColumnSpan="4"
                                       Margin="0,10,10,0"
                                       FontTypography="Body"
                                       HorizontalAlignment="Right"
                                       VerticalAlignment="Center"
                                       Text="{i18n:T 检测盾奶位战技短按或长按，禁用:短按 / 启用:长按}"
-                                      TextWrapping="Wrap"
+                                      TextWrapping="Wrap" 
                                       Style="{StaticResource GuardianVisibilityStyle}"/>
-
+                        
                         <ui:ToggleSwitch Grid.Row="2"
                                          Grid.Column="4"
-                                         Margin="0,10,36,0"
+                                         Margin="0,10,36,0" 
                                          VerticalAlignment="Center"
                                          IsChecked="{Binding PathingConfig.AutoFightConfig.GuardianAvatarHold,Mode=TwoWay}">
-
+                            
                             <ui:ToggleSwitch.Style>
                                 <Style TargetType="ui:ToggleSwitch" BasedOn="{StaticResource {x:Type ui:ToggleSwitch}}">
                                     <Setter Property="Visibility" Value="Visible"/>
@@ -1646,12 +1696,12 @@
                                 </Style>
                             </ui:ToggleSwitch.Style>
                         </ui:ToggleSwitch>
-
-
+                        
+                        
                     </Grid>
                 </ui:CardExpander>
                     </Grid>
-
+                    
                     <Grid Margin="16,10,52,0">
 
                         <ui:CardExpander Margin="0,0,0,12"
@@ -1797,29 +1847,6 @@
                                                 Text="{Binding PathingConfig.AutoFightConfig.BattleThresholdForLoot}" />
                                 </Grid>
 
-                                <!-- 只拾取精英掉落模式 -->
-                                <Grid Margin="16,8,16,12">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                                        <ui:TextBlock FontTypography="Body"
-                                                      Text="{i18n:T 只拾取精英掉落模式}"
-                                                      TextWrapping="Wrap" />
-                                        <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                                      Text="{i18n:T 需要路径文件支持，需勾选区分怪物拾取才生效。只拾取标记为精英或传奇的点位}"
-                                                      TextWrapping="Wrap" />
-                                    </StackPanel>
-                                    <ComboBox Grid.Column="1"
-                                              MinWidth="100"
-                                              Margin="0,0,36,0"
-                                              SelectedValuePath="Key"
-                                              i18n:OptionDisplay.Path="Value"
-                                              ItemsSource="{Binding OnlyPickEliteDropsSource}"
-                                              SelectedValue="{Binding PathingConfig.AutoFightConfig.OnlyPickEliteDropsMode}" />
-                                </Grid>
-
                                 <!-- 万叶拾取队伍名 -->
                                 <Grid Margin="16,8,16,16">
                                     <Grid.ColumnDefinitions>
@@ -1870,7 +1897,7 @@
                                 Margin="10,0,20,0"
                                 MinWidth="50"
                                 Text="{Binding PathingConfig.AutoFightConfig.Timeout}"/>
-
+                    
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="2"
                                   FontTypography="Body"
@@ -2195,7 +2222,7 @@
                                       Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                       Text="一般用于收集需要元素反应才能采集的植物"
                                       TextWrapping="Wrap" />
-                        <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                        <ComboBox Grid.Row="0"
                                   Grid.RowSpan="2"
                                   Grid.Column="1"
                                   MinWidth="100"
@@ -2221,7 +2248,7 @@
                                       Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                       Text="用于采集石珀等"
                                       TextWrapping="Wrap" />
-                        <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                        <ComboBox Grid.Row="0"
                                   Grid.RowSpan="2"
                                   Grid.Column="1"
                                   MinWidth="100"

@@ -102,7 +102,8 @@ public sealed class DispatcherCaptureOwnershipTests
         using var runtime = new GameRuntime(template.Kind, template.Window, capture, template.Input, info,
             template.MaskWindowDrawingBoard, template.MaskWindowMapState);
         var config = new AllConfig(); config.AutoSkipConfig.Enabled = false;
-        var dispatcher = new TaskTriggerDispatcher(NullLogger<TaskTriggerDispatcher>.Instance, null!, new NullMaskHost(), config);
+        using var recorder = DispatcherTestRecorder.Create(config);
+        var dispatcher = new TaskTriggerDispatcher(NullLogger<TaskTriggerDispatcher>.Instance, null!, new NullMaskHost(), config, recorder);
         using var timer = (System.Timers.Timer)typeof(TaskTriggerDispatcher)
             .GetField("_timer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dispatcher)!;
         typeof(TaskTriggerDispatcher).GetField("_runtime", BindingFlags.Instance | BindingFlags.NonPublic)!
@@ -126,7 +127,8 @@ public sealed class DispatcherCaptureOwnershipTests
         using var runtime = new GameRuntime(template.Kind, template.Window, capture, template.Input, info,
             template.MaskWindowDrawingBoard, template.MaskWindowMapState);
         var config = new AllConfig(); config.AutoSkipConfig.Enabled = false; var log = new CaptureLogger();
-        var dispatcher = new TaskTriggerDispatcher(log, null!, new NullMaskHost(), config);
+        using var recorder = DispatcherTestRecorder.Create(config);
+        var dispatcher = new TaskTriggerDispatcher(log, null!, new NullMaskHost(), config, recorder);
         using var timer = (System.Timers.Timer)typeof(TaskTriggerDispatcher)
             .GetField("_timer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dispatcher)!;
         typeof(TaskTriggerDispatcher).GetField("_runtime", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(dispatcher, runtime);
@@ -206,7 +208,7 @@ public sealed class DispatcherCaptureOwnershipTests
         /// <summary>No callbacks are installed.</summary>
         public event EventHandler<MaskWindowState>? StateChanged { add { } remove { } }
         /// <summary>No native attachment.</summary>
-        public void Attach(nint handle) { }
+        public void Attach(RECT gameBounds) { }
         /// <summary>No native detachment.</summary>
         public void Detach() { }
         /// <summary>No window to close.</summary>

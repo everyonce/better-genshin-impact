@@ -1,4 +1,3 @@
-using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.View.Controls.Webview;
@@ -13,36 +12,123 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 using BetterGenshinImpact.Model;
 using BetterGenshinImpact.Service.ChildSession;
-using BetterGenshinImpact.Service.Instance;
+using BetterGenshinImpact.Service.Guide;
+using BetterGenshinImpact.View.Pages;
 using BetterGenshinImpact.View.Windows;
+using BetterGenshinImpact.ViewModel.Pages;
+using System.ComponentModel;
 using Vanara.PInvoke;
+using Wpf.Ui;
 
 namespace BetterGenshinImpact.ViewModel;
 
-public partial class NotifyIconViewModel : ObservableObject
+public partial class NotifyIconViewModel : ObservableObject, IDisposable
 {
     private readonly ChildSessionService _childSessionService;
     /// <summary>
-    /// 提供主实例当前连接的 WebView2 子实例状态。
+    /// 退出软件。
     /// </summary>
-    private readonly InstanceService _instanceService;
+    private readonly ApplicationExit _exit;
+    /// <summary>
+    /// 悬浮小窗服务，托盘菜单提供显示/隐藏、恢复与打开剪贴板链接。
+    /// </summary>
+    private readonly IGuideWindowService _guideWindowService;
+    /// <summary>
+    /// 主窗口导航，用于打开悬浮小窗设置页。
+    /// </summary>
+    private readonly INavigationService _navigationService;
+    /// <summary>
+    /// 托盘菜单是否展示悬浮小窗入口。
+    /// </summary>
+    public bool IsGuideWindowAvailable => _guideWindowService.IsAvailable;
 
-    public bool IsChildSessionEntryVisible => InstanceBootstrap.Current.Context.IsRoot;
+    /// <summary>
+    /// 悬浮小窗显示/隐藏菜单项的文字，随小窗当前状态变化。
+    /// </summary>
+    public string GuideToggleText => _guideWindowService.State.IsShown ? "隐藏悬浮小窗" : "显示悬浮小窗";
 
     public NotifyIconViewModel(
         ChildSessionService childSessionService,
-        InstanceService instanceService)
+        ApplicationExit exit,
+        IGuideWindowService guideWindowService,
+        INavigationService navigationService)
     {
+        _exit = exit;
         _childSessionService = childSessionService;
-        _instanceService = instanceService;
+        _guideWindowService = guideWindowService;
+        _navigationService = navigationService;
+        // 小窗显示状态变化时刷新托盘菜单文字
+        _guideWindowService.State.PropertyChanged += OnGuideStateChanged;
+    }
+
+    /// <summary>
+    /// 解除小窗状态的订阅。
+    /// </summary>
+    public void Dispose()
+    {
+        _guideWindowService.State.PropertyChanged -= OnGuideStateChanged;
+        GC.SuppressFinalize(this);
+    }
+
+    /// <summary>
+    /// 小窗显示状态变化时通知托盘菜单文字更新（状态只在界面线程写入）。
+    /// </summary>
+    private void OnGuideStateChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(GuideWindowState.IsShown))
+        {
+            OnPropertyChanged(nameof(GuideToggleText));
+        }
     }
 
     [RelayCommand]
     private void OpenChildSessionWindow()
     {
         _childSessionService.ShowWindow();
+    }
+
+    /// <summary>
+    /// 显示或隐藏悬浮小窗，未打开时打开。
+    /// </summary>
+    [RelayCommand]
+    private void ToggleGuideWindow() => _guideWindowService.ToggleVisible();
+
+    /// <summary>
+    /// 一键恢复小窗：关闭鼠标穿透、不透明度 100% 并移回可见位置。
+    /// </summary>
+    [RelayCommand]
+    private void RestoreGuideWindow() => _guideWindowService.RestoreEmergency();
+
+    /// <summary>
+    /// 在小窗中打开剪贴板里的视频链接。
+    /// </summary>
+    [RelayCommand]
+    private void OpenGuideFromClipboard() => _guideWindowService.OpenFromClipboard();
+
+    /// <summary>
+    /// 显示主窗口并打开悬浮小窗设置页。
+    /// </summary>
+    [RelayCommand]
+    private void OpenGuideSettings()
+    {
+        ShowMainWindow();
+        _navigationService.Navigate(typeof(GuideWindowSettingsPage));
+    }
+
+    /// <summary>
+    /// 显示主窗口并切到前台，收进托盘或最小化时先还原。
+    /// </summary>
+    public void ShowMainWindow()
+    {
+        if (Application.Current.MainWindow is { } main)
+        {
+            main.Show();
+            WindowBacktray.Show(main);
+            main.Activate();
+        }
     }
 
     [RelayCommand]
@@ -61,29 +147,11 @@ public partial class NotifyIconViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// 退出软件，还有任务时先询问。
+    /// </summary>
     [RelayCommand]
-    public void Exit()
-    {
-        // WebView2 实例依赖主实例提供 IPC 服务，应先关闭网页版实例再退出主实例。
-        if (_instanceService.HasConnectedWebViewInstance())
-        {
-            ThemedMessageBox.Warning(
-                "WebView2 云原神实例仍在运行，请先关闭所有 WebView2 实例，再退出 BetterGI。",
-                "WebView2 实例未关闭");
-            return;
-        }
-
-        if (_childSessionService.HasActiveChildSession())
-        {
-            ThemedMessageBox.Warning(
-                I18nService.Instance.Translate("桌面分身仍在运行，请先关闭桌面分身，再退出 BetterGI。"),
-                I18nService.Instance.Translate("桌面分身未关闭"));
-            return;
-        }
-
-        App.GetService<IConfigService>()?.Save();
-        Application.Current.Shutdown();
-    }
+    public Task ExitAsync() => _exit.ExitAsync();
 
     [RelayCommand]
     public async Task CheckUpdateAsync()

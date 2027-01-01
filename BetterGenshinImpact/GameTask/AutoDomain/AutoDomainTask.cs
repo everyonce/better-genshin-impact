@@ -1,3 +1,4 @@
+using BetterGenshinImpact.GameTask.Common.Combat;
 using BetterGenshinImpact.GameTask.Common.Resin;
 using BetterGenshinImpact.GameTask.AutoFight.Strategy;
 using BetterGenshinImpact.Core.Input;
@@ -15,11 +16,12 @@ using BetterGenshinImpact.GameTask.Common.Map;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service.Notification;
-using BetterGenshinImpact.Service.I18n;
+using BetterGenshinImpact.Service.Notification.Model;
 using BetterGenshinImpact.Core.Mask;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -34,7 +36,7 @@ using BetterGenshinImpact.Service.Notification.Model.Enum;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
 using static Vanara.PInvoke.Kernel32;
 using static Vanara.PInvoke.User32;
-using Microsoft.Extensions.Localization;
+using BetterGenshinImpact.GameTask.I18n;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using BetterGenshinImpact.GameTask.AutoArtifactSalvage;
@@ -51,6 +53,7 @@ using BetterGenshinImpact.GameTask.AutoCombo.ComboRun;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SoloTask;
+using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Service;
 using BetterGenshinImpact.View.Pages.SoloTaskSettings;
 using BetterGenshinImpact.ViewModel.SoloTaskSettings;
@@ -62,12 +65,18 @@ namespace BetterGenshinImpact.GameTask.AutoDomain;
 /// 自动秘境独立任务：传送并进入秘境，循环执行战斗、寻找石化古树、领取奖励，结束后可选分解圣遗物。
 /// 业务设置全部来自 <see cref="AutoDomainParam"/>，结果附带本次识别到的奖励汇总。
 /// </summary>
-[SoloTaskInfo(TaskId, "自动秘境", Group = "树脂与战斗", Order = 210, OneDragonOrder = 3)]
+[SoloTaskInfo(TaskId, "自动秘境", Group = "树脂与战斗", Order = 210)]
 [SoloTaskSettingsView(typeof(AutoDomainSettingsView), typeof(AutoDomainSettingsViewModel))]
 public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
 {
     /// <summary>本任务支持的树脂使用方式、种类、档位及默认设置。</summary>
     public static ResinUsageCapability ResinCapability => ResinCapabilities.Domain;
+
+    /// <summary>自动秘境支持的战斗策略与打法。</summary>
+    public static CombatSetupCapability CombatCapability => CombatCapabilities.Domain;
+
+    /// <summary>委托给自动战斗时的超时，单位秒；正常情况下由秘境自己的结束检测先取消战斗。</summary>
+    private const int EntryFightTimeoutSeconds = 600;
 
     /// <summary>
     /// 任务稳定标识。
@@ -160,25 +169,23 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         _runtime = runtime;
         _allConfig = config;
 
-        IStringLocalizer<AutoDomainTask> stringLocalizer =
-            App.GetService<IStringLocalizer<AutoDomainTask>>() ?? throw new NullReferenceException();
-        CultureInfo cultureInfo = new CultureInfo(config.OtherConfig.GameCultureInfoName);
-        this.challengeCompletedLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "挑战达成");
-        this.autoLeavingLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "自动退出");
-        this.skipLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "Skip");
-        this.leyLineDisorderLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "地脉异常");
-        this.clickanywheretocloseLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "点击任意位置关闭");
-        this.matchingChallengeString = stringLocalizer.WithCultureGet(cultureInfo, "匹配挑战");
-        this.rapidformationString = stringLocalizer.WithCultureGet(cultureInfo, "快速编队");
-        this.limitedFullyString = stringLocalizer.WithCultureGet(cultureInfo, "限时全部开放");
-        this.limitedFullyAllString = stringLocalizer.WithCultureGet(cultureInfo, "限时开放");
-        this.singlePlayerChallengeString = stringLocalizer.WithCultureGet(cultureInfo, "单人挑战");
-        this.startChallengeString = stringLocalizer.WithCultureGet(cultureInfo, "开始挑战");
-        this.retryDomainPromptPattern = stringLocalizer.WithCultureGet(cultureInfo, "是否仍要.*挑战.*秘境");
-        this.petrifiedTreeString = stringLocalizer.WithCultureGet(cultureInfo, "石化古树");
-        this.insufficientCountString = stringLocalizer.WithCultureGet(cultureInfo, "数量不足");
-        this.replenishResinString = stringLocalizer.WithCultureGet(cultureInfo, "补充原粹树脂");
-        this.cancelButtonString = stringLocalizer.WithCultureGet(cultureInfo, "取消");
+        var gameLanguage = config.OtherConfig.GameCultureInfoName;
+        this.challengeCompletedLocalizedString = GameTextService.Instance.Get(GameTextKeys.Domain.ChallengeCompleted, gameLanguage);
+        this.autoLeavingLocalizedString = GameTextService.Instance.Get(GameTextKeys.Domain.AutoLeaving, gameLanguage);
+        this.skipLocalizedString = GameTextService.Instance.Get(GameTextKeys.Common.Skip, gameLanguage);
+        this.leyLineDisorderLocalizedString = GameTextService.Instance.Get(GameTextKeys.Domain.LeyLineDisorder, gameLanguage);
+        this.clickanywheretocloseLocalizedString = GameTextService.Instance.Get(GameTextKeys.Common.ClickAnywhereToClose, gameLanguage);
+        this.matchingChallengeString = GameTextService.Instance.Get(GameTextKeys.Domain.MatchingChallenge, gameLanguage);
+        this.rapidformationString = GameTextService.Instance.Get(GameTextKeys.Domain.QuickSetup, gameLanguage);
+        this.limitedFullyString = GameTextService.Instance.Get(GameTextKeys.Domain.LimitedTimeFullyOpen, gameLanguage);
+        this.limitedFullyAllString = GameTextService.Instance.Get(GameTextKeys.Domain.LimitedTimeOpen, gameLanguage);
+        this.singlePlayerChallengeString = GameTextService.Instance.Get(GameTextKeys.Domain.SinglePlayerChallenge, gameLanguage);
+        this.startChallengeString = GameTextService.Instance.Get(GameTextKeys.Domain.StartChallenge, gameLanguage);
+        this.retryDomainPromptPattern = GameTextService.Instance.Get(GameTextKeys.Domain.RetryPrompt, gameLanguage);
+        this.petrifiedTreeString = GameTextService.Instance.Get(GameTextKeys.Domain.PetrifiedTree, gameLanguage);
+        this.insufficientCountString = GameTextService.Instance.Get(GameTextKeys.Resin.Insufficient, gameLanguage);
+        this.replenishResinString = GameTextService.Instance.Get(GameTextKeys.Resin.ReplenishOriginal, gameLanguage);
+        this.cancelButtonString = GameTextService.Instance.Get(GameTextKeys.Common.Cancel, gameLanguage);
     }
 
     private RecognitionObject GetConfirmRa(params string[] targetText)
@@ -217,10 +224,13 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         _guideDomainName = null;
 
         // 1. 解析战斗策略路径：JS、旧入口传入的是已存在的路径；任务计划保存的可能是策略名，需要先解析
-        var strategy = CombatStrategyResolver.Parse(param.CombatStrategyPath);
+        if (param.Combat.Validate(CombatCapability) is { } combatProblem)
+            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, combatProblem);
+        var strategy = CombatStrategyResolver.Parse(param.Combat.Strategy);
         if (!strategy.Exists)
-            return SoloTaskResult.Failed(SoloTaskReasons.StrategyNotFound, $"战斗策略不存在：{param.CombatStrategyPath}");
+            return SoloTaskResult.Failed(SoloTaskReasons.StrategyNotFound, $"战斗策略不存在：{param.Combat.Strategy}");
         var strategyPath = strategy.Path;
+        Logger.LogInformation("Domain combat · {Combat}", CombatSetupText.Summary(param.Combat));
 
         // 2. 选择了具体秘境时必须能找到传送点。未选择秘境（站在秘境门口直接开始）与“根据提升指南选择秘境”保持原有流程
         if (!string.IsNullOrEmpty(param.DomainName)
@@ -246,12 +256,12 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         if (strategy.Kind == CombatStrategyKind.Combo)
         {
             _useComboStrategy = true;
-            Logger.LogInformation("自动秘境：检测到自动连招策略，将使用LLM行为树");
+            Logger.LogInformation("Using the model’s combat plan for automatic combos in the domain.");
         }
         else if (strategy.Kind is not (CombatStrategyKind.Txt or CombatStrategyKind.AutoSelect))
         {
             _entryCombatStrategyPath = strategyPath;
-            Logger.LogInformation("自动秘境：使用统一战斗入口执行所选策略");
+            Logger.LogInformation("Starting domain combat with the selected strategy.");
         }
         else
         {
@@ -284,7 +294,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         var initFailure = Initialize(param);
         if (initFailure != null)
         {
-            Logger.LogError("自动秘境：{Msg}", initFailure.Message);
+            Logger.LogError("Domain · {Msg}", initFailure.Message);
             return initFailure;
         }
 
@@ -296,7 +306,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         using var diagnostics = TrainingGuideDiagnostics.Begin(_guidePlanning && _taskParam.TrainingGuideDiagnosticsEnabled, Logger);
         if (TrainingGuideDiagnostics.Enabled)
         {
-            Logger.LogInformation("培养计划详细判断保存至 {Path}，按日期统一记录", TrainingGuideDiagnostics.DirectoryPath);
+            Logger.LogInformation("Saved today’s Training Guide decisions to {Path}.", TrainingGuideDiagnostics.DirectoryPath);
             TrainingGuideDiagnostics.Detail("培养任务开始：{StartedAt:O}", DateTime.Now);
         }
         ResetTrainingGuideState();
@@ -305,7 +315,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         var targetFailure = ValidateTargetItemSettings();
         if (targetFailure != null)
         {
-            Logger.LogError("自动秘境：{Msg}", targetFailure.Message);
+            Logger.LogError("Domain · {Msg}", targetFailure.Message);
             return targetFailure;
         }
 
@@ -316,13 +326,13 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         }
         catch (InvalidOperationException e)
         {
-            Logger.LogError("自动秘境：{Msg}", e.Message);
+            Logger.LogError("Domain · {Msg}", e.Message);
             return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, e.Message);
         }
 
         if (_taskParam.TargetItems.Count > 0)
         {
-            Logger.LogInformation("自动秘境：材料目标 {Targets}，达到后提前结束",
+            Logger.LogInformation("Domain runs will stop once {Targets} are collected.",
                 string.Join("，", _taskParam.TargetItems.Select(x => $"{x.ItemName}×{x.TargetCount}")));
         }
 
@@ -336,10 +346,10 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         // 建树令牌链接主令牌，秘境流程结束（含异常退出）时在 finally 中取消
         if (_useComboStrategy)
         {
-            if (string.IsNullOrEmpty(_taskParam.PartyName))
+            if (string.IsNullOrEmpty(_taskParam.Combat.PartyName))
             {
                 var avatars = await AutoComboBuildTask.EnsureMainUiAndRecognizeTeamAsync(_runtime, _allConfig, Logger, ct);
-                Logger.LogInformation("自动秘境：识别队伍：{Avatars}，后台启动 LLM 建树", string.Join("、", avatars.Select(a => a.Name)));
+                Logger.LogInformation("Party identified as {Avatars}. The model is preparing the domain combat plan.", string.Join("、", avatars.Select(a => a.Name)));
 
                 var config = _allConfig.AutoComboBuildConfig;
                 _comboBuildCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -384,7 +394,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
             await _runtime.Delay(2000, ct);
 
             await ArtifactSalvage();
-            Notify.Event(NotificationEvent.DomainEnd).Success("自动秘境结束");
+            DomainNotificationData.CreateSuccess(NotificationEvent.DomainEnd, "自动秘境结束", _rewardSummary).Send();
             // 按树脂设置刷取完成或材料目标达成返回成功；提前结束按未确认结束返回，并附带本次识别到的奖励汇总
             return ResinClaimResults.Complete(_selector, _stopReason, "秘境流程已结束", _hasBattled,
                 RewardSummary.From(_rewardSummary), _itemStopReached);
@@ -434,7 +444,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
                 if (_comboBuildTask == null)
                 {
                     var avatars = await AutoComboBuildTask.EnsureMainUiAndRecognizeTeamAsync(_runtime, _allConfig, Logger, _ct);
-                    Logger.LogInformation("自动秘境：识别队伍：{Avatars}，启动 LLM 建树", string.Join("、", avatars.Select(a => a.Name)));
+                    Logger.LogInformation("Party identified as {Avatars}. Preparing the domain combat plan.", string.Join("、", avatars.Select(a => a.Name)));
 
                     var config = _allConfig.AutoComboBuildConfig;
                     _comboBuildCts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
@@ -476,6 +486,8 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
                 }
 
                 RetryTeamInit(combatScenes);
+                // 识别队伍时写入的是全局战技冷却秒数，换成本次战斗设置中的值
+                combatScenes.UpdateActionSchedulerByCd(_taskParam.Combat.ActionSchedulerByCd);
 
                 // 0. 切换到第一个角色
                 var combatCommands = FindCombatScriptAndSwitchAvatar(combatScenes);
@@ -504,7 +516,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
             if (!await GettingTreasure())
             {
                 if (_guidePlanning && _guideNextAction == GuideNextAction.AdvancePlan)
-                    Logger.LogInformation("培养计划：当前入口执行结束，退出后按缓存计划选择下一步");
+                    Logger.LogInformation("Training Guide will use the saved plan to select the next task after this domain.");
                 else
                     Logger.LogInformation("Resin depleted or the configured number of runs reached; ending auto domain");
                 // 结束原因已在领奖时记录，直接返回，避免被下方的轮数上限覆盖
@@ -520,7 +532,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         LogScreenResolution();
 
         // 材料目标在 RunAsync 中单独输出；树脂设置与材料目标同时生效，任一达成即结束。
-        Logger.LogInformation("自动秘境：{ResinUsage}", ResinUsageText.Summary(_taskParam.ResinUsage, ResinCapability));
+        Logger.LogInformation("Domain Resin usage · {ResinUsage}", ResinUsageText.Summary(_taskParam.ResinUsage, ResinCapability));
     }
 
     /// <summary>
@@ -548,7 +560,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
 
     private void LogScreenResolution()
     {
-        var gameScreenSize = SystemControl.GetGameScreenRect(_runtime.Window.Handle);
+        var gameScreenSize = _runtime.Window.Viewport;
         if (gameScreenSize.Width * 9 != gameScreenSize.Height * 16)
         {
             Logger.LogError("The game window resolution is not 16:9. Current resolution: {Width}x{Height}. Auto domain may not work correctly at other aspect ratios.",
@@ -583,18 +595,18 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         {
             _guideDomainName = null;
             _guideDomainName = (await ScanGuideDomains(firstOnly: true)).FirstOrDefault()
-                ?? throw new InvalidOperationException("提升指南：没有可用的材料秘境，停止任务");
+                ?? throw new InvalidOperationException("Training Guide stopped because no domain can supply the requested materials now.");
         }
         // 传送到秘境
         if (!string.IsNullOrEmpty(_guideDomainName ?? _taskParam.DomainName))
         {
             if (MapLazyAssets.Get().DomainPositionMap.TryGetValue(_guideDomainName ?? _taskParam.DomainName, out var domainPosition))
             {
-                Logger.LogInformation("自动秘境：传送到秘境{Text}", _guideDomainName ?? _taskParam.DomainName);
-                await new TpTask(_runtime, _allConfig, _ct).Tp(domainPosition.X, domainPosition.Y);
+                Logger.LogInformation("Teleporting to the domain {Text}.", _guideDomainName ?? _taskParam.DomainName);
+                await Pluggable.Get<ITpTaskFactory>().Create(_runtime, _allConfig, _ct).Tp(domainPosition.X, domainPosition.Y);
                 await _runtime.Delay(1000, _ct);
                 if (!await Bv.WaitForMainUi(_runtime, _ct) && _guidePlanning)
-                    throw new InvalidOperationException("传送后未确认回到主界面，停止接近秘境入口");
+                    throw new InvalidOperationException("Stopped at the domain entrance because the game world did not reappear after teleporting.");
 
                 await ApproachDomainEntrance(_guideDomainName ?? _taskParam.DomainName);
                 await _runtime.Delay(300, _ct);
@@ -682,7 +694,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
 
         if (!menuFound)
         {
-            throw new Exception("请检查是否在秘境门前");
+            throw new Exception("Check that the character is standing at the domain entrance.");
         }
     }
 
@@ -722,7 +734,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
             Logger.LogInformation("Auto domain: using text OCR to select the Nod-Krai domain interaction option: {Text}", domainOptionName);
             if (!await new ChooseFOptionTask(_runtime, _allConfig).SingleSelectText(domainOptionName, _ct))
             {
-                Logger.LogWarning("未能通过文本OCR选择秘境，直接F");
+                Logger.LogWarning("Could not read a domain name. Pressing the interaction key.");
                 await NewRetry.WaitForElementDisappear(_runtime,
                     pickAssets.PickRo,
                     () => InputHub.Foreground.Keyboard.KeyPress(pickAssets.PickVk),
@@ -765,7 +777,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         if (!menuFound)
         {
             if (_guidePlanning || _taskParam.DomainName == TrainingGuideOption)
-                throw new InvalidOperationException("未确认秘境入口菜单，停止培养任务");
+                throw new InvalidOperationException("Training Guide stopped because it couldn’t confirm the domain entrance menu.");
             Logger.LogWarning("The Solo Challenge button did not appear; check that the domain page is open");
         }
 
@@ -883,7 +895,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         // 等待队伍选择界面出现
         var teamUiFound = await NewRetry.WaitForElementAppear(_runtime,
             ElementRecognition.Get("PartyBtnChooseView", _runtime.SystemInfo),
-            () => { Logger.LogInformation("自动秘境：进入 {Text}", "队伍选择界面"); },
+            () => { Logger.LogInformation("Entering {Text}.", "队伍选择界面"); },
             _ct,
             10,
             1000
@@ -894,7 +906,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         }
         else
         {
-            await SwitchParty(_taskParam.PartyName);
+            await SwitchParty(_taskParam.Combat.PartyName);
         }
 
         // 点击开始挑战确认并等待“开始挑战”文字消失
@@ -964,7 +976,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         {
             //尝试随意点击一下右下角
             _runtime.GameRegion1080PPosClick(1515, 892);
-            Logger.LogWarning("秘境提示未出现或未能点击。");
+            Logger.LogWarning("Could not find or select the domain prompt.");
         }
 
         await _runtime.Delay(500, _ct);
@@ -1099,7 +1111,8 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
 
         // 抑制其自带的结束检测（FightFinishDetectEnabled=false），由秘境的DomainEndDetectionTask控制战斗结束
         var comboTask = new AutoComboRunTask(_runtime, _allConfig, comboTreeSession);
-        var comboParam = new AutoFightParam { FightFinishDetectEnabled = false };
+        var comboParam = AutoFightParamFactory.Create(_taskParam.Combat, _allConfig.AutoFightConfig,
+            CombatFinishMode.External, EntryFightTimeoutSeconds);
 
         var domainEndTask = DomainEndDetectionTask(cts);
 
@@ -1111,7 +1124,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
                 var result = await comboTask.RunAsync(comboParam, cts.Token);
                 if (result.Kind == SoloTaskResultKind.Failed)
                 {
-                    Logger.LogWarning("自动连招战斗任务失败：{Msg}", result.Message);
+                    Logger.LogWarning("The automatic combo failed. {Msg}", result.Message);
                 }
             }
             catch (RetryException)
@@ -1143,15 +1156,8 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         CancellationTokenSource cts = new();
         _ct.Register(cts.Cancel);
 
-        var jsonParam = new AutoFightParam
-        {
-            CombatStrategyPath = _entryCombatStrategyPath!,
-            FightFinishDetectEnabled = false,
-            ExpBasedPickupEnabled = false,
-            KazuhaPickupEnabled = false,
-            PickDropsAfterFightEnabled = false,
-            Timeout = 600,
-        };
+        var jsonParam = AutoFightParamFactory.Create(_taskParam.Combat, _allConfig.AutoFightConfig,
+            CombatFinishMode.External, EntryFightTimeoutSeconds);
 
         var jsonTask = new AutoFightEntryTask(_runtime, _allConfig);
 
@@ -1165,7 +1171,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
                 var result = await jsonTask.RunAsync(jsonParam, cts.Token);
                 if (result.Kind == SoloTaskResultKind.Failed)
                 {
-                    Logger.LogWarning("JSON/键鼠战斗任务失败：{Msg}", result.Message);
+                    Logger.LogWarning("The combat script failed. {Msg}", result.Message);
                 }
             }
             catch (RetryException)
@@ -1564,7 +1570,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
                 _runtime.Sleep(100, _ct);
             }
 
-            Logger.LogInformation("锁定东方向视角线程结束");
+            Logger.LogInformation("Stopped keeping the camera facing east.");
             _runtime.MaskWindowDrawingBoard.ClearAll();
         });
     }
@@ -1595,7 +1601,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
 
             return false;
         }, _ct, 10, 500);
-        Debug.WriteLine("识别到选择树脂页");
+        Debug.WriteLine("Resin selection is open.");
         await _runtime.Delay(800, _ct);
 
         // 再 OCR 一次，弹出框，确认当前是否有原粹树脂
@@ -1625,7 +1631,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
             }
             catch (Exception e) when (e is not OperationCanceledException and not NormalEndException)
             {
-                Logger.LogWarning("自动秘境：顶栏树脂识别失败，无法预测最后一轮，将继续：{Reason}", e.Message);
+                Logger.LogWarning("Couldn’t read the remaining Resin. Continuing until the rewards screen confirms it. {Reason}", e.Message);
             }
 
             var claimed = false;
@@ -1658,7 +1664,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
 
                     // 培养计划按实际消耗扣减预算，原粹档位必须唯一确认，不能按默认 20 记账
                     if (_guidePlanning && kind == ResinKind.Original && ReadGuideOriginalCost(regions) == null)
-                        throw new InvalidOperationException("未确认原粹树脂消耗档位，停止领取");
+                        throw new InvalidOperationException("Stopped claiming rewards because the Resin cost couldn’t be verified.");
                     var (success, originalSpent) = ResinRewardPrompt.PressUseResin(_runtime, regions, kind,
                         Logger, "自动秘境", _ct, _taskParam.GameCultureInfo);
                     if (!success) continue;
@@ -1695,10 +1701,9 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         if (isLastTurn)
             _stopReason = _selector.IsTargetReached ? ResinStopReason.TargetReached : ResinStopReason.ResinExhausted;
 
-        Notify.Event(NotificationEvent.DomainReward).Success(I18nService.Instance.Translate("自动秘境奖励"));
-
         _runtime.Sleep(1000, _ct);
-        await TryRecognizeRewardResult();
+        var rewards = await TryRecognizeRewardResult();
+        DomainNotificationData.CreateSuccess(NotificationEvent.DomainReward, "自动秘境奖励领取", rewards).Send();
         // 培养计划切换入口或达到轮数上限时本轮后退出；树脂原因未结束时，按目标完成记录结束原因
         if (_guidePlanning && UpdateGuideAfterReward(isLastTurn))
         {
@@ -1708,7 +1713,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
 
         if (_taskParam.TargetItems.Count > 0 && _itemStopReached)
         {
-            Logger.LogInformation("自动秘境：材料目标已全部达成，本轮领奖后结束");
+            Logger.LogInformation("All material targets have been met. Stopping after collecting this reward.");
             isLastTurn = true;
             // 材料目标达成按目标完成结算，不视为树脂不足。
             _stopReason = ResinStopReason.TargetReached;
@@ -1783,13 +1788,17 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
         throw new SoloTaskAbortException(SoloTaskResult.Failed(DomainEndNotDetectedReason, "No domain completion detected; the inventory may be full"));
     }
 
-    private async Task TryRecognizeRewardResult()
+    /// <summary>
+    /// 识别本轮奖励并计入累计汇总。未启用识别、结果页未就绪或识别失败时返回 null，取消和正常结束异常继续向上抛出。
+    /// </summary>
+    /// <returns>本轮奖励；识别结果可能为空字典，未完成识别时为 null。</returns>
+    private async Task<Dictionary<string, int>?> TryRecognizeRewardResult()
     {
         // 只有培养计划需要识别、但当前分辨率不支持时跳过；常规奖励识别与材料目标仍按原逻辑识别
         if (!_taskParam.ShouldRecognizeRewards() || (_guideRewardResolutionUnsupported
                 && !_taskParam.RewardRecognitionEnabled && _taskParam.TargetItems.Count == 0))
         {
-            return;
+            return null;
         }
 
         try
@@ -1797,11 +1806,11 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
             if (!await WaitForRewardResultReady())
             {
                 Logger.LogWarning("Auto domain: no exit button found on the reward screen; skipping reward recognition for this run");
-                return;
+                return null;
             }
 
             // 使用多页识别（自动检测是否需要翻页）
-            Logger.LogInformation("自动秘境：开始奖励识别");
+            Logger.LogInformation("Reading domain rewards.");
             // 培养计划依据奖励更新库存，要求数量可靠；通用奖励数量失败时可忽略
             var useRewardsForPlanning = _guidePlanning && GuideRewardRecognitionEnabled;
             var rewards = RewardResultRecognizer.Instance.RecognizeMultiPage(_runtime,
@@ -1813,7 +1822,7 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
             if (rewards.Count == 0)
             {
                 Logger.LogWarning("Auto domain: no rewards recognized for this run");
-                return;
+                return rewards;
             }
 
             RewardResultRecognizer.MergeIntoSummary(_rewardSummary, rewards);
@@ -1824,14 +1833,18 @@ public partial class AutoDomainTask : ISoloTask<AutoDomainParam, ResinClaimData>
             {
                 var progress = TargetItemCatalog.Instance.CalculateDomain(_taskParam.TargetItems, _rewardSummary);
                 _itemStopReached = progress.AllSatisfied;
-                Logger.LogInformation("自动秘境：材料目标进度 {Progress}",
+                Logger.LogInformation("Collected materials · {Progress}",
                     string.Join("，", progress.Targets.Select(x => $"{x.ItemName} {x.CountedCount}/{x.TargetCount}")));
             }
+
+            return rewards;
         }
         catch (Exception e) when (e is not OperationCanceledException and not NormalEndException)
         {
             Logger.LogWarning(e, "Auto domain: reward recognition failed; skipping the reward summary for this run");
         }
+
+        return null;
     }
 
     private async Task<bool> WaitForRewardResultReady()

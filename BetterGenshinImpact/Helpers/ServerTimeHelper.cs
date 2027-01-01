@@ -58,7 +58,7 @@ public class ServerTimeProvider : IServerTimeProvider
     {
         try
         {
-            return _config.OtherConfig.ServerTimeZoneOffset;
+            return _config.Account.ServerTimeZoneOffset;
         }
         // 读取配置失败时回退
         catch (Exception)

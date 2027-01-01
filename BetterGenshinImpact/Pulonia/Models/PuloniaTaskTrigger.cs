@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using BetterGenshinImpact.Model;
+using BetterGenshinImpact.Pulonia.Services;
 using Newtonsoft.Json;
 
 namespace BetterGenshinImpact.Pulonia.Models;
@@ -12,14 +14,14 @@ public sealed class PuloniaTaskTrigger
     /// <summary>稳定触发器 ID，配置变化不改变去重身份。</summary>
     [JsonProperty("id", Required = Required.Always)]
     public string Id { get; set; } = PuloniaId.NewTriggerId();
-    /// <summary>由实际触发配置派生的展示文本，不作为可编辑名称写入配置。</summary>
+    /// <summary>由实际触发配置派生的展示文本（定时为“每天 04:00”这类普通话描述），不作为可编辑名称写入配置。</summary>
     [JsonIgnore]
-    public string DisplayText => Kind == PuloniaTaskTriggerKind.Hotkey ? Hotkey : Cron;
+    public string DisplayText => Kind == PuloniaTaskTriggerKind.Hotkey ? Hotkey : PuloniaCronDescriber.Describe(Cron);
     /// <summary>是否启用；新建配置不会未经确认启动自动任务。</summary>
     public bool Enabled { get; set; }
     /// <summary>触发入口。</summary>
     public PuloniaTaskTriggerKind Kind { get; set; }
-    /// <summary>五段 Cron：分、时、日、月、星期；快捷表单也写入这一唯一表达式。</summary>
+    /// <summary>五段 Cron：分、时、日、月、星期；界面的简单设置也写入这一唯一表达式。</summary>
     public string Cron { get; set; } = "0 4 * * *";
     /// <summary>日程采用的原神服务器时区，默认使用 UTC+8。</summary>
     public PuloniaTaskServerTimeZone ServerTimeZone { get; set; } = PuloniaTaskServerTimeZone.UtcPlus8;
@@ -31,14 +33,27 @@ public sealed class PuloniaTaskTrigger
     public HotKeyTypeEnum HotkeyType { get; set; } = HotKeyTypeEnum.GlobalRegister;
     /// <summary>可选编辑树节点 ID；为空运行整个计划，祖先配置仍生效。</summary>
     public string? TargetTaskId { get; set; }
-    /// <summary>当前已登录账号资料引用；不执行账号切换。</summary>
-    public string? AccountId { get; set; }
+    /// <summary>
+    /// 为谁运行：账号 ID，按运行顺序排列。为空时，定时为账号列表中的第一个账号运行，快捷键为眼前的游戏所属的账号运行。
+    /// </summary>
+    public List<string> Accounts { get; set; } = [];
+    /// <summary>选了多个账号时，同时还是依次运行。</summary>
+    public PuloniaAccountRunMode RunMode { get; set; }
     /// <summary>到期后还能开始的时间窗，分钟。</summary>
     public int WindowMinutes { get; set; } = 360;
     /// <summary>错过触发时刻时，是否在允许延迟启动的范围内合并补一次。</summary>
     public bool CatchUp { get; set; } = true;
-    /// <summary>同计划同账号繁忙时的行为。</summary>
+    /// <summary>同一计划繁忙时的行为。</summary>
     public PuloniaTaskBusyPolicy BusyPolicy { get; set; }
+
+    /// <summary>
+    /// 旧版本保存的“执行实例”。定时只由主程序检查，不再使用；只为能读取旧计划而保留，保存时不写出。
+    /// </summary>
+    [JsonProperty("instances")]
+    private List<string>? LegacyInstances
+    {
+        set { }
+    }
 
     /// <summary>建立不依赖 JSON 序列化的独立配置副本。</summary>
     public PuloniaTaskTrigger Clone() => new()
@@ -52,7 +67,8 @@ public sealed class PuloniaTaskTrigger
         Hotkey = Hotkey,
         HotkeyType = HotkeyType,
         TargetTaskId = TargetTaskId,
-        AccountId = AccountId,
+        Accounts = [.. Accounts],
+        RunMode = RunMode,
         WindowMinutes = WindowMinutes,
         CatchUp = CatchUp,
         BusyPolicy = BusyPolicy
@@ -82,7 +98,7 @@ public enum PuloniaTaskServerTimeZone
 /// <summary>自动触发的忙碌处理方式。</summary>
 public enum PuloniaTaskBusyPolicy
 {
-    /// <summary>同计划同账号已有未结束请求时跳过，其他计划仍串行排队。</summary>
+    /// <summary>这个账号的同一计划还没有做完时跳过，其他计划仍排队。</summary>
     Skip,
     /// <summary>允许活动请求之后再排一次，不无界累积。</summary>
     QueueOnce,

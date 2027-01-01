@@ -1,8 +1,9 @@
-﻿using System;
+using System;
 using System.Net.Http;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Service.Notification.Model;
 using BetterGenshinImpact.Service.Notifier.Exception;
 using BetterGenshinImpact.Service.Notifier.Interface;
@@ -14,6 +15,16 @@ namespace BetterGenshinImpact.Service.Notifier;
 /// </summary>
 public class ServerChanNotifier : INotifier
 {
+    /// <summary>
+    /// ServerChan Max SendKey 格式匹配规则（严格区分大小写）
+    /// </summary>
+    private static readonly Regex MaxSendKeyRegex = new(@"^scx-([1-9][0-9]{0,19})-(.+)\z", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// ServerChan3 (sctp) SendKey 格式匹配规则（严格区分大小写）
+    /// </summary>
+    private static readonly Regex Sc3SendKeyRegex = new(@"^sctp([0-9]+)t", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     public string Name { get; set; } = "ServerChan";
 
     private readonly HttpClient _httpClient;
@@ -28,7 +39,8 @@ public class ServerChanNotifier : INotifier
 
     public async Task SendAsync(BaseNotificationData content)
     {
-        if (string.IsNullOrEmpty(_sendKey))
+        var sendKey = _sendKey?.Trim();
+        if (string.IsNullOrEmpty(sendKey))
         {
             throw new NotifierException("The ServerChan SendKey is empty.");
         }
@@ -36,21 +48,21 @@ public class ServerChanNotifier : INotifier
         try
         {
             // 获取正确的API URL
-            string apiUrl = GetServerChanApiUrl(_sendKey);
+            string apiUrl = GetServerChanApiUrl(sendKey);
 
             // 生成通知标题和内容
-            string title = $"BetterGI·更好的原神";
+            var title = $"BetterGI·{I18nService.Instance.Translate("更好的原神")}";
             string desp = GenerateDescription(content);
 
             // 准备表单数据
             var postData = $"title={Uri.EscapeDataString(title)}&desp={Uri.EscapeDataString(desp)}";
 
             // 创建请求
-            var request = new HttpRequestMessage(HttpMethod.Post, apiUrl);
+            using var request = new HttpRequestMessage(HttpMethod.Post, apiUrl);
             request.Content = new StringContent(postData, Encoding.UTF8, "application/x-www-form-urlencoded");
 
             // 发送请求
-            var response = await _httpClient.SendAsync(request);
+            using var response = await _httpClient.SendAsync(request);
 
             // 检查响应状态
             if (!response.IsSuccessStatusCode)
@@ -64,33 +76,49 @@ public class ServerChanNotifier : INotifier
         }
         catch (System.Exception ex)
         {
-            throw new NotifierException($"Error sending ServerChan message: {ex.Message}");
+            var safeMessage = ex.Message.Replace(sendKey, "***", StringComparison.Ordinal);
+            throw new NotifierException($"Error sending ServerChan message: {safeMessage}");
         }
     }
 
     /// <summary>
     /// 根据sendKey格式获取正确的API URL
     /// </summary>
-    private string GetServerChanApiUrl(string key)
+    internal static string GetServerChanApiUrl(string key)
     {
-        // 判断sendkey是否以"sctp"开头并提取数字部分
-        if (key.StartsWith("sctp"))
+        var sendKey = key?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(sendKey))
         {
-            var match = Regex.Match(key, @"^sctp(\d+)t");
+            throw new ArgumentException("ServerChan SendKey为空");
+        }
+
+        // 判断 sendKey 是否为 ServerChan Max (scx-) 格式并提取 UID（严格区分大小写）
+        if (sendKey.StartsWith("scx-", StringComparison.Ordinal))
+        {
+            var match = MaxSendKeyRegex.Match(sendKey);
+            if (match.Success)
+            {
+                var uid = match.Groups[1].Value;
+                return $"https://{uid}.max.ft07.com/{sendKey}.send";
+            }
+
+            throw new ArgumentException("Invalid key format for scx-.");
+        }
+
+        // 判断sendkey是否以"sctp"开头并提取数字部分
+        if (sendKey.StartsWith("sctp", StringComparison.Ordinal))
+        {
+            var match = Sc3SendKeyRegex.Match(sendKey);
             if (match.Success)
             {
                 var num = match.Groups[1].Value;
-                return $"https://{num}.push.ft07.com/send/{key}.send";
+                return $"https://{num}.push.ft07.com/send/{sendKey}.send";
             }
-            else
-            {
-                throw new ArgumentException("Invalid key format for sctp.");
-            }
+
+            throw new ArgumentException("Invalid key format for sctp.");
         }
-        else
-        {
-            return $"https://sctapi.ftqq.com/{key}.send";
-        }
+
+        return $"https://sctapi.ftqq.com/{sendKey}.send";
     }
 
     /// <summary>
@@ -101,13 +129,15 @@ public class ServerChanNotifier : INotifier
         var sb = new StringBuilder();
 
         // 添加事件时间
-        sb.AppendLine($"**Time**: {data.Timestamp.ToString("yyyy-MM-dd HH:mm:ss")}");
+        var timeLabel = I18nService.Instance.Translate("时间");
+        sb.AppendLine($"**{timeLabel}**: {data.Timestamp:yyyy-MM-dd HH:mm:ss}");
 
         // 添加事件消息
         if (!string.IsNullOrEmpty(data.Message))
         {
             sb.AppendLine();
-            sb.AppendLine($"**Message**: {data.Message}");
+            var messageLabel = I18nService.Instance.Translate("消息");
+            sb.AppendLine($"**{messageLabel}**: {data.Message}");
         }
 
         return sb.ToString();

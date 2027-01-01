@@ -13,7 +13,7 @@ using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.View.Pages.SoloTaskSettings;
 using BetterGenshinImpact.ViewModel.SoloTaskSettings;
-using Microsoft.Extensions.Localization;
+using BetterGenshinImpact.GameTask.I18n;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using System;
@@ -86,13 +86,12 @@ public class GoToSereniteaPotTask : ISoloTask<SereniteaPotParam, NoData>
         _runtime = runtime;
         _config = config;
         _chooseTalkOptionTask = new ChooseTalkOptionTask(runtime);
-        IStringLocalizer<GoToSereniteaPotTask> stringLocalizer = App.GetService<IStringLocalizer<GoToSereniteaPotTask>>() ?? throw new NullReferenceException();
-        CultureInfo cultureInfo = new CultureInfo(config.OtherConfig.GameCultureInfoName);
-        this.ayuanHeyString = stringLocalizer.WithCultureGet(cultureInfo, "阿圆");
-        this.ayuanHuolingString = stringLocalizer.WithCultureGet(cultureInfo, "壶灵");
-        this.ayuanHuoling2String = stringLocalizer.WithCultureGet(cultureInfo, "<壶灵>");
-        this.ayuanBelieveString = stringLocalizer.WithCultureGet(cultureInfo, "信任");
-        this.ayuanShopString = stringLocalizer.WithCultureGet(cultureInfo, "洞天百宝");
+        var gameLanguage = config.OtherConfig.GameCultureInfoName;
+        this.ayuanHeyString = GameTextService.Instance.Get(GameTextKeys.SereniteaPot.Ayuan, gameLanguage);
+        this.ayuanHuolingString = GameTextService.Instance.Get(GameTextKeys.SereniteaPot.Tubby, gameLanguage);
+        this.ayuanHuoling2String = GameTextService.Instance.Get(GameTextKeys.SereniteaPot.TubbyTitle, gameLanguage);
+        this.ayuanBelieveString = GameTextService.Instance.Get(GameTextKeys.SereniteaPot.Trust, gameLanguage);
+        this.ayuanShopString = GameTextService.Instance.Get(GameTextKeys.SereniteaPot.RealmDepot, gameLanguage);
     }
 
     private async Task<bool> IntoSereniteaPot(CancellationToken ct)
@@ -106,7 +105,7 @@ public class GoToSereniteaPotTask : ISoloTask<SereniteaPotParam, NoData>
         await _runtime.Delay(900, ct);
 
         // 进入 壶
-        TpTask tpTask = new TpTask(_runtime, _config, ct);
+        var tpTask = Pluggable.Get<ITpTaskFactory>().Create(_runtime, _config, ct);
         await tpTask.SwitchArea("尘歌壶");
         
         // 若未找到 ElementAssets.Instance.SereniteaPotRo 就是已经在尘歌壶了
@@ -643,7 +642,7 @@ public class GoToSereniteaPotTask : ISoloTask<SereniteaPotParam, NoData>
         await _runtime.Delay(500, ct);
 
         // TP回主世界
-        var tp = new TpTask(_runtime, _config, ct);
+        var tp = Pluggable.Get<ITpTaskFactory>().Create(_runtime, _config, ct);
         await tp.Tp(4508.97509765625, 3630.557373046875); // TP到枫丹
     }
 

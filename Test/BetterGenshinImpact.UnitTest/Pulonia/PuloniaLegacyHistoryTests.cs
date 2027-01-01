@@ -37,7 +37,7 @@ public sealed class PuloniaLegacyHistoryTests : IDisposable
         Assert.Equal("legacy/world/owner", record.OperationIntent!["reservations"]![0]!.Value<string>("scope_key"));
         Assert.Equal("legacy/account/owner", record.ConfirmedEffects[0]!["entry"]!.Value<string>("scope_key"));
         Assert.Equal(document.Value<string>("snapshot_json"), record.SnapshotJson);
-        Assert.Equal(PuloniaTaskRunStatus.Succeeded, record.Status);
+        Assert.Equal(PuloniaLegacyRunStatus.Succeeded, record.Status);
         Assert.True(record.HasUnresolvedFacts); // Succeeded cannot settle a retained operation intent.
         Assert.False(record.CanResume);
         Assert.False(record.CanSchedule);
@@ -98,6 +98,7 @@ public sealed class PuloniaLegacyHistoryTests : IDisposable
     {
         var document = Fixture(); document["status"] = status;
         var record = PuloniaLegacyHistoryReader.Read(Bytes(document));
+        Assert.Equal((PuloniaLegacyRunStatus)status, record.Status);
         Assert.Equal(unresolved, record.HasUnresolvedFacts);
         Assert.False(record.CanResume); Assert.False(record.CanSchedule);
     }
@@ -250,7 +251,7 @@ public sealed class PuloniaLegacyHistoryTests : IDisposable
     {
         await WriteHistoryAsync(Fixture());
         using var store = new PuloniaTaskStore(_root);
-        await Assert.ThrowsAnyAsync<JsonException>(() => store.LoadHistoryRecordAsync("plan", Guid.Parse(Run).ToString("N")));
+        Assert.ThrowsAny<JsonException>(() => store.ReadHistoryRecord("plan", Guid.Parse(Run).ToString("N")));
         Assert.NotNull(await store.LoadLegacyHistoryRecordAsync("plan", Guid.Parse(Run).ToString("N")));
     }
 

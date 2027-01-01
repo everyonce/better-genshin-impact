@@ -4,6 +4,7 @@ import importlib.util
 import hashlib
 import json
 import math
+import errno
 import os
 import re
 import subprocess
@@ -23,7 +24,29 @@ class ProcessAccessDenied(RuntimeError):
 
 
 def read(path):
-    return json.loads(path.read_text(encoding='utf-8-sig'))
+    """Read a published JSON file, allowing for a brief Windows sharing conflict."""
+    path = Path(path)
+    retries = 0
+    cutoff = None
+    while True:
+        try:
+            text = path.read_text(encoding='utf-8-sig')
+            break
+        except PermissionError as error:
+            # A blocked open through the Windows CRT can report EACCES without
+            # winerror. Reopen the same path to read a complete publication.
+            # The common case takes one read, with no timer or sleep.
+            code = getattr(error, 'winerror', None)
+            busy = code in (5, 32, 33) or (code is None and error.errno == errno.EACCES)
+            if not busy or os.name != 'nt' or retries == 3:
+                raise
+            if cutoff is None:
+                cutoff = time.monotonic() + 0.040
+            time.sleep(0.005)
+            if time.monotonic() >= cutoff:
+                raise
+            retries += 1
+    return json.loads(text)
 
 
 def validate_navigation_plan(route, deadline_ms):
@@ -319,7 +342,8 @@ def validate_latest_observation(latest, session, mission_frame):
 
 
 def wait_for_controller_quiescence(root, session, process_id, windows_session_id, mission_frame,
-                                   *, timeout_seconds=5, stable_seconds=0.4):
+                                   *, timeout_seconds=5, stable_seconds=0.4,
+                                   confirm_settled=None):
     """Wait separately for this controller to settle after the immutable request receipt."""
     deadline = time.monotonic() + timeout_seconds
     quiet_since = None
@@ -355,6 +379,15 @@ def wait_for_controller_quiescence(root, session, process_id, windows_session_id
         stable_frame = frame_id == latest_frame
         if valid_identity and request_idle and stable_frame and state in ('idle', 'faulted', 'stopped'):
             last_state = state
+            # Only the exact idle mission frame can be acknowledged. The caller
+            # confirms this heartbeat through its authenticated native service.
+            ack = heartbeat.get('settledRequestId')
+            if (state == 'idle' and frame_id == mission_frame and not heartbeat.get('error')
+                    and confirm_settled is not None and ack and confirm_settled(ack)
+                    and time.monotonic() < deadline):
+                return {'controllerState': state, 'controllerQuiescent': True,
+                        'latestFrameId': latest_frame, 'settledRequestId': ack}
+
             if quiet_since is None or frame_id != quiet_frame:
                 quiet_since = time.monotonic()
                 quiet_frame = frame_id

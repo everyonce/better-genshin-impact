@@ -1,5 +1,6 @@
 using BetterGenshinImpact.GameTask.Common.Resin;
 using System;
+using System.Globalization;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -27,19 +28,22 @@ public sealed class PuloniaSoloTaskExecutor : IPuloniaTaskExecutor
     /// </summary>
     public const string TaskTypePrefix = "solo.";
 
-    /// <summary>
-    /// 每周安排参数名：按服务器时间凌晨四点切换日期，当天的字段覆盖任务参数，enabled=false 表示当天跳过。
-    /// </summary>
-    public const string WeekdayOverridesParameter = "weekday_overrides";
-
-    /// <summary>每周覆盖的独立开关；关闭时保留已配置日期，旧计划缺省时仍启用已有覆盖。</summary>
-    public const string WeekdayOverridesEnabledParameter = "weekday_overrides_enabled";
-
     /// <summary>首领讨伐累计成功领奖上限，由编排层维护，0 表示不限制。</summary>
     public const string BossTotalRunCountLimitParameter = "total_run_count_limit";
 
     /// <summary>累计次数清空批次；修改批次只在保存配置后生效。</summary>
     public const string BossRewardCountResetParameter = "reward_count_reset_id";
+
+    /// <summary>Name of the daily overrides retained by older task plans.</summary>
+    public const string WeekdayOverridesParameter = "weekday_overrides";
+
+    /// <summary>Lets an older plan disable its whole week without deleting the rules.</summary>
+    public const string WeekdayOverridesEnabledParameter = "weekday_overrides_enabled";
+
+    /// <summary>
+    /// 自动秘境中与电脑性能、识别速度有关的参数：战斗结束延时、小步伐、步行到钥匙、左右移动次数。
+    /// </summary>
+    private static readonly string[] DomainAdaptationParameters = ["fight_end_delay", "short_movement", "walk_to_f", "left_right_move_times"];
 
     /// <summary>
     /// 独立任务注册表。
@@ -94,13 +98,13 @@ public sealed class PuloniaSoloTaskExecutor : IPuloniaTaskExecutor
     public static string? ToTaskId(string? taskType) => IsSoloTaskType(taskType) ? taskType![TaskTypePrefix.Length..] : null;
 
     /// <summary>
-    /// 判断能力是否有需要在创建时填写的参数；每周安排不算。没有参数的独立任务可以跳过创建对话框直接插入。
+    /// 判断能力是否有需要在创建时填写的参数。没有参数的独立任务可以跳过创建对话框直接插入。
     /// </summary>
     /// <param name="definition">能力定义。</param>
-    /// <returns>存在每周安排以外的参数时返回 true。</returns>
+    /// <returns>Schema 声明了至少一个参数时返回 true。</returns>
     public static bool HasEditableParameters(PuloniaTaskDefinition definition)
         => definition.ParameterSchema["properties"] is JObject properties
-           && properties.Properties().Any(p => p.Name != WeekdayOverridesParameter);
+           && properties.Properties().Any(p => p.Name is not (WeekdayOverridesParameter or WeekdayOverridesEnabledParameter));
 
     /// <inheritdoc />
     public async Task<PuloniaTaskOutcome> ExecuteAsync(PuloniaTaskPreparedTask task, PuloniaTaskExecutionContext context,
@@ -112,37 +116,37 @@ public sealed class PuloniaSoloTaskExecutor : IPuloniaTaskExecutor
             return PuloniaTaskOutcome.Failure($"未注册独立任务 {task.TaskType}。");
         }
 
-        // 1. 每周安排：按服务器四点日切取当天配置，只合并本节点的参数，不修改计划
-        var values = (JObject)task.Parameters.DeepClone();
-        var gameDay = PuloniaServerTime.GetGameDate(DateTimeOffset.UtcNow, PuloniaServerTime.GetUtcOffset()).DayOfWeek;
-        if (values.Value<bool?>(WeekdayOverridesEnabledParameter) != false
-            && values[WeekdayOverridesParameter] is JObject weekly
-            && weekly[((int)gameDay).ToString()] is JObject today)
-        {
-            if (today.Value<bool?>("enabled") == false)
-            {
-                return new PuloniaTaskOutcome(PuloniaTaskOutcomeKind.Skipped, "今天不在此任务的运行日期内。",
-                    reasonCode: SoloTaskReasons.NotScheduledToday);
-            }
-
-            values = PuloniaResinCompatibility.Overlay(values, today);
-            PuloniaResinCompatibility.RequirePrepared(task.TaskType, values);
-
-            PuloniaTaskValidator.ValidateParameters(values, definition.ParameterSchema, task.TaskType);
-        }
-
-        // Historical prepared snapshots are immutable: old resin fields require fresh preparation, not runtime migration.
-        PuloniaResinCompatibility.RequirePrepared(task.TaskType, values);
-        values.Remove(WeekdayOverridesParameter);
-        values.Remove(WeekdayOverridesEnabledParameter);
-
-        // 2. 任务只使用本节点租约记录的运行环境；它已停止时当前节点失败
+        // 1. 任务只使用本节点租约记录的运行环境；它已停止时当前节点失败
         if (!context.TryGetRuntime(out var runtime, out var runtimeError))
         {
             return PuloniaTaskOutcome.Failure(runtimeError, reasonCode: SoloTaskReasons.RuntimeStopped);
         }
 
-        // 3. 节点 JSON → 强类型参数 → 运行任务
+        // 2. 节点 JSON → 强类型参数 → 运行任务；只修改副本，不改变快照中的参数
+        var values = (JObject)task.Parameters.DeepClone();
+        PuloniaResinCompatibility.RequirePrepared(task.TaskType, values);
+
+        // A plan can be prepared before the daily reset. Choose the rule at
+        // execution so a queued task honors the same game day as a manual run.
+        if (values[WeekdayOverridesParameter] is JObject days &&
+            values.Value<bool?>(WeekdayOverridesEnabledParameter) != false)
+        {
+            var date = PuloniaServerTime.GetGameDate(DateTimeOffset.UtcNow, PuloniaServerTime.GetUtcOffset());
+            var key = ((int)date.DayOfWeek).ToString(CultureInfo.InvariantCulture);
+            if (days[key] is JObject rule)
+            {
+                if (rule.Value<bool?>("enabled") == false)
+                    return new PuloniaTaskOutcome(PuloniaTaskOutcomeKind.Skipped,
+                        "The plan skips this task today.", reasonCode: SoloTaskReasons.NotScheduledToday);
+
+                values = PuloniaResinCompatibility.Overlay(values, rule);
+                PuloniaResinCompatibility.RequirePrepared(task.TaskType, values);
+                PuloniaTaskValidator.ValidateParameters(values, definition.ParameterSchema, task.TaskType);
+            }
+        }
+        values.Remove(WeekdayOverridesParameter);
+        values.Remove(WeekdayOverridesEnabledParameter);
+
         // 累计统计属于编排层，不传入独立任务的业务参数。
         var totalLimit = values.Value<int?>(BossTotalRunCountLimitParameter) ?? 0;
         var resetId = values.Value<string>(BossRewardCountResetParameter) ?? string.Empty;
@@ -151,15 +155,18 @@ public sealed class PuloniaSoloTaskExecutor : IPuloniaTaskExecutor
         var param = descriptor.DeserializeParam(values.ToString(Formatting.None));
         if (param is AutoBossParam boss)
         {
-            var store = _services.GetRequiredService<PuloniaTaskStore>();
-            var counts = await store.ReadBossRewardCountsAsync(task.PlanId, task.SourceTaskId, resetId, ct).ConfigureAwait(false);
-            var completed = counts.GetValueOrDefault(context.Snapshot.AccountId ?? string.Empty);
+            // 领奖次数属于运行账号的进度（accounts/<账号 ID>/boss-rewards.json）；游戏节点的运行一定已确定运行账号。
+            if (context.AccountId is not { } accountId)
+                return PuloniaTaskOutcome.Failure("本次运行没有确定运行账号，无法按账号记录首领领奖次数，未开始讨伐。");
+            var accounts = _services.GetRequiredService<IPuloniaAccountService>();
+            var completed = await accounts.GetBossRewardCountAsync(accountId, task.PlanId, task.SourceTaskId, resetId, ct)
+                .ConfigureAwait(false);
             if (!ApplyBossRewardLimit(boss, totalLimit, completed))
                 return new PuloniaTaskOutcome(PuloniaTaskOutcomeKind.Skipped,
                     $"首领累计成功领奖已达上限（{completed}/{totalLimit}）。");
             // 回调来自任务线程，每次成功领奖立即持久化；取消时也必须保留刚刚确认的次数。
-            boss.RewardClaimedCallback = () => store.IncrementBossRewardCountAsync(task.PlanId, task.SourceTaskId,
-                resetId, context.Snapshot.AccountId).GetAwaiter().GetResult();
+            boss.RewardClaimedCallback = () => accounts.IncrementBossRewardCountAsync(accountId, task.PlanId, task.SourceTaskId,
+                resetId).GetAwaiter().GetResult();
         }
         ISoloTaskResult result;
         try
@@ -236,11 +243,19 @@ public sealed class PuloniaSoloTaskExecutor : IPuloniaTaskExecutor
             defaults["target_items"] = new JArray();
         }
 
+        // 战斗设置不沿用独立任务页的队伍和策略：没有填写时由战斗队伍决定
+        var combatPaths = PuloniaSoloTaskSchema.FindCombatSetupPaths(descriptor.ParamType);
+        foreach (var path in combatPaths)
+            PuloniaParameterResolver.RemovePath(defaults, path);
+
+        // 适配类参数不写入默认参数：默认参数只在启动时建立一次，执行时缺少的字段由参数类读取当前配置
+        var isDomain = descriptor.ParamType == typeof(AutoDomainParam);
+        foreach (var name in DomainAdaptationParameters)
+            PuloniaParameterResolver.RemovePath(defaults, isDomain ? name : "domain.param." + name);
+
         var schema = PuloniaSoloTaskSchema.Create(descriptor.ParamType);
         var properties = schema["properties"] as JObject ?? new JObject();
-        // 每周安排是任务计划的编排能力，所有独立任务都可以按星期覆盖参数或跳过
         properties[WeekdayOverridesParameter] = new JObject { ["type"] = "object" };
-        if (descriptor.TaskId == AutoDomainTask.TaskId)
             properties[WeekdayOverridesEnabledParameter] = new JObject { ["type"] = "boolean" };
         if (descriptor.TaskId == AutoBossTask.TaskId)
         {
@@ -259,7 +274,16 @@ public sealed class PuloniaSoloTaskExecutor : IPuloniaTaskExecutor
             RequiresGameSession = true,
             DefaultParameters = defaults,
             ParameterSchema = schema,
-            PublicParameters = properties.Properties().Select(p => p.Name).ToArray(),
+            CombatSetupPaths = combatPaths,
+            AdvancedParameters = isDomain ? DomainAdaptationParameters : [],
+            ReadAdvancedDefaults = isDomain
+                ? () =>
+                {
+                    var current = PuloniaTaskJson.Read<JObject>(descriptor.SerializeParam(descriptor.CreateDefaultParam()));
+                    return new JObject(DomainAdaptationParameters.Select(name => new JProperty(name, current[name])));
+                }
+                : null,
+            // 首批不让独立任务参与共享设置，参数都是只属于本任务的任务参数。
             IsSoloTask = true,
             Group = descriptor.Group,
             Order = descriptor.Order,

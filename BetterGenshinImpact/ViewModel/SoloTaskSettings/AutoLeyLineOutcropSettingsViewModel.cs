@@ -1,11 +1,13 @@
-using System.Collections.ObjectModel;
-using System.Linq;
+using System;
+using System.Collections.Generic;
 using BetterGenshinImpact.GameTask.AutoLeyLineOutcrop;
+using BetterGenshinImpact.GameTask.Common.Combat;
 using BetterGenshinImpact.GameTask.Common.Resin;
 using BetterGenshinImpact.GameTask.SoloTask;
+using BetterGenshinImpact.ViewModel.Combat;
+using BetterGenshinImpact.ViewModel.Pages;
 using BetterGenshinImpact.ViewModel.Resin;
 using Microsoft.Extensions.DependencyInjection;
-using BetterGenshinImpact.Pulonia.Executors;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Newtonsoft.Json.Linq;
 
@@ -15,98 +17,118 @@ namespace BetterGenshinImpact.ViewModel.SoloTaskSettings;
 public partial class AutoLeyLineOutcropSettingsViewModel : SoloTaskSettingsViewModel
 {
     /// <inheritdoc />
+    /// <remarks>跳过准备流程、战斗超时、寻敌与材料目标平时不需要改，由宿主放在折叠的“更多任务设置”中。</remarks>
     public override string[] EditedParameterNames =>
     [
-        "one_dragon_mode", "resin_usage", PuloniaSoloTaskExecutor.WeekdayOverridesParameter
+        "ley_line_outcrop_type", "country", CombatKey, FriendshipTeamKey, "resin_usage",
+        "scan_drops_after_reward_enabled", "scan_drops_after_reward_seconds", "kazuha_pickup_enabled", "qin_double_pick_up"
     ];
 
-    /// <summary>每周安排的日期顺序，索引与执行器的服务器星期值一致（0 为周日）。</summary>
-    private static readonly string[] DayNames = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    /// <summary>参数键：好感队。</summary>
+    private const string FriendshipTeamKey = "friendship_team";
 
-    /// <summary>地脉花类型选项；首项留空表示沿用默认。</summary>
-    public static readonly string[] TypeChoices = ["", "启示之花", "藏金之花"];
-    /// <summary>国家选项；首项留空表示沿用默认。</summary>
-    public static readonly string[] CountryChoices =
-        ["", "蒙德", "璃月", "稻妻", "须弥", "枫丹", "纳塔", "挪德卡莱", "至冬"];
+    /// <summary>配置好感队但战斗队伍没有队伍名时的提示；领奖后无法切回战斗队伍，任务会拒绝执行。</summary>
+    internal const string FriendshipTeamHint = "设置好感队时，战斗队伍需要填写游戏内队伍名。";
 
-    /// <summary>载入时的跳过准备流程快照。</summary>
-    private readonly bool _originalOneDragonMode;
+    /// <summary>地脉花类型选项。</summary>
+    public static IReadOnlyList<string> TypeChoices => TaskSettingsPageViewModel.LeyLineOutcropTypeList;
 
-    /// <summary>是否跳过部分准备流程（例如传送回七天神像）。</summary>
-    [ObservableProperty] private bool _oneDragonMode;
-    /// <summary>周日至周六的运行日期输入行，索引 0 为周日。</summary>
-    public ObservableCollection<AutoLeyLineOutcropWeekdayRowViewModel> Weekdays { get; } = [];
+    /// <summary>国家选项。</summary>
+    public static IReadOnlyList<string> CountryChoices => TaskSettingsPageViewModel.LeyLineOutcropCountryList;
 
-    /// <summary>从当前有效参数读取地脉花配置并还原运行日期。</summary>
+    /// <summary>载入时的地脉花类型快照。</summary>
+    private readonly string _originalLeyLineType;
+    /// <summary>载入时的国家快照。</summary>
+    private readonly string _originalCountry;
+    /// <summary>载入时的好感队快照。</summary>
+    private readonly string _originalFriendshipTeam;
+    /// <summary>载入时的领奖后扫描掉落物开关快照。</summary>
+    private readonly bool _originalScanDrops;
+    /// <summary>载入时的扫描时长快照。</summary>
+    private readonly int _originalScanDropsSeconds;
+    /// <summary>载入时的聚集掉落物开关快照。</summary>
+    private readonly bool _originalKazuhaPickup;
+    /// <summary>载入时的琴二次聚集快照。</summary>
+    private readonly bool _originalQinDoublePickUp;
+
+    /// <summary>地脉花类型：启示之花或藏金之花。</summary>
+    [ObservableProperty] private string _leyLineType;
+    /// <summary>地脉花所在国家。</summary>
+    [ObservableProperty] private string _country;
+    /// <summary>领取奖励前切换的好感队名称；留空不切换。</summary>
+    [ObservableProperty] private string _friendshipTeam;
+    /// <summary>领取奖励后是否扫描掉落物光柱。</summary>
+    [ObservableProperty] private bool _scanDrops;
+    /// <summary>扫描掉落物光柱的最长时间，单位秒。</summary>
+    [ObservableProperty] private int _scanDropsSeconds;
+    /// <summary>战斗结束后是否用枫原万叶或琴聚集掉落物。</summary>
+    [ObservableProperty] private bool _kazuhaPickup;
+    /// <summary>用琴聚集掉落物时是否执行两次。</summary>
+    [ObservableProperty] private bool _qinDoublePickUp;
+
+    /// <summary>从当前有效参数读取地脉花配置。</summary>
     /// <param name="original">当前有效参数快照。</param>
-    public AutoLeyLineOutcropSettingsViewModel(JObject original) : this(original, null) { }
+    public AutoLeyLineOutcropSettingsViewModel(JObject original) : this(original, null, null) { }
 
     /// <summary>初始化后的树脂快照，用于按结构收集变化。</summary>
     private readonly ResinUsage _originalResin;
     /// <summary>树脂使用设置入口。</summary>
     public ResinUsageEntryViewModel Resin { get; }
 
-    /// <summary>注入可选的树脂弹窗服务，不依赖应用静态容器。</summary>
+    /// <summary>注入可选的树脂弹窗与战斗队伍服务，不依赖应用静态容器。</summary>
     [ActivatorUtilitiesConstructor]
-    public AutoLeyLineOutcropSettingsViewModel(JObject original, IResinSettingsDialogs? dialogs = null) : base(original)
+    public AutoLeyLineOutcropSettingsViewModel(JObject original, IResinSettingsDialogs? dialogs = null,
+        ICombatTeamService? combatTeams = null) : base(original)
     {
+        // 1. 树脂与战斗队伍
         _originalResin = ResinUsageViewModelSupport.Read(Original["resin_usage"], AutoLeyLineOutcropTask.ResinCapability);
         Resin = new("自动地脉花", AutoLeyLineOutcropTask.ResinCapability, _originalResin, dialogs);
         TrackEdits([Resin]);
-        _originalOneDragonMode = ReadBool(Original, "one_dragon_mode", true);
-        _oneDragonMode = _originalOneDragonMode;
 
-        var weekly = Original[PuloniaSoloTaskExecutor.WeekdayOverridesParameter] as JObject;
-        for (var i = 0; i < DayNames.Length; i++)
-        {
-            var row = new AutoLeyLineOutcropWeekdayRowViewModel(DayNames[i]);
-            if (weekly?[i.ToString()] is JObject day)
-            {
-                // 未写 enabled 的历史条目按当天执行处理，与执行器的回退一致。
-                row.Enabled = ReadBool(day, "enabled", true);
-                row.Type = ReadString(day, "ley_line_outcrop_type");
-                row.Country = ReadString(day, "country");
-            }
-            Weekdays.Add(row);
-        }
-        TrackEdits(Weekdays);
+        // 2. 目标、好感队与拾取
+        _originalLeyLineType = ReadString(Original, "ley_line_outcrop_type");
+        _originalCountry = ReadString(Original, "country");
+        _originalFriendshipTeam = ReadString(Original, FriendshipTeamKey);
+        _originalScanDrops = ReadBool(Original, "scan_drops_after_reward_enabled");
+        _originalScanDropsSeconds = ReadInt(Original, "scan_drops_after_reward_seconds");
+        _originalKazuhaPickup = ReadBool(Original, "kazuha_pickup_enabled", true);
+        _originalQinDoublePickUp = ReadBool(Original, "qin_double_pick_up");
+        _leyLineType = _originalLeyLineType;
+        _country = _originalCountry;
+        _friendshipTeam = _originalFriendshipTeam;
+        _scanDrops = _originalScanDrops;
+        _scanDropsSeconds = _originalScanDropsSeconds;
+        _kazuhaPickup = _originalKazuhaPickup;
+        _qinDoublePickUp = _originalQinDoublePickUp;
+
+        // 3. 好感队领奖后需要切回战斗队伍，因此战斗队伍必须填写队伍名
+        InitializeCombatTeam(AutoLeyLineOutcropTask.CombatCapability, combatTeams, CheckFriendshipTeam);
     }
 
-    /// <summary>收集地脉花配置的真实变化；周安排整体重建并保留“全部未勾选则每天执行”的旧语义。</summary>
+    /// <summary>配置好感队但战斗队伍没有队伍名时给出警示，与任务入口的校验一致。</summary>
+    /// <param name="setup">实际生效的战斗设置。</param>
+    /// <returns>警示文字；没有问题时为 null。</returns>
+    private string? CheckFriendshipTeam(CombatSetup setup)
+        => !string.IsNullOrWhiteSpace(FriendshipTeam) && string.IsNullOrWhiteSpace(setup.PartyName)
+            ? FriendshipTeamHint
+            : null;
+
+    /// <summary>好感队变化后重新检查战斗队伍。</summary>
+    /// <param name="value">新的好感队名称。</param>
+    partial void OnFriendshipTeamChanged(string value) => CombatTeam?.Refresh();
+
+    /// <summary>收集地脉花配置的真实变化。</summary>
     /// <param name="changes">接收变化的对象。</param>
     public override void CollectChanges(JObject changes)
     {
         if (Resin.Value != _originalResin) changes["resin_usage"] = JObject.Parse(SoloTaskJson.Serialize(Resin.Value));
-        WriteBool(changes, "one_dragon_mode", _originalOneDragonMode, OneDragonMode);
-
-        // 每周安排：七天各一项，只写入非空的类型与国家；全部未勾选时视为每天执行
-        var anyEnabledDay = Weekdays.Any(row => row.Enabled);
-        var original = Original[PuloniaSoloTaskExecutor.WeekdayOverridesParameter];
-        var weekly = original is JObject originalWeekly ? (JObject)originalWeekly.DeepClone() : new JObject();
-        for (var i = 0; i < DayNames.Length; i++)
-        {
-            var row = Weekdays[i];
-            var day = (original as JObject)?[i.ToString()] as JObject ?? new JObject();
-            var entry = (JObject)day.DeepClone();
-            var enabled = !anyEnabledDay || row.Enabled;
-            if (enabled != ReadBool(day, "enabled", true)) entry["enabled"] = enabled;
-            UpdateWeekdayString(entry, day, "ley_line_outcrop_type", row.Type);
-            UpdateWeekdayString(entry, day, "country", row.Country);
-            if (entry.Count > 0 || (original as JObject)?.ContainsKey(i.ToString()) == true)
-                weekly[i.ToString()] = entry;
-        }
-
-        // 七天都只是“当天执行”时与没有每周安排等价，快照里没有安排就不写入
-        var noOverride = weekly.Count == 0;
-        if (noOverride && original is null or { Type: JTokenType.Null } or JObject { Count: 0 }) return;
-        if (!JToken.DeepEquals(weekly, original)) changes[PuloniaSoloTaskExecutor.WeekdayOverridesParameter] = weekly;
-    }
-
-    /// <summary>更新实际改动的单日字段，保留其他运行参数，清空输入时恢复继承。</summary>
-    private static void UpdateWeekdayString(JObject entry, JObject original, string name, string current)
-    {
-        if (ReadString(original, name) == current) return;
-        if (string.IsNullOrWhiteSpace(current)) entry.Remove(name);
-        else entry[name] = current;
+        WriteCombatTeam(changes);
+        WriteString(changes, "ley_line_outcrop_type", _originalLeyLineType, LeyLineType);
+        WriteString(changes, "country", _originalCountry, Country);
+        WriteString(changes, FriendshipTeamKey, _originalFriendshipTeam, FriendshipTeam);
+        WriteBool(changes, "scan_drops_after_reward_enabled", _originalScanDrops, ScanDrops);
+        WriteInt(changes, "scan_drops_after_reward_seconds", _originalScanDropsSeconds, Math.Max(0, ScanDropsSeconds));
+        WriteBool(changes, "kazuha_pickup_enabled", _originalKazuhaPickup, KazuhaPickup);
+        WriteBool(changes, "qin_double_pick_up", _originalQinDoublePickUp, QinDoublePickUp);
     }
 }

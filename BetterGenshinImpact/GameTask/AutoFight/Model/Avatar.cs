@@ -224,10 +224,11 @@ public class Avatar
 
                         // 重置超时，MoveTo 超时 15 秒
                         cts.CancelAfter(15000);
-                        // 使用 Climb 模式：MoveTo 内部对 Climb 模式跳过卡死脱困检测，避免水中 TrapEscaper 死循环
+                        // 使用 Climb 模式：MoveTo 不会自己切换冲刺，也不会使用护盾角色的技能，由下面一直按住冲刺键
                         AutoFightTask.FightWaypoint.MoveMode = MoveModeEnum.Climb.Code;
                         InputHub.Foreground.Mouse.RightButtonDown();
-                        pathExecutor.MoveTo(AutoFightTask.FightWaypoint).GetAwaiter().GetResult();
+                        // 这里已有 15 秒超时，失败后去七天神像，不需要自动脱困
+                        pathExecutor.MoveTo(AutoFightTask.FightWaypoint, enableUnstuck: false).GetAwaiter().GetResult();
                         Logger.LogInformation("Swimming detection: movement ended");
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -263,8 +264,8 @@ public class Avatar
                 Logger.LogWarning("Swimming detection: failed to return to the combat location");
             }
 
-            Logger.LogWarning("战斗过程检测到游泳，前往七天神像重试");
-            TpForRecover(runtime, config, ct, new RetryException("战斗过程检测到游泳，前往七天神像重试"));
+            Logger.LogWarning("Character entered the water during combat. Healing at a Statue of The Seven before trying again.");
+            TpForRecover(runtime, config, ct, new RetryException("Character entered the water during combat. Healing at a Statue of The Seven before trying again."));
         }
     }
 
@@ -300,8 +301,8 @@ public class Avatar
         try
         {
             // tp 到七天神像复活。保留等待取消能力，同时避免 Wait 将原异常包装为 AggregateException。
-            new TpTask(runtime, config, ct).TpToStatueOfTheSeven().WaitAsync(ct).GetAwaiter().GetResult();
-            Logger.LogInformation("血量恢复完成。【设置】-【七天神像设置】可以修改回血相关配置。");
+            Pluggable.Get<ITpTaskFactory>().Create(runtime, config, ct).TpToStatueOfTheSeven().WaitAsync(ct).GetAwaiter().GetResult();
+            Logger.LogInformation("Healing complete. To change how healing works, open Settings and select Statue of The Seven Settings.");
         }
         catch (NormalEndException)
         {
@@ -1299,48 +1300,42 @@ public class Avatar
     /// <param name="input">序列</param>
     /// <returns></returns>
     public static double? ParseActionSchedulerByCd(string avatarName, string input)
+        => ParseConfiguredCooldown(avatarName, null, input);
+
+    /// <summary>Resolve either party name when building the team or updating its cooldown settings.</summary>
+    internal static double? ReadPartyCooldown(string avatarName, string input)
     {
         if (string.IsNullOrEmpty(input) || string.IsNullOrEmpty(avatarName))
             return null;
 
-        var searchIndex = input.Length - 1;
+        DefaultAutoFightConfig.CombatAvatarMap.TryGetValue(avatarName, out var avatar);
+        return ParseConfiguredCooldown(avatarName, avatar?.NameEn, input);
+    }
 
-        while (true)
+    /// <summary>The last matching entry wins, including lists that mix English and internal names.</summary>
+    private static double? ParseConfiguredCooldown(string avatarName, string? englishName, string input)
+    {
+        if (string.IsNullOrEmpty(avatarName))
+            return null;
+
+        var remaining = input.AsSpan();
+        while (!remaining.IsEmpty)
         {
-            // 逆向查找角色名最后一次出现的位置
-            var foundIndex = input.LastIndexOf(avatarName, searchIndex, StringComparison.Ordinal);
-            if (foundIndex == -1) return null;
-
-            // 验证前向边界（分号或字符串起点）
-            var startValid = foundIndex == 0 ||
-                             input[foundIndex - 1] == ';';
-
-            // 验证后向边界（逗号或分号/字符串终点）
-            var endValid = foundIndex + avatarName.Length == input.Length ||
-                           input[foundIndex + avatarName.Length] == ',' ||
-                           input[foundIndex + avatarName.Length] == ';';
-
-            if (startValid && endValid)
+            // 逆向查找角色名最后一次出现的位置，以分号或字符串起止为边界。
+            var separator = remaining.LastIndexOf(';');
+            var entry = remaining[(separator + 1)..];
+            var comma = entry.IndexOf(',');
+            var name = (comma < 0 ? entry : entry[..comma]).Trim();
+            if (name.SequenceEqual(avatarName) ||
+                (!string.IsNullOrEmpty(englishName) && name.Equals(englishName, StringComparison.OrdinalIgnoreCase)))
             {
-                var valueStart = foundIndex + avatarName.Length;
-                // 处理逗号后的数值部分
-                if (valueStart >= input.Length || input[valueStart] != ',') return -1;
-                var valueEnd = input.IndexOf(';', valueStart);
-                if (valueEnd == -1) valueEnd = input.Length;
-
-                if (double.TryParse(input.AsSpan(valueStart + 1, valueEnd - valueStart - 1),
-                        out var result))
-                {
-                    return result;
-                }
-
-                // 存在角色名但没有数值的情况
-                return -1;
+                // 处理逗号后的数值部分；存在角色名但没有有效数值时使用默认冷却时间。
+                return comma >= 0 && double.TryParse(entry[(comma + 1)..], out var seconds) ? seconds : -1;
             }
 
-            // 更新搜索范围继续查找
-            searchIndex = foundIndex - 1;
-            if (searchIndex < 0) break;
+            // 更新搜索范围继续查找。
+            if (separator < 0) break;
+            remaining = remaining[..separator];
         }
 
         return null;

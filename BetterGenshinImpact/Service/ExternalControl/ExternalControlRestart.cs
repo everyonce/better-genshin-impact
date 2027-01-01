@@ -1,10 +1,12 @@
 using System;
+using BetterGenshinImpact.Service.Instance;
 using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using BetterGenshinImpact.Helpers;
 
 namespace BetterGenshinImpact.Service.ExternalControl;
 
@@ -14,9 +16,14 @@ internal static class ExternalControlRestart
     internal const string ManifestPath = "User/ExternalControl/pending-restart.json";
 
     /// <summary>Validate optional request-bound pins before constructing one immutable launch description.</summary>
-    internal static ProcessStartInfo Prepare(string currentDirectory, int currentProcessId, bool automationMode = false,
-        ExternalControlIdleRestart? expected = null)
+    internal static ProcessStartInfo Prepare(string currentDirectory, int currentProcessId, string? accountId, bool automationMode = false,
+        ExternalControlIdleRestart? expected = null, bool safeMode = false)
     {
+        if (string.IsNullOrWhiteSpace(accountId) || accountId.Contains('\0'))
+        {
+            throw new InvalidOperationException("Cannot restart this child without its current account.");
+        }
+
         if (currentProcessId <= 0) throw new InvalidOperationException("Invalid source process.");
         var current = Path.TrimEndingDirectorySeparator(Path.GetFullPath(currentDirectory));
         var manifestFile = Path.Combine(current, ManifestPath);
@@ -44,25 +51,7 @@ internal static class ExternalControlRestart
             || !string.Equals(manifest.ExeSha256, expected.ExeSha256, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(manifest.DllSha256, expected.DllSha256, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("The staged restart manifest does not match the request-bound target.");
-        var currentRelease = Directory.GetParent(current)
-            ?? throw new InvalidOperationException("Current installation has no release directory.");
-        var artifactRoot = currentRelease.Parent
-            ?? throw new InvalidOperationException("Current installation has no staging root.");
-        var targetRelease = Directory.GetParent(target);
-        if (!string.Equals(Path.GetFileName(current), "BetterGI-English-win-x64", StringComparison.OrdinalIgnoreCase)
-            || !Regex.IsMatch(currentRelease.Name, @"^release-r[0-9]+$", RegexOptions.CultureInvariant)
-            || !string.Equals(Path.GetFileName(target), "BetterGI-English-win-x64", StringComparison.OrdinalIgnoreCase)
-            || targetRelease?.Parent is null
-            || !Regex.IsMatch(targetRelease.Name, @"^release-r[0-9]+$", RegexOptions.CultureInvariant)
-            || !string.Equals(targetRelease.Parent.FullName, artifactRoot.FullName, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Restart target must be this installation or a sibling numbered portable release.");
-
-        // Resolve no links: the target must stay in the explicitly selected local staging tree.
-        for (var directory = new DirectoryInfo(target); directory is not null; directory = directory.Parent)
-        {
-            if (!directory.Exists || directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                throw new InvalidOperationException("Restart target directory is missing or contains a filesystem link.");
-        }
+        PortableRelease.CheckPair(current, target);
         VerifyFile(Path.Combine(target, "BetterGI.exe"), manifest.ExeSha256);
         VerifyFile(Path.Combine(target, "BetterGI.dll"), manifest.DllSha256);
         if (!ExternalControlOptIn.TryReadAppRestart(Path.Combine(target, "User/ExternalControl/enable-quest-control.json")))
@@ -75,9 +64,15 @@ internal static class ExternalControlRestart
             CreateNoWindow = true,
             WindowStyle = ProcessWindowStyle.Hidden
         };
-        start.ArgumentList.Add("--instance");
+        start.ArgumentList.Add(CommandLineOptions.InstanceArgument);
         start.ArgumentList.Add("childsession");
-        start.ArgumentList.Add("--restart-from-pid");
+        start.ArgumentList.Add(CommandLineOptions.InstanceAccountArgument);
+        start.ArgumentList.Add(accountId);
+        if (safeMode)
+        {
+            start.ArgumentList.Add(CommandLineOptions.SafeModeArgument);
+        }
+        start.ArgumentList.Add(CommandLineOptions.RestartFromProcessIdArgument);
         start.ArgumentList.Add(currentProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (automationMode)
         {

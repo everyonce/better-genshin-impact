@@ -9,17 +9,19 @@ param(
     # Optional shared NuGet package cache when building a separate checkout.
     [string] $PackageCacheDirectory,
     # Number of the existing local release from which to share hash-verified CUDA binaries.
-    [ValidateRange(1, 1000000)][int] $ShareCudaRuntimeFrom
+    [ValidateRange(1, 1000000)][int] $ShareCudaRuntimeFrom,
+    # Optional shared Build/EnglishWeb/dist directory when publishing from a linked worktree.
+    [string] $WebAssetsRoot
 )
 
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 # Resolve caller-selected locations explicitly; drive-relative paths depend on hidden shell state.
-foreach ($requestedPath in @($ArtifactsDirectory, $PackageCacheDirectory)) {
+foreach ($requestedPath in @($ArtifactsDirectory, $PackageCacheDirectory, $WebAssetsRoot)) {
     if (-not [string]::IsNullOrWhiteSpace($requestedPath) -and
         $requestedPath -notmatch '^(?:[A-Za-z]:[\\/]|\\\\)') {
-        throw 'Shared artifact and package directories must be absolute Windows paths.'
+        throw 'Shared artifact, package and web directories must be absolute Windows paths.'
     }
 }
 $artifactRoot = if ([string]::IsNullOrWhiteSpace($ArtifactsDirectory)) {
@@ -51,6 +53,19 @@ if (Test-Path -LiteralPath $releaseRoot) {
 # checkout that owns these releases. Keep arbitrary external directories unmanaged.
 $retentionRoot = & (Join-Path $PSScriptRoot 'get-retention-repository.ps1') -SourceRepository $repoRoot -ArtifactRoot $artifactRoot
 $retentionScript = Join-Path $repoRoot 'Build\Scripts\manage-release-retention.ps1'
+$webInstaller = Join-Path $repoRoot 'Build\Scripts\copy-english-pages.ps1'
+if (!$WebAssetsRoot) {
+    foreach ($checkout in @($repoRoot, $retentionRoot)) {
+        if (!$checkout) { continue }
+        $dist = Join-Path $checkout 'Build\EnglishWeb\dist'
+        if (Test-Path -LiteralPath $dist -PathType Container) { $WebAssetsRoot = $dist; break }
+    }
+}
+if ($WebAssetsRoot) {
+    & $webInstaller -WebAssetsRoot $WebAssetsRoot
+} else {
+    Write-Warning 'Offline map editor and script browser pages are missing. Run Build/EnglishWeb/build.ps1 to include them.'
+}
 $previous = $null
 if ($PSBoundParameters.ContainsKey('ShareCudaRuntimeFrom')) {
     $previous = Join-Path $artifactRoot "release-r$ShareCudaRuntimeFrom"
@@ -87,6 +102,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Solution build failed (exit $LASTEXITCODE). Partial release retained at $releaseRoot." }
     & $dotnetExe publish BetterGenshinImpact/BetterGenshinImpact.csproj -c $PublishConfiguration -r win-x64 --self-contained true -p:Platform=x64 -p:UseSharedCompilation=false -o $target -m:1 -nr:false -nologo -tl:off -clp:ErrorsOnly
     if ($LASTEXITCODE -ne 0) { throw "Publish failed (exit $LASTEXITCODE). Partial release retained at $releaseRoot." }
+
+    if ($WebAssetsRoot) {
+        & $webInstaller -WebAssetsRoot $WebAssetsRoot -OutputDirectory $target
+    }
 
     # Record identity for later readiness and hot-replacement verification.
     $revision = (& git rev-parse HEAD).Trim()

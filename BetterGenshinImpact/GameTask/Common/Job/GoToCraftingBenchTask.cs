@@ -13,7 +13,7 @@ using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using Vanara.PInvoke;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
-using Microsoft.Extensions.Localization;
+using BetterGenshinImpact.GameTask.I18n;
 using System.Globalization;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Core.Recognition.OCR;
@@ -28,7 +28,7 @@ namespace BetterGenshinImpact.GameTask.Common.Job;
 /// <summary>
 /// 前往合成台：走到指定国家的合成台并进入合成界面；作为独立任务运行时按保留树脂数合成浓缩树脂。
 /// </summary>
-[SoloTaskInfo(TaskId, "合成浓缩树脂", Group = "日常奖励", Order = 120, OneDragonOrder = 2)]
+[SoloTaskInfo(TaskId, "合成浓缩树脂", Group = "日常奖励", Order = 120)]
 [SoloTaskSettingsView(typeof(CraftCondensedResinSettingsView), typeof(CraftCondensedResinSettingsViewModel))]
 public class GoToCraftingBenchTask : ISoloTask<CraftCondensedResinParam, CraftCondensedResinData>
 {
@@ -45,7 +45,7 @@ public class GoToCraftingBenchTask : ISoloTask<CraftCondensedResinParam, CraftCo
     /// <summary>
     /// 日志中使用的任务名
     /// </summary>
-    private const string TaskName = "前往合成台";
+    private const string TaskName = "Visit the Crafting Bench";
 
     /// <summary>
     /// 整个流程的最大尝试次数
@@ -79,9 +79,8 @@ public class GoToCraftingBenchTask : ISoloTask<CraftCondensedResinParam, CraftCo
         _runtime = runtime;
         _config = config;
         _chooseTalkOptionTask = new ChooseTalkOptionTask(runtime);
-        IStringLocalizer<GoToCraftingBenchTask> stringLocalizer = App.GetService<IStringLocalizer<GoToCraftingBenchTask>>() ?? throw new NullReferenceException();
-        CultureInfo cultureInfo = new CultureInfo(config.OtherConfig.GameCultureInfoName);
-        this.craftLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "合成");
+        var gameLanguage = config.OtherConfig.GameCultureInfoName;
+        this.craftLocalizedString = GameTextService.Instance.Get(GameTextKeys.Crafting.Craft, gameLanguage);
     }
     
     /// <summary>
@@ -95,35 +94,46 @@ public class GoToCraftingBenchTask : ISoloTask<CraftCondensedResinParam, CraftCo
         // 国家决定合成台路线文件，为空时无法执行
         if (string.IsNullOrWhiteSpace(param.Country))
         {
-            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, "未指定前往合成台的国家。");
+            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, "Choose a nation for the Crafting Bench.");
         }
 
-        Logger.LogInformation("→ {Name} 开始", TaskName);
+        // 指定份数时必须为非负数；0 份无需前往合成台
+        if (param.CraftCount is < 0)
+        {
+            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, "Enter zero or a positive number of crafts.");
+        }
+
+        if (param.CraftCount == 0)
+        {
+            return SoloTaskResult.Unverified(new CraftCondensedResinData { CraftedCount = 0 }, "Skipped the trip to the Crafting Bench because you requested zero crafts.");
+        }
+
+        Logger.LogInformation("→ Starting {Name}", TaskName);
         for (int i = 0; i < _retryTimes; i++)
         {
             try
             {
                 var (message, craftedCount) = await CraftResinOnce(param, ct);
-                Logger.LogInformation("→ {Name} 结束", TaskName);
+                Logger.LogInformation("→ Finished {Name}", TaskName);
                 return SoloTaskResult.Unverified(new CraftCondensedResinData { CraftedCount = craftedCount }, message);
             }
             catch (Exception e) when (e is not NormalEndException and not OperationCanceledException)
             {
                 // 取消与运行环境停止（NormalEndException）不参与重试，直接向外抛出
-                Logger.LogError("前往合成台领取奖励执行异常：" + e.Message);
+                Logger.LogError("Error on the way to the Crafting Bench. " + e.Message);
                 if (i == _retryTimes - 1)
                 {
                     // 重试全部失败，以业务失败结果通知调用方
-                    return SoloTaskResult.Failed(CraftFailedReason, $"前往合成台合成浓缩树脂失败：{e.Message}");
+                    return SoloTaskResult.Failed(CraftFailedReason, $"Could not craft Condensed Resin. {e.Message}");
                 }
 
                 await _runtime.Delay(1000, ct);
-                Logger.LogInformation("重试前往合成台领取奖励");
+                Logger.LogInformation("Trying the trip to the Crafting Bench again");
             }
         }
 
         // 循环内每次迭代都会返回，这里只在重试次数配置为 0 时到达
-        return SoloTaskResult.Failed(CraftFailedReason, "前往合成台合成浓缩树脂失败：未执行任何尝试。");
+        return SoloTaskResult.Failed(CraftFailedReason, "No attempt was made to craft Condensed Resin.");
     }
 
     /// <summary>
@@ -147,8 +157,9 @@ public class GoToCraftingBenchTask : ISoloTask<CraftCondensedResinParam, CraftCo
         
         if (resin.IsExist())
         {
-            // 3. 点击合成树脂
-            if (minResinToKeep > 0){//开关判断，填写的数量大于0时启用 param.MinResinToKeep
+            // 3. 点击合成树脂：指定份数或保留量大于 0 时先识别数量再计算合成次数
+            if (param.CraftCount is > 0 || minResinToKeep > 0)
+            {
                 var originalResinCount = 0;
                 var condensedResinCount = 0;
                 var originalResinCountRa = ra.Find(ElementRecognition.Get("fragileResinCount", ra));
@@ -186,28 +197,38 @@ public class GoToCraftingBenchTask : ISoloTask<CraftCondensedResinParam, CraftCo
                 {
                     InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
                     await new ReturnMainUiTask(_runtime).Start(ct);
-                    throw new Exception($"识别浓缩树脂数量失败: {condensedResinCount}");
+                    throw new Exception($"Could not read the Condensed Resin count. {condensedResinCount}");
                 }
                 
                 // 每次合成消耗的数量
                 const int resinConsumedPerCraft = 60;
-                // 需要保留的最小数量
-                // 保留量已在入口按旧字段规则归一化。
-                // 可以用来合成的树脂数量
-                int resinAvailableForCrafting = originalResinCount - minResinToKeep;
                 // 最大可合成次数
                 int maxCraftsPossible = 5 - condensedResinCount;
-                // 计算需要合成的次数
-                int craftsNeeded = resinAvailableForCrafting / resinConsumedPerCraft;
+                int craftsNeeded;
+                if (param.CraftCount is { } requested && requested > 0)
+                {
+                    // 指定份数：不超过持有上限的空位与当前原粹可合成的份数
+                    craftsNeeded = Math.Min(requested, Math.Min(maxCraftsPossible, originalResinCount / resinConsumedPerCraft));
+                    Logger.LogInformation("You have {OriginalResinCount} Original Resin and {CondensedResinCount} Condensed Resin. Requested {Requested}. Will craft {CraftsNeeded}.",
+                        originalResinCount, condensedResinCount, requested, craftsNeeded);
+                }
+                else
+                {
+                    // 保留量已在入口按旧字段规则归一化；可以用来合成的树脂数量
+                    int resinAvailableForCrafting = originalResinCount - minResinToKeep;
+                    // 计算需要合成的次数
+                    craftsNeeded = resinAvailableForCrafting / resinConsumedPerCraft;
+                    // 计算最大合成次数
+                    craftsNeeded = Math.Min(maxCraftsPossible, craftsNeeded);
+                    Logger.LogInformation("Original Resin: {OriginalResinCount}, Condensed Resin: {CondensedResinCount}, maximum crafts: {maxCraftsPossible}", originalResinCount,
+                        condensedResinCount, maxCraftsPossible);
+                    Logger.LogInformation("Crafts needed to keep {MinResinToKeep} Original Resin: {craftsNeeded}",minResinToKeep,craftsNeeded);
+                }
+
                 if (craftsNeeded < 0)
                 {
                     craftsNeeded = 0;
                 }
-                // 计算最大合成次数
-                craftsNeeded = Math.Min(maxCraftsPossible, craftsNeeded);
-                Logger.LogInformation("Original Resin: {OriginalResinCount}, Condensed Resin: {CondensedResinCount}, maximum crafts: {maxCraftsPossible}", originalResinCount,
-                    condensedResinCount, maxCraftsPossible);
-                Logger.LogInformation("Crafts needed to keep {MinResinToKeep} Original Resin: {craftsNeeded}",minResinToKeep,craftsNeeded);
                 craftedCount = craftsNeeded;
                 if (craftsNeeded > 0)
                 {
@@ -225,27 +246,27 @@ public class GoToCraftingBenchTask : ISoloTask<CraftCondensedResinParam, CraftCo
                     await _runtime.Delay(200, ct);
                     //await Delay(100000, ct);//调试延时=========
                     Bv.ClickWhiteConfirmButton(ra);
-                    Logger.LogInformation("合成{Text}", "浓缩树脂");
+                    Logger.LogInformation("Crafting {Text}", "Condensed Resin");
                     await _runtime.Delay(300, ct);
                     using var confirmCapture = _runtime.CaptureToRectArea();
                     Bv.ClickBlackConfirmButton(confirmCapture);
-                    message = $"已合成浓缩树脂 {craftsNeeded} 次。";
+                    message = $"Crafted {craftsNeeded} Condensed Resin.";
                 }
                 else
                 {
-                    Logger.LogInformation("无需合成浓缩树脂");
-                    message = "无需合成浓缩树脂。";
+                    Logger.LogInformation("No Condensed Resin needs to be crafted");
+                    message = "No Condensed Resin needs to be crafted.";
                 }
             }
             else
             {
                 //await Delay(100000, ct);//调试延时=========
                 Bv.ClickWhiteConfirmButton(ra);
-                Logger.LogInformation("合成{Text}", "浓缩树脂");
+                Logger.LogInformation("Crafting {Text}", "Condensed Resin");
                 await _runtime.Delay(300, ct);
                 using var confirmCapture = _runtime.CaptureToRectArea();
                 Bv.ClickBlackConfirmButton(confirmCapture);
-                message = "已合成浓缩树脂。";
+                message = "Crafted Condensed Resin.";
             }
             await _runtime.Delay(1300, ct);
             // 直接ESC退出即可
@@ -253,8 +274,8 @@ public class GoToCraftingBenchTask : ISoloTask<CraftCondensedResinParam, CraftCo
         }
         else
         {
-            Logger.LogInformation("无需合成浓缩树脂");
-            message = "无需合成浓缩树脂。";
+            Logger.LogInformation("No Condensed Resin needs to be crafted");
+            message = "No Condensed Resin needs to be crafted.";
             craftedCount = 0;
         }
 
@@ -270,7 +291,7 @@ public class GoToCraftingBenchTask : ISoloTask<CraftCondensedResinParam, CraftCo
     /// <remarks>重试全部失败时抛出最后一次的异常。</remarks>
     public async Task GoToCraftingBench(string country, CancellationToken ct)
     {
-        Logger.LogInformation("→ {Name} 开始", TaskName);
+        Logger.LogInformation("→ Starting {Name}", TaskName);
         for (int i = 0; i < _retryTimes; i++)
         {
             try
@@ -287,11 +308,11 @@ public class GoToCraftingBenchTask : ISoloTask<CraftCondensedResinParam, CraftCo
                 }
 
                 await _runtime.Delay(1000, ct);
-                Logger.LogInformation("重试前往合成台");
+                Logger.LogInformation("Trying the trip to the Crafting Bench again");
             }
         }
 
-        Logger.LogInformation("→ {Name} 结束", TaskName);
+        Logger.LogInformation("→ Finished {Name}", TaskName);
     }
 
     /// <summary>

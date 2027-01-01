@@ -8,10 +8,10 @@ import test_step_application_handshake as h
 
 class ConnectionCorrectionTests(unittest.TestCase):
     """Use the actual Bridge AST, unchanged intake and deterministic fake I/O callbacks."""
-    def ready(self):
+    def ready(self, *, h01=False):
         """Negotiate a synthetic channel and leave one complete synthetic status packet."""
         status=dict(type='status',stepApplications=h.enabled()['stepApplications'],stepApplicationTerminals=[])
-        value,owned,gate,namespace=h.bridge(extra=h.packet(status))
+        value,owned,gate,namespace=h.bridge(extra=h.packet(status), h01=h01)
         intake=value.enable_experimental_step_applications(reviewed_producer_build_sha256=h.BUILD)
         return value,owned,gate,namespace,intake,status
 
@@ -157,11 +157,7 @@ class ConnectionCorrectionTests(unittest.TestCase):
         self.assertIs(value._experimental_connection_identity[3],intake)
 
     def test_exact_h01_body_demonstrates_foreign_handle_request(self):
-        saved=h.SOURCE
-        try:
-            h.SOURCE=h.HERE/'preimages/stream_client.py'
-            value,owned,_,_,intake,status=self.ready()
-        finally:h.SOURCE=saved
+        value,owned,_,_,intake,status=self.ready(h01=True)
         foreign=h.MemoryPipe(h.packet(status));value.handle=foreign;sent=bytes(owned.sent)
         self.assertEqual(value.request('status'),(status,b''))
         self.assertEqual(len(foreign.requests()),1)

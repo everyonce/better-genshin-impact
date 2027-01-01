@@ -27,9 +27,15 @@ public interface IPuloniaTaskService
     event EventHandler<PuloniaTaskRunChangedEventArgs>? RunChanged;
 
     /// <summary>
-    /// 固定已保存计划的运行快照并加入串行队列，返回运行 ID（形如 <c>run_yyyyMMdd-HHmmss-xxxx</c>）。
+    /// 固定计划的运行快照并加入本进程的串行队列。界面、定时和接口不直接调用，都经过主程序的运行调度。
     /// </summary>
-    Task<string> EnqueueAsync(PuloniaTaskRequest request, CancellationToken ct = default);
+    /// <param name="request">要运行什么。</param>
+    /// <param name="context">为谁运行；为空时为当前账号，并由本服务生成运行 ID。</param>
+    /// <param name="transientPlan">不保存的计划，用于快速运行；为空时读取请求中的已保存计划。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>运行 ID（形如 <c>run_yyyyMMdd-HHmmss-xxxx</c>）。</returns>
+    Task<string> EnqueueAsync(PuloniaTaskRequest request, PuloniaRunContext? context = null, PuloniaTaskPlan? transientPlan = null,
+        CancellationToken ct = default);
 
     /// <summary>
     /// 查询指定运行的最新不可变状态。
@@ -52,35 +58,23 @@ public interface IPuloniaTaskService
     Task CancelAsync(string runId, CancellationToken ct = default);
 
     /// <summary>
-    /// 沿用历史运行的固定快照继续未完成节点，或明确从指定节点开始；返回新运行 ID。
+    /// 只发出取消、不等待执行器退出：排队请求直接转为已取消并归档，执行中的运行转为停止中；已结束的运行忽略。
+    /// 供对外操作使用，避免响应等待运行结束。
     /// </summary>
-    Task<string> ResumeAsync(string runId, string? startTaskAddress = null,
-        bool allowUncertainReplay = false, CancellationToken ct = default);
+    /// <param name="runId">运行 ID。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <exception cref="KeyNotFoundException">运行不存在。</exception>
+    Task RequestCancelAsync(string runId, CancellationToken ct = default);
+
+    // 完成记录属于账号进度：读取、清除与变化通知见 IPuloniaAccountService。
 
     /// <summary>
-    /// 读取当前仍约束执行的采集 CD 账本：每个（作用域，文件）只有最新一条；条目只读，不能修改。
+    /// 按已保存计划的当前配置预测一次运行：与提交相同地准备快照，但不入队、不写运行状态。
+    /// 每个叶子给出执行、禁用、因路线 CD 跳过或本次重复的预测，运行到节点时仍会重新判定。
+    /// 按 <paramref name="accountId"/> 的完成记录判断，为空时为当前账号；日切按该账号的服务器时区。
     /// </summary>
-    Task<IReadOnlyList<PuloniaTaskLedgerEntry>> ListLedgerAsync(CancellationToken ct = default);
-
-    /// <summary>
-    /// 按当前计划检查定时触发器并提交到点的请求；每次恢复只合并仍可延迟启动的最新一次，不补跑整段离线历史。
-    /// </summary>
-    /// <param name="plans">当前全部可读取的计划；不在其中的计划或定时触发器的游标会被剔除，调用方不能只传部分计划。</param>
-    /// <param name="unreadablePlanIds">本轮读取失败的计划 ID，其游标与反馈保留不动；为空表示没有读取失败的计划。</param>
-    /// <param name="ct">取消信号。</param>
-    Task CheckTriggersAsync(IReadOnlyList<PuloniaTaskPlan> plans, IReadOnlyCollection<string>? unreadablePlanIds = null,
-        CancellationToken ct = default);
-
-    /// <summary>
-    /// 处理一次热键触发：与定时触发使用相同准入和忙碌策略，1 秒内重复按下只算一次，不写调度游标。
-    /// </summary>
-    /// <param name="planId">热键所属计划 ID。</param>
-    /// <param name="triggerId">热键触发器 ID。</param>
-    /// <param name="ct">取消信号。</param>
-    Task FireHotkeyAsync(string planId, string triggerId, CancellationToken ct = default);
-
-    /// <summary>
-    /// 取得各启用触发器最近一次处理结果的独立副本；关联运行的状态与消息按当前运行记录读取。
-    /// </summary>
-    IReadOnlyList<PuloniaTaskTriggerStatus> GetTriggerStatuses();
+    /// <param name="request">运行请求。</param>
+    /// <param name="accountId">为哪个账号预测；为空时为当前账号。</param>
+    /// <param name="ct">取消令牌。</param>
+    Task<PuloniaTaskRunPreview> PreviewAsync(PuloniaTaskRequest request, string? accountId = null, CancellationToken ct = default);
 }

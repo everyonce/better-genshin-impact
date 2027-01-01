@@ -1,5 +1,8 @@
+using BetterGenshinImpact.Service.I18n;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoPick;
 using BetterGenshinImpact.GameTask.AutoSkip.Assets;
@@ -11,23 +14,25 @@ using BetterGenshinImpact.View.Pages;
 using BetterGenshinImpact.View.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using CommunityToolkit.Mvvm.Messaging;
+using BetterGenshinImpact.ViewModel.Message;
 using System.Linq;
 using System.Windows;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.MapMask.Track;
 using BetterGenshinImpact.GameTask.SkillCd;
 using Microsoft.Extensions.Logging;
 using Wpf.Ui;
+using Wpf.Ui.Violeta.Controls;
 
 namespace BetterGenshinImpact.ViewModel.Pages;
 
 public partial class TriggerSettingsPageViewModel : ViewModel
 {
-    [ObservableProperty] private string[] _clickChatOptionNames = ["优先选择第一个选项", "随机选择选项", "优先选择最后一个选项", "不选择选项"];
+    [ObservableProperty] private string[] _clickChatOptionNames = [.. SettingChoices.ClickChatOptions];
 
     [ObservableProperty] private string[] _selectChatOptionTypeNames = [SelectChatOptionTypes.UseMouse, SelectChatOptionTypes.UseInteractionKey];
-
-    [ObservableProperty] private string[] _pickOcrEngineNames = [PickOcrEngineEnum.Paddle.ToString(), PickOcrEngineEnum.Yap.ToString()];
 
     [ObservableProperty] private bool _isBlacklistAutoPickMode;
 
@@ -36,11 +41,12 @@ public partial class TriggerSettingsPageViewModel : ViewModel
     [ObservableProperty] private List<string> _pickButtonNames;
 
     [ObservableProperty] private Dictionary<string, string> _pictureInPictureSourceTypeDict =
-        new()
-        {
-            { nameof(PictureSourceType.CaptureLoop), "60帧模式" },
-            { nameof(PictureSourceType.TriggerDispatcher), "截图器供图" }
-        };
+        new(SettingChoices.PictureInPictureSourceTypes);
+    
+    [ObservableProperty] private string[] _synopsisPerformanceModels = [.. SettingChoices.SynopsisPerformances];
+    
+    [ObservableProperty] private Dictionary<string, string> _synopsisStyleDict =
+        new(SettingChoices.SynopsisStyles);
 
     public AllConfig Config { get; set; }
 
@@ -48,33 +54,83 @@ public partial class TriggerSettingsPageViewModel : ViewModel
 
     private readonly INavigationService _navigationService;
 
-    [ObservableProperty] private List<string> _hangoutBranches;
+    [ObservableProperty] private List<string> _hangoutCharacters;
+
+    [ObservableProperty] private List<string> _hangoutEndings = [];
+
+    [ObservableProperty] private string? _hangoutCharacter;
+
+    /// <summary>自动配音卡片的模型：开关、运行状态与设置入口。</summary>
+    public QuestVoiceCardViewModel QuestVoice { get; }
 
     public TriggerSettingsPageViewModel(
         IConfigService configService,
         INavigationService navigationService,
-        DialogueOptionVoiceDiagnosticState voiceDiagnosticState)
+        DialogueOptionVoiceDiagnosticState voiceDiagnosticState,
+        QuestVoiceCardViewModel questVoice)
     {
         Config = configService.Get();
+        QuestVoice = questVoice;
         VoiceDiagnosticState = voiceDiagnosticState;
         _navigationService = navigationService;
-        _hangoutBranches = HangoutConfig.Instance.HangoutOptionsTitleList;
+        _hangoutCharacters = HangoutConfig.Instance.HangoutCharacters;
+        _hangoutCharacter = Config.AutoSkipConfig.AutoHangoutCharacterChoose;
+        UpdateHangoutEndings();
         UpdateAutoPickModeVisibility();
 
-        _pickButtonNames = new List<string> { "F", "E", "G" };
-        if (!string.IsNullOrEmpty(Config.AutoPickConfig.PickKey)
-            && Config.AutoPickConfig.PickKey.Length == 1
-            && char.IsUpper(Config.AutoPickConfig.PickKey[0])
-            && !_pickButtonNames.Contains(Config.AutoPickConfig.PickKey))
+        _pickButtonNames = CreatePickButtonNames();
+        Config.AccountChanged += _ => LoadAccountSettings();
+    }
+
+    /// <summary>切换账号后重新读取不能直接绑定到设置的部分。</summary>
+    private void LoadAccountSettings()
+    {
+        HangoutCharacter = Config.AutoSkipConfig.AutoHangoutCharacterChoose;
+        UpdateHangoutEndings();
+        UpdateAutoPickModeVisibility();
+        PickButtonNames = CreatePickButtonNames();
+        // 候选内容更新之后再让下拉框读取一次选中的值
+        OnPropertyChanged(nameof(Config));
+    }
+
+    /// <summary>可以选择的拾取按键：常用按键，加上用户在设置文件中自行填写的字母。</summary>
+    private List<string> CreatePickButtonNames()
+    {
+        List<string> names = [.. SettingChoices.PickKeys];
+        var key = Config.AutoPickConfig.PickKey;
+        if (key is { Length: 1 } && char.IsUpper(key[0]) && !names.Contains(key))
         {
-            _pickButtonNames.Add(Config.AutoPickConfig.PickKey);
+            names.Add(key);
         }
+
+        return names;
+    }
+
+    partial void OnHangoutCharacterChanged(string? value)
+    {
+        Config.AutoSkipConfig.AutoHangoutCharacterChoose = value ?? string.Empty;
+        UpdateHangoutEndings();
+    }
+
+    private void UpdateHangoutEndings()
+    {
+        var character = Config.AutoSkipConfig.AutoHangoutCharacterChoose;
+        // 更换候选内容时下拉框会先清空选中的结局，所以提前取出
+        var ending = Config.AutoSkipConfig.AutoHangoutEndChoose;
+        HangoutEndings = !string.IsNullOrEmpty(character)
+                         && HangoutConfig.Instance.HangoutEndings.TryGetValue(character, out var endings)
+            ? endings
+            : [];
+
+        Config.AutoSkipConfig.AutoHangoutEndChoose = HangoutEndings.Contains(ending)
+            ? ending
+            : HangoutEndings.Count > 0 ? HangoutEndings[0] : string.Empty;
     }
 
     [RelayCommand]
     private void OnOpenBlacklistModeConfig()
     {
-        var window = new AutoPickBlacklistConfigWindow(Config.AutoPickConfig)
+        var window = new AutoPickBlacklistConfigWindow(Config.Account)
         {
             Owner = Application.Current.MainWindow
         };
@@ -84,7 +140,7 @@ public partial class TriggerSettingsPageViewModel : ViewModel
     [RelayCommand]
     private void OnOpenWhitelistModeConfig()
     {
-        var window = new AutoPickWhitelistConfigWindow(Config.AutoPickConfig)
+        var window = new AutoPickWhitelistConfigWindow(Config.Account)
         {
             Owner = Application.Current.MainWindow
         };
@@ -144,6 +200,41 @@ public partial class TriggerSettingsPageViewModel : ViewModel
         window.ShowDialog();
     }
 
+    /// <summary>
+    /// 进入遮罩编辑模式，在游戏画面上拖动示例计时器调整技能冷却提示的位置
+    /// </summary>
+    [RelayCommand]
+    private void OnEnterSkillCdLayoutEdit()
+    {
+        Config.MaskWindowConfig.OverlayLayoutEditEnabled = true;
+    }
+
+    /// <summary>
+    /// 技能冷却计时器位置恢复默认
+    /// </summary>
+    [RelayCommand]
+    private void OnResetSkillCdLayout()
+    {
+        Config.SkillCdConfig.ResetLayout();
+    }
+
+    /// <summary>
+    /// 在资源管理器中打开移动轨迹目录
+    /// </summary>
+    [RelayCommand]
+    private void OpenMapTrackFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(MapTrackRecorder.DefaultDirectory);
+            Process.Start("explorer.exe", MapTrackRecorder.DefaultDirectory)?.Dispose();
+        }
+        catch (Exception e)
+        {
+            Toast.Error(string.Format(I18nService.Instance.Translate("无法打开目录：{0}"), e.Message));
+        }
+    }
+
     [RelayCommand]
     private void ToggleVoiceDiagnosticRecording()
     {
@@ -154,5 +245,15 @@ public partial class TriggerSettingsPageViewModel : ViewModel
     public void OnGoToHotKeyPage()
     {
         _navigationService.Navigate(typeof(HotKeyPage));
+    }
+
+    /// <summary>
+    /// 跳转到设置页，并展开定位到遮罩设置中的剧情简介样式
+    /// </summary>
+    [RelayCommand]
+    private void OnGoToSynopsisOverlaySettings()
+    {
+        _navigationService.Navigate(typeof(CommonSettingsPage));
+        WeakReferenceMessenger.Default.Send(new OverlaySettingsFocusMessage(OverlayStyleSettingGroupKind.Synopsis));
     }
 }

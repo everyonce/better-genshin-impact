@@ -1662,6 +1662,88 @@ class GuardReleaseContextAuditTests(unittest.TestCase):
 
 
 
+def sample_observation(index, health=1):
+    """Use two crops, as on the wire, so a partial match cannot satisfy the audit."""
+    crops = [dict(rgbBase64='abc'), dict(rgbBase64='def')]
+    frame = dict(frameId=index, health=health, groundControlEvidence=dict(crops=crops))
+    return dict(type='scoutEncounterGuardObservation', index=index, frame=frame)
+
+
+def sample_dispatch(record):
+    """Simulate a separate copy of the frame also supplied to the decision guard."""
+    return dict(type='scoutEncounterGuardDispatch', requestId='test', frame=copy.deepcopy(record['frame']))
+
+
+class DispatchJournalTests(unittest.TestCase):
+    """Test the serializer and independent reader with a JSON wire boundary."""
+
+    def setUp(self):
+        """Each test starts with one complete source observation in the journal."""
+        from policy_rgb_archive import DispatchFrames
+        self.writer = DispatchFrames()
+        self.reader = DispatchFrames()
+        self.first = sample_observation(1)
+        self.remember(self.first)
+
+    def remember(self, record):
+        """Write and re-read the entire observation before admitting a reference to it."""
+        self.reader.remember(json.loads(json.dumps(self.writer.encode(record))))
+
+    def test_replay_preserves_the_older_image_used_for_the_action(self):
+        """The reader can receive newer images while the policy is making its decision."""
+        self.remember(sample_observation(2))
+        original = sample_dispatch(self.first)
+        serialized = json.dumps(original, sort_keys=True)
+        encoded = json.loads(json.dumps(self.writer.encode(original)))
+        restored = self.reader.decode(encoded)
+        self.assertNotIn('frame', encoded)
+        self.assertEqual(json.dumps(restored, sort_keys=True), serialized)
+        self.assertEqual(json.dumps(original, sort_keys=True), serialized)
+
+    def test_future_expired_and_other_journal_rows_cannot_supply_an_image(self):
+        """The bounded window cannot be extended by referencing the same image repeatedly."""
+        row = self.writer.encode(sample_dispatch(self.first))
+        with self.assertRaisesRegex(ValueError, 'source'):
+            type(self.reader)().decode(row)
+
+        for i in range(2, 18):
+            self.reader.decode(row)
+            self.remember(sample_observation(i))
+
+        with self.assertRaisesRegex(ValueError, 'source'):
+            self.reader.decode(row)
+        inline = sample_dispatch(self.first)
+        self.assertEqual(inline, self.reader.decode(self.writer.encode(inline)))
+
+    def test_tampered_reference_or_duplicate_frame_is_rejected(self):
+        """Require an exact index, schema and image digest."""
+        row = self.writer.encode(sample_dispatch(self.first))
+        for replacement in [dict(version=True), dict(index=True), dict(index=2),
+                            dict(sensorSha256='0'*64), dict(extra=None)]:
+            ref = dict(row['sourceObservation'], **replacement)
+            with self.subTest(change=replacement), self.assertRaises(ValueError):
+                self.reader.decode(dict(row, sourceObservation=ref))
+        with self.assertRaises(ValueError):
+            self.reader.decode(dict(row, frame=self.first['frame']))
+
+    def test_replacing_a_preceding_image_invalidates_the_reference(self):
+        """The same frame ID with different pixels cannot supply evidence."""
+        row = self.writer.encode(sample_dispatch(self.first))
+        different = sample_observation(1)
+        different['frame']['groundControlEvidence']['crops'][1]['rgbBase64'] = 'abc'
+        reader = type(self.reader)()
+        reader.remember(different)
+        with self.assertRaises(ValueError):
+            reader.decode(row)
+
+    def test_python_numeric_equality_is_not_enough_for_a_reference(self):
+        """A change of JSON type leaves the dispatch inline."""
+        for health in (1.0, True, None):
+            with self.subTest(health=health):
+                row = sample_dispatch(sample_observation(1, health))
+                self.assertIn('frame', self.writer.encode(row))
+
+
 class MaximumReleaseContextRecordingTests(unittest.TestCase):
     """Exercise a sixty-second lease/eight-endpoint workload through the real bounded writer and audit."""
     evidence_sink=None  # Optional inert qualification export; normal repository tests need no artifact path.
@@ -1751,6 +1833,9 @@ class MaximumReleaseContextRecordingTests(unittest.TestCase):
             self.assertEqual(len(full_releases),9)
             self.assertEqual(sum(row['reason']=='hybridEndpoint' for row in full_releases),8)
             for row in full_releases:self.assertIn('executionContext',row['response'])
+            # The independent audit above had to resolve the actual stored references.
+            self.assertTrue(any(event.get('type') == 'scoutEncounterGuardDispatch'
+                                and 'sourceObservation' in event for event in events))
             for index,row in enumerate(frame_rows):
                 self.assertEqual(archive.read_policy_rgb(record,row['policyRgb'],index=index,
                     frame_id=row['frameId'],recording=part['recording']),bridge.pixels)

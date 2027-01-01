@@ -1,141 +1,89 @@
-# Pulonia 任务系统架构总览
+# Pulonia 任务系统概要设计
 
-状态：设计基线，按 2026-10-24 工作区代码核对。进度与验收结论只维护在[路线图](roadmap.md)。
+Pulonia 是 BetterGI 的任务计划系统，命名空间 `BetterGenshinImpact.Pulonia`。普通玩家用“新一条龙”配置日常，高级玩家在“任务计划”里用任务树自由组合，开发者通过 C# 接口提交任务。三者共用同一套模型、存储和执行，最终替代配置组、旧一条龙等旧入口。
 
-Pulonia 是 BetterGI 新的任务计划系统，命名空间 `BetterGenshinImpact.Pulonia`。普通玩家用“新一条龙”配置日常；高级玩家在“任务计划”里用任务树组合路线、JS、键鼠录制、独立任务、Shell 和 C#；开发者通过 `IPuloniaTaskService` 从代码提交与查询。两个页面共用同一计划模型、存储和执行语义，最终替代配置组、旧一条龙等旧入口。
-
-## 分层
-
-依赖方向自上而下：UI → 编辑会话 → 应用服务 → 执行 → 存储。下层原则上不引用上层，服务层不产出供逻辑判断的界面文案；现存例外列在[已知偏差](#已知偏差)。
-
-| 层 | 主要类型 | 职责 |
-| --- | --- | --- |
-| UI | `PuloniaTaskPlanViewModel`（任务计划页）、`PuloniaOneDragonViewModel`（新一条龙页）、`PuloniaPlanTriggersViewModel`（两页共用的触发设置）、`PuloniaTaskHistoryViewModel`（执行记录）、`PuloniaTaskNodeAdvancedSettingsViewModel`；视图层窗口工厂 `PuloniaTaskSettingsDialogs`（实现 `IPuloniaTaskSettingsDialogs`） | 选择、菜单、弹窗输入和展示。页面 VM 不直接读写文件 |
-| 编辑会话 | `PuloniaPlanEditingSession`（DI 单例）、`PuloniaTaskPlanDocumentViewModel`（一份计划）、`PuloniaTaskNodeViewModel` | 两个页面共用的文档集合、首次加载、自动保存、计划增删与导入、资源检查和运行提交；文档负责节点树、30 步撤销和有效参数预览 |
-| 应用服务 | `IPuloniaTaskService` / `PuloniaTaskService`、`PuloniaTaskTriggerHost`、`PuloniaTaskBuilder`、`PuloniaParameterResolver`、`PuloniaTaskRunStateStore`、`PuloniaTaskCreationService`、`PuloniaTaskResourceVersionService`、`PuloniaTaskLegacyImporter` | 提交与串行队列、快照准备、唯一的有效参数解析、state.json 唯一写入、触发调度、新增任务构建、资源版本检查、旧数据导入 |
-| 执行 | `PuloniaLocalNodeRunner`、`IPuloniaTaskExecutor` 的 6 个实现、`PuloniaGameTaskCoordinator` / `PuloniaGameTaskLease`、`PuloniaGenshinAccountSwitcher`、`PuloniaRemoteExecutionBroker` / `PuloniaRemoteNodeHost` | 每次节点尝试取游戏租约、核验 UID、调用执行器；账号切换；向子实例派发节点 |
-| 存储 | `PuloniaTaskStore`、`ScriptRepositoryStore` | `User/Pulonia` 下的计划、预设、账号、状态、历史；脚本仓库注册、保留归档和 JS 工作目录 |
-
-六个执行器及任务类型：`PuloniaPathingTaskExecutor`（`pathing`）、`PuloniaJavaScriptTaskExecutor`（`javascript`）、`PuloniaKeyMouseTaskExecutor`（`keymouse`）、`PuloniaSoloTaskExecutor`（`solo.<TaskId>`，独立任务）、`PuloniaShellTaskExecutor`（`shell`）、`PuloniaCSharpTaskExecutor`（`csharp`，目前只有 `sample.sum` 样例，去留待定 R2）。`group` 由服务编排，不对应执行器。
-
-## 核心对象
-
-| 对象 | 类型 | 说明 | 保存位置 |
-| --- | --- | --- | --- |
-| 计划 | `PuloniaTaskPlan` | 一棵任务树（`RootTask`）加触发器和账号绑定；`Purpose` 区分普通计划与一条龙 | `plans/<planId>.json` |
-| 节点 | `PuloniaTask` | 分组或叶子任务；嵌套 `Source`（计划/目录引用）、`Policy`（超时与重试）、`ParameterOverrides`（分组公共参数） | 计划内 |
-| 预设 | `PuloniaTaskPreset` | 可被多个节点复用的一套参数，按类型、资源和参数版本限定兼容范围 | `presets/<presetId>.json` |
-| 触发器 | `PuloniaTaskTrigger` | 定时或热键，嵌入计划 | 计划内 |
-| 账号资料 | `PuloniaGenshinAccountProfile` | 游戏账号身份、UID 与登录方式；`default` 表示当前登录账号 | `accounts.json` |
-| 请求 | `PuloniaTaskRequest` | 一次提交：计划、范围、账号、触发信息、执行实例 | 运行记录内 |
-| 快照 | `PuloniaTaskSnapshot`（含 `PuloniaTaskPreparedTask` 树） | 提交时固定的展开树、有效参数、策略、资源版本和计划原文 | 运行记录内 |
-| 运行记录 | `PuloniaTaskRunRecord` | 一次运行的状态、节点结果、确认事实；界面通过只读包装 `PuloniaTaskRunView` 读取 | state.json 或 `history/` |
-| 节点结果 | `PuloniaTaskNodeResult` | 某个节点地址的一次尝试 | 运行记录内 |
-| 运行状态 | `PuloniaTaskState` | 排队请求、唯一活动运行、待归档运行、账本、定时触发游标 | `state.json` |
-| 账本条目 | `PuloniaTaskLedgerEntry` | 文件级采集 CD 的最新成功事实，每个（作用域，文件）一条 | state.json 内 |
-
-字段与配置解析规则见[模型与配置](model.md)。
-
-## 主流程
-
-页面、定时、热键、命令行 `--pulonia-run` 或 C# 调用都经 `IPuloniaTaskService.EnqueueAsync` 提交请求。服务读取已保存的计划，由 `PuloniaTaskBuilder` 展开分组轮次、计划引用和目录引用，用 `PuloniaParameterResolver` 解析每个叶子的有效参数，固定资源指纹，生成不可变快照；请求与快照经 `PuloniaTaskRunStateStore` 写入 state.json 后才进入唯一的串行队列，主实例与子实例上的运行共用这一队列。出队时复核触发配置和截止时间，按需切换账号并核验 UID，然后深度优先执行快照树：每个叶子先判定文件级采集 CD，再由 `PuloniaLocalNodeRunner` 取游戏租约、核验 UID、调用执行器（指定子实例时经 `pulonia.node.*` 派发），节点结果与采集 CD 在同一次状态替换中落盘。全部节点结束后由 `ResolveFinalStatus` 判定最终状态，运行先进入 `pending_archives`，写入不可变历史后移出。
-
-```mermaid
-flowchart TB
-    subgraph UI["UI"]
-        PlanVM["PuloniaTaskPlanViewModel"]
-        OD["PuloniaOneDragonViewModel"]
-        Trig["PuloniaPlanTriggersViewModel"]
-        Hist["PuloniaTaskHistoryViewModel"]
-    end
-    subgraph Edit["编辑会话"]
-        Session["PuloniaPlanEditingSession<br/>加载 · 自动保存 · 资源检查 · 运行提交"]
-        Doc["PuloniaTaskPlanDocumentViewModel<br/>节点树 · 撤销 · 有效参数预览"]
-    end
-    subgraph App["应用服务"]
-        Host["PuloniaTaskTriggerHost<br/>1 秒检查 · 热键 · 命令行"]
-        Svc["IPuloniaTaskService<br/>PuloniaTaskService：串行队列 · 编排 · 续跑"]
-        Builder["PuloniaTaskBuilder"]
-        Resolver["PuloniaParameterResolver"]
-        RunState["PuloniaTaskRunStateStore"]
-        ResVer["PuloniaTaskResourceVersionService"]
-    end
-    subgraph Exec["执行"]
-        Local["PuloniaLocalNodeRunner"]
-        Coord["PuloniaGameTaskCoordinator"]
-        Ex["6 个 IPuloniaTaskExecutor"]
-        Sw["PuloniaGenshinAccountSwitcher"]
-        Broker["PuloniaRemoteExecutionBroker"]
-        RHost["子实例：PuloniaRemoteNodeHost"]
-    end
-    subgraph Store["存储"]
-        PS["PuloniaTaskStore"]
-        RS["ScriptRepositoryStore"]
-    end
-    PlanVM --> Session
-    OD --> Session
-    Trig --> Session
-    Session --> Doc
-    Doc --> Resolver
-    Session --> ResVer --> RS
-    Session --> PS
-    Session --> Svc
-    Hist --> Svc
-    Trig -. 读取状态 .-> Host
-    Host --> Svc
-    Svc --> Builder --> Resolver
-    Builder --> PS
-    Builder --> RS
-    Svc --> RunState --> PS
-    Svc --> Local
-    Local --> Coord
-    Local --> Sw
-    Local --> Ex
-    Ex --> RS
-    Svc --> Broker
-    Broker -. "IPC pulonia.node.*" .-> RHost
-    RHost --> Local
-```
-
-## 关键约束
-
-1. **一份 `PuloniaTaskPlan`，两种界面。** 一条龙配置是 `Purpose=OneDragon` 的计划，界面沿用旧 `OneDragonFlowPage` 左右布局；执行器没有用途分支。
-2. **快照不可变。** 运行只读提交时固定的快照，编辑、预设或资源变化不影响已排队和正在运行的请求；续跑沿用原快照。
-3. **串行、只派发不并行。** 所有执行实例共用一个队列和唯一 `active_run`；子实例只执行叶子节点和账号准备，快照、CD、结果和历史都在主实例落盘。
-4. **state.json 单写者。** 只有主实例的 `PuloniaTaskRunStateStore` 写入；配置类文件（计划、预设、账号、偏好、仓库注册）只需原子替换加后写者胜。
-5. **唯一参数解析。** 运行准备与界面预览共用 `PuloniaParameterResolver`，规则只写在[模型与配置](model.md#有效参数解析规则)。
-6. **唯一 CD 规则。** 文件级采集 CD 是当前唯一的执行前资源限制；通用额度框架已于 2026-10-24 删除。
-7. **不引入 Quartz、SQLite、ORM 或工作流框架。** 调度用 .NET 定时循环，存储用 JSON 文件。
-
-## 文档地图
+本目录只写概要：核心定义、边界和进度。字段、流程细节和界面行为以代码为准，不在文档里重复。
 
 | 文档 | 内容 |
 | --- | --- |
-| [用户故事与边界](requirements.md) | 12 条故事、范围约束、边界分级、复杂规则来源追踪 |
-| [模型与配置](model.md) | 计划、节点、预设、触发器、账号绑定的字段；任务树语义；唯一的有效参数解析规则 |
-| [执行、恢复与 API](execution.md) | 串行队列、节点执行顺序、游戏租约、跨实例派发、取消、最终状态、续跑、C# 接口 |
-| [触发与热键](scheduling.md) | 定时、补触发、忙碌策略、热键、命令行入口 |
-| [多账号](accounts.md) | 默认账号、切号与 UID 核验、凭据与图片、采集 CD 作用域 |
-| [结果、CD 与存储](results-and-storage.md) | 完成合同、文件级采集 CD、账本、state.json、历史与文件布局 |
-| [脚本仓库与任务资源](repository-resources.md) | 仓库注册、同步与更新任务资源、保留归档、锁、资源指纹 |
-| [标识与磁盘路径](identifiers-and-paths.md) | 短 ID 规则、资源目录布局、路径长度预算 |
-| [界面](user-interface.md) | 任务计划页、新一条龙页、触发设置、新增任务与目录添加 |
-| [重构与迁移](migration.md) | 旧代码解耦、旧配置导入 |
-| [调研依据](research.md) | 社区 issues、JS 脚本、本体与 d-v3 代码依据 |
-| [路线图](roadmap.md) | 步骤状态、验收规则、待决定事项、2026-10-24 改造摘要 |
+| 本文 | 核心定义、分层、运行流程、关键规则 |
+| [用户故事与边界](requirements.md) | 13 条用户故事、边界分级、决定不做的事 |
+| [进度](roadmap.md) | 步骤状态、待决定、未实现能力的要点 |
+| [多账号、多开与多配置](../account-first.md) | 多账号同时运行、在哪里玩、设置归属和运行调度的原则与易错点 |
+| [CONTEXT.md](../../../CONTEXT.md) | 术语表 |
 
-后续能力（提案，未实现）：[体力计划](proposals/resin-plan.md)、[目标托管](proposals/managed-hosting.md)。过程记录与被替换的旧文原文见[归档](archive/README.md)。
+## 核心定义
 
-## 已知偏差
+一次运行由两件事决定：**计划**决定做什么，**账号**决定为谁做。在哪里玩是账号的设置。
 
-以下与上述分层不一致，代码中仍存在，尚未排期：
+| 概念 | 定义 | 主要类型 | 保存位置（`User/Pulonia/` 下） |
+| --- | --- | --- | --- |
+| 计划 | 一棵任务树，加上触发器。全部账号共用。一条龙配置也是计划，`purpose` 只决定它出现在哪个页面和使用哪种通知 | `PuloniaTaskPlan` | `plans/` |
+| 节点 | 分组或一个具体任务。分组可以设执行次数，也可以引用另一份计划或一个目录 | `PuloniaTask` | 计划内 |
+| 任务类型 | 路线 `pathing`、脚本 `javascript`、键鼠录制 `keymouse`、独立任务 `solo.*`、命令 `shell`，各由一个执行器实现 | `IPuloniaTaskExecutor` | — |
+| 共享设置 | 队伍、战斗、拾取、路线 CD 等设置，可写在任意节点上，传给下面所有任务 | `PuloniaSettingCatalog` | 计划内 |
+| 任务参数 | 只属于一个任务、不向下传的参数，如秘境名、脚本自定义设置 | `PuloniaTask.Parameters` | 计划内 |
+| 完成后 | 计划跑完后的收尾：检查每日奖励、发送通知，以及可多选的关闭游戏、关闭桌面分身、关机、关闭 BetterGI。被其他计划引用时忽略 | `PuloniaPlanCompletion` | 计划内 |
+| 触发器 | 定时或快捷键，决定何时发起、为哪些账号运行 | `PuloniaTaskTrigger` | 计划内 |
+| 账号 | 一个原神游戏账号：名称、UID、服务器和可选的登录资料 | `PuloniaGenshinAccountProfile` | `accounts.json` |
+| 在哪里玩 | 本机、桌面分身或云原神，是账号的设置；每个地方各有自己的运行状态 | `GamePlace`、`PuloniaTaskState` | `instances/<地方>/` |
+| 快照 | 轮到运行时固定的任务树、有效参数和策略 | `PuloniaTaskSnapshot` | 运行记录内 |
+| 运行记录 | 一次运行的状态、在哪里执行、账号和各节点结果，结束后成为历史 | `PuloniaTaskRunRecord` | `history/` |
+| 完成记录 | 某个账号最近一次完整跑完某份路线的时间，用来推算路线 CD | `PuloniaRouteCompletion` | `accounts/<账号>/` |
+| 脚本仓库 | 一组来源明确的脚本和路线，分远程（程序同步）和本地（用户维护） | `ScriptRepositoryStore` | `ScriptResources/` |
 
-- `PuloniaOneDragonSettingsDialogViewModel.EditCommonSettings` 在 VM 中直接创建 `PuloniaOneDragonCommonSettingsDialog`。
-- `PuloniaOneDragonViewModel.ImportLegacyAsync` 仍读取全局 `ConfigService.Config`。
-- `PuloniaTaskPlanViewModel.EditNodeConfiguration` 直接创建 `PuloniaTaskNodeSettingsDialog`。
-- `PuloniaGameTaskCoordinator` 与 `TaskRunner` 的会话代码仍各有一份，合并为 `GameTaskLease` 见 [task-contract.md](../task-contract.md) 步骤 D。
-- 服务与执行层的宿主依赖：`PuloniaTaskTriggerHost` 用 WPF `Dispatcher` 在 UI 线程注册热键，`PuloniaTaskHotkeyValidator` 引用 `System.Windows.Input`；`PuloniaGameTaskCoordinator` 引用 `BetterGenshinImpact.View`（任务模式的遮罩）；`PuloniaPathingTaskExecutor` 读取 `MapPathingViewModel.PathJsonPath` 作为路线逻辑路径的根。
+## 分层
+
+依赖方向自上而下，下层不引用上层；现存例外见[技术债](roadmap.md#技术债未排期)。
+
+| 层 | 职责 | 主要类型 |
+| --- | --- | --- |
+| UI | 选择、菜单、输入和展示，不直接读写文件 | 任务计划、新一条龙两个页面，执行记录、账号两个窗口 |
+| 编辑会话 | 两个计划页面共用的文档、自动保存、撤销和运行提交 | `PuloniaPlanEditingSession`、`PuloniaTaskPlanDocumentViewModel` |
+| 运行调度（主程序） | 排队、打开和关闭游戏，把整个计划交给执行进程 | `AccountRunScheduler`、`PlanTriggerService` |
+| 应用服务 | 执行进程内的编排、快照准备、参数解析、账号、触发 | `PuloniaTaskService`、`PuloniaAccountService`、`PuloniaTaskBuilder`、`PuloniaParameterResolver`、`PuloniaTaskTriggerHost` |
+| 执行 | 取得游戏租约、核验 UID、调用执行器、切换账号 | `PuloniaLocalNodeRunner`、`PuloniaGameTaskCoordinator`、`PuloniaGenshinAccountSwitcher`、5 个执行器 |
+| 存储 | `User/Pulonia` 下的 JSON 文件、脚本仓库 | `PuloniaTaskStore`、`ScriptRepositoryStore` |
+
+## 运行流程
+
+1. **提交**：页面、定时、快捷键、命令行和接口都提交给主程序的运行调度，由它排队、打开游戏，再把整个计划交给执行进程的 `IPuloniaTaskService`。
+2. **准备**：执行进程展开分组轮次和引用，算出每个任务的有效参数，生成快照。
+3. **确定账号**：含游戏任务的运行在开始时读取游戏画面右下角的 UID，认出运行账号并占用它；有多个账号时，不是要运行的账号就先切换。
+4. **执行**：按树的顺序逐个执行。路线先判定 CD，需要游戏的任务先取得游戏租约。失败时按节点策略重试，之后停止计划、跳过本组或继续。
+5. **记录**：路线成功后先写完成记录，再写节点结果；全部结束后归档为历史。
+6. **完成后**：归档前检查每日奖励，归档后发送结束通知；关闭操作由运行调度执行：关闭游戏在这个账号做完后，关闭桌面分身、关机和关闭 BetterGI 等全部运行和独立任务结束后。手动停止、需要人工处理，或只运行计划中某个任务时，不执行关闭操作。
+
+## 关键规则
+
+**计划与参数**
+
+- 快照不可变，开始后编辑计划不影响这次运行；排队期间的修改会生效。快照不固定脚本和路线的内容，执行到时读取本机仓库的当前内容。
+- 有效参数只有一个解析实现，后面的覆盖前面的：能力默认值 → 共享设置（从计划根到任务逐层）→ 任务参数。
+- 引用计划时，外部的共享设置继续传入，但优先级低于被引用计划自己的设置；写在引用节点上的设置高于被引用计划的根设置。
+- “从此任务开始运行”是按计划当前内容重新提交，之前的任务记为跳过，不读取旧快照。
+
+**账号与在哪里玩**
+
+- 每个地方一条队列，同一队列依次执行，不同队列同时进行。主程序退出不影响后台进程已接受的运行。完整规则见[多账号、多开与多配置](../account-first.md)。
+- 同一账号同一时刻只能被一个运行占用，冲突时运行进入待处理，不排队等待。
+- 账号用游戏画面右下角的 UID 核对。只有一个账号时，读到谁就为谁执行，目录里没有的自动登记；有多个账号时，不是要运行的账号就切换，切换后核验 UID，失败就不执行。自动切换只支持本机和桌面分身里的 PC 官服窗口。
+- 读不到 UID 时，只有一个账号就为它执行，有多个就进入待处理。每个游戏节点开始前再读一次，读到另一个账号才停下。
+- 定时只由主程序检查；程序关闭时不执行，重启后按补触发规则处理。计划快捷键为眼前的游戏所属的账号运行。
+
+**路线 CD**
+
+- 路线 CD 是唯一的执行前资源限制，不单独存储，由刷新规则（计划设置）和运行账号的完成记录推算，日切按账号的服务器计算。
+- 整份路线执行成功才算完成，不核验实际拾取，也不记录部分完成。旧配置组和 JS 内部调用的路线不检查 CD。
+- 刷新规则默认按目录名识别材料或类别；识别不到的路线照常执行，并在界面上标出。
+
+**存储与资源**
+
+- 只用 JSON 文件和原子替换。运行状态只由执行它的进程写；账号进度由执行运行的进程写，在写锁内读改写；配置类文件后写者胜。
+- 密码只存在 Windows 凭据管理器。
+- 对象 ID 为“前缀 + 16 位短 ID”，目录名和文件名不含哈希或 GUID。
+- 任务用“仓库 ID + 相对路径”引用资源，不同仓库的同名资源互不替换。同步仓库后新内容立即生效；本地仓库由用户维护，程序不改动。
 
 ## 维护方式
 
-新增需求先更新[用户故事](requirements.md)并在“复杂规则 → 用户故事”表登记来源，再修改所属专题；涉及步骤范围变化时同步[路线图](roadmap.md)。基线文档只写当前事实与规则，过程记录放进 `archive/`，未实现的设计放进 `proposals/`。调研依据的代码版本见[调研依据](research.md)。
+文档只记录概念、边界、决定和进度。新增需求先更新[用户故事与边界](requirements.md)，步骤状态变化更新[进度](roadmap.md)。未实现的能力写要点，实现后删除要点，只留状态。

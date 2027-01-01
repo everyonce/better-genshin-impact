@@ -3,15 +3,12 @@ using System.Globalization;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service.Instance;
-using BetterGenshinImpact.Service.Interface;
 
 namespace BetterGenshinImpact.Service.ChildSession;
 
@@ -25,19 +22,20 @@ internal static class ChildSessionProcessLauncher
     private const int TaskRunLevelLeastPrivilege = 0;
     private const int TaskRunUseSessionId = 0x4;
 
+    /// <summary>Launch the desktop worker for a specific BetterGI account.</summary>
     internal static Task LaunchBetterGiAsync(
-        uint childSessionId, string? startupMode = null, CancellationToken cancellationToken = default)
+        uint childSessionId, string accountId, bool enableAutomation = false,
+        CancellationToken cancellationToken = default)
     {
-        // 分身实例共用同一个 config.json，启动前先写入防抖窗口内尚未落盘的配置改动
-        App.GetService<IConfigService>()?.Flush();
-
+        ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
         cancellationToken.ThrowIfCancellationRequested();
-        var startInfo = CreateBetterGiStartInfo(startupMode);
-        return LaunchElevatedAsync(
-            childSessionId,
-            startInfo.ExecutablePath,
-            startInfo.Arguments,
-            startInfo.WorkingDirectory, cancellationToken);
+        var (fileName, args) = BackgroundProcessArguments.Create(BetterGiInstanceType.ChildSession, accountId);
+
+        // Connect first. The primary opens the game separately when requested.
+        var arguments = string.Join(' ', args.Select(QuoteArgument)) +
+                        AutomationArguments(enableAutomation, ChildSessionStartupOperation.ControlEndpoint);
+        return LaunchElevatedAsync(childSessionId, fileName, arguments,
+            AppContext.BaseDirectory, cancellationToken);
     }
 
     internal static Task LaunchElevatedAsync(uint childSessionId, string executablePath)
@@ -74,37 +72,6 @@ internal static class ChildSessionProcessLauncher
                 executablePath,
                 arguments,
                 workingDirectory, cancellationToken: cancellationToken), cancellationToken);
-    }
-
-    private static ProcessLaunchInfo CreateBetterGiStartInfo(string? startupMode)
-    {
-        var currentProcessPath = Environment.ProcessPath
-            ?? throw new InvalidOperationException("Could not get the BetterGI executable path.");
-        var fullProcessPath = Path.GetFullPath(currentProcessPath);
-
-        // 通过 dotnet BetterGI.dll 启动时，计划任务也需要使用 dotnet 作为入口。
-        if (string.Equals(
-                Path.GetFileNameWithoutExtension(fullProcessPath),
-                "dotnet",
-                StringComparison.OrdinalIgnoreCase))
-        {
-            var entryAssemblyPath = Assembly.GetEntryAssembly()?.Location;
-            if (string.IsNullOrWhiteSpace(entryAssemblyPath))
-            {
-                throw new InvalidOperationException("Could not get the BetterGI entry assembly path.");
-            }
-
-            return new ProcessLaunchInfo(
-                fullProcessPath,
-                $"{QuoteArgument(Path.GetFullPath(entryAssemblyPath))} "
-                + $"{CommandLineOptions.InstanceArgument} childSession" + AutomationArguments(CommandLineOptions.Instance.AutomationMode, startupMode),
-                AppContext.BaseDirectory);
-        }
-
-        return new ProcessLaunchInfo(
-            ValidateExecutablePath(fullProcessPath),
-            $"{CommandLineOptions.InstanceArgument} childSession" + AutomationArguments(CommandLineOptions.Instance.AutomationMode, startupMode),
-            AppContext.BaseDirectory);
     }
 
     /// <summary>Omitted/manual intent preserves legacy argv; endpoint-only automation never includes the game start action.</summary>
@@ -272,9 +239,4 @@ internal static class ChildSessionProcessLauncher
             Marshal.FinalReleaseComObject(value);
         }
     }
-
-    private sealed record ProcessLaunchInfo(
-        string ExecutablePath,
-        string Arguments,
-        string WorkingDirectory);
 }

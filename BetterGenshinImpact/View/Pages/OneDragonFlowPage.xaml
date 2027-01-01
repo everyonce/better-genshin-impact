@@ -24,13 +24,7 @@
              FontFamily="{StaticResource TextThemeFontFamily}"
              Foreground="{DynamicResource TextFillColorPrimaryBrush}"
              mc:Ignorable="d">
-    <UserControl.Resources><ResourceDictionary><ResourceDictionary.MergedDictionaries><ResourceDictionary Source="/BetterGI;component/View/Controls/Resin/ResinUsageResources.xaml" /></ResourceDictionary.MergedDictionaries></ResourceDictionary></UserControl.Resources>
-
-    <b:Interaction.Triggers>
-        <b:EventTrigger EventName="Loaded">
-            <b:InvokeCommandAction Command="{Binding LoadedCommand}" CommandParameter="{Binding}" />
-        </b:EventTrigger>
-    </b:Interaction.Triggers>
+    <UserControl.Resources><ResourceDictionary><ResourceDictionary.MergedDictionaries><ResourceDictionary Source="/BetterGI;component/View/Controls/Resin/ResinUsageResources.xaml" /><ResourceDictionary Source="/BetterGI;component/View/Controls/DomainSourceResources.xaml" /></ResourceDictionary.MergedDictionaries></ResourceDictionary></UserControl.Resources>
 
     <Grid Margin="22,16,8,12">
         <Grid.ColumnDefinitions>
@@ -41,6 +35,9 @@
         <!--  左侧任务列表  -->
        <DockPanel Grid.Column="0"
                   ContextMenuOpening="DockPanel_ContextMenuOpening">
+           <b:Interaction.Behaviors>
+               <behavior:ContextMenuClickBehavior />
+           </b:Interaction.Behaviors>
            <DockPanel.ContextMenu>
                <ContextMenu>
                    <MenuItem Command="{Binding AddTaskGroupCommand}" Header="{i18n:T 新增配置}" />
@@ -85,7 +82,7 @@
             Icon="{ui:SymbolIcon Add24}"
             x:Name="AddTaskGroupButton"
             Click="AddTaskGroupButton_Click" />
-
+            
         <!-- 添加配置组弹窗 -->
         <Popup x:Name="AddConfigGroupPopup"
                Placement="Absolute"
@@ -104,27 +101,27 @@
                                FontWeight="Bold"
                                Margin="0,0,0,12"
                                HorizontalAlignment="Center"/>
-
+                    
                     <ScrollViewer MaxHeight="250" VerticalScrollBarVisibility="Auto">
                         <ItemsControl x:Name="ScriptGroupItemsControl">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <CheckBox Content="{i18n:TB Name}"
+                                    <CheckBox Content="{i18n:TB Name, TranslatableNames={x:Static pages:OneDragonFlowViewModel.BuiltInTaskNames}}"
                                               Tag="{Binding}"
                                               Margin="0,2"/>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                     </ScrollViewer>
-
-                    <StackPanel Orientation="Horizontal"
-                                HorizontalAlignment="Center"
+                    
+                    <StackPanel Orientation="Horizontal" 
+                                HorizontalAlignment="Center" 
                                 Margin="0,12,0,0">
-                        <Button Content="{i18n:T 确认}"
-                                Width="70"
+                        <Button Content="{i18n:T 确认}" 
+                                Width="70" 
                                 Margin="0,0,10,0"
                                 Click="ConfirmButton_Click"/>
-                        <Button Content="{i18n:T 取消}"
+                        <Button Content="{i18n:T 取消}" 
                                 Width="70"
                                 Click="CancelButton_Click"/>
                     </StackPanel>
@@ -173,10 +170,10 @@
                                                      Margin="10,0,10,0"
                                                      Fill="{Binding StatusColor}"
                                                      IsHitTestVisible="False" />
-                                            <TextBlock Grid.Column="2"
+                                            <TextBlock x:Name="TaskNameText" Grid.Column="2"
                                                        VerticalAlignment="Center"
                                                        IsHitTestVisible="False"
-                                                       Text="{i18n:TB Name}" MinWidth="100" TextWrapping="Wrap">
+                                                       Text="{i18n:TB Name, TranslatableNames={x:Static pages:OneDragonFlowViewModel.BuiltInTaskNames}}" MinWidth="100" TextWrapping="Wrap">
                                                 <TextBlock.Style>
                                                     <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
                                                         <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
@@ -188,8 +185,8 @@
                                                     </Style>
                                                 </TextBlock.Style>
                                             </TextBlock>
-
-
+                                            
+                                            
                                             <ui:ToggleSwitch Grid.Column="3" IsChecked="{Binding IsEnabled, Mode=TwoWay}" />
                                         </Grid>
                                     </ui:Card>
@@ -301,15 +298,19 @@
                            FontSize="16"
                            FontWeight="Bold"
                            VerticalAlignment="Center"
-                           Text="{i18n:T 配置}"
+                           Text="{i18n:T 配置}" 
                            x:Name="ConfigListGrid"/>
                 <ComboBox Grid.Column="1"
                           MinWidth="200"
                           Height="34"
                           Margin="10,0,10,0"
-                          i18n:OptionDisplay.Path="Name"
                           ItemsSource="{Binding ConfigList}"
                           SelectedItem="{Binding SelectedConfig, Mode=TwoWay}">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{i18n:TB Name, TranslatableNames={x:Static pages:OneDragonFlowViewModel.BuiltInConfigNames}}" />
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
                     <b:Interaction.Triggers>
                         <b:EventTrigger EventName="SelectionChanged">
                             <b:InvokeCommandAction Command="{Binding ConfigDropDownChangedCommand}"
@@ -343,7 +344,7 @@
                                FontSize="14"
                                Foreground="{DynamicResource SystemAccentColorPrimaryBrush}"
                                Text="{i18n:T 合成树脂}" />
-
+                    
                     <ui:CardControl Margin="0,0,0,12" Icon="{ui:SymbolIcon WeatherMoon24}">
 
                         <ui:CardControl.Header>
@@ -373,17 +374,17 @@
                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                               Text="{i18n:T 指定地区合成树脂}"
                                               TextWrapping="Wrap" />
-                                <ComboBox i18n:OptionDisplay.Path=""
+                                <ComboBox 
                                     Grid.Row="0"
                                     Grid.Column="1"
-                                    Grid.RowSpan="2"
+                                    Grid.RowSpan="2" 
                                           Margin="18,0,0,0"
                                           Width="Auto"
                                           HorizontalContentAlignment="Center"
                                           HorizontalAlignment="Left"
                                           SelectedItem="{Binding SelectedConfig.CraftingBenchCountry, Mode=TwoWay}"
-                                          ItemsSource="{Binding CraftingBenchCountry}" />
-
+                                          ItemsSource="{Binding CraftingBenchCountry}" i18n:OptionDisplay.Path="" />
+                                
                                 <ui:TextBlock Grid.Row="0"
                                               Grid.Column="2"
                                               Width="Auto"
@@ -402,17 +403,17 @@
                                               TextWrapping="Wrap" />
                                 <TextBox Grid.Row="0"
                                          Grid.Column="3"
-                                         Grid.RowSpan="2"
-                                         Margin="8,0,0,0"
+                                         Grid.RowSpan="2" 
+                                         Margin="8,0,0,0" 
                                          Width="Auto"
                                          HorizontalContentAlignment="Center"
                                          Text="{Binding SelectedConfig.MinResinToKeep, Mode=TwoWay, TargetNullValue=-1}"
                                          Height="{Binding ElementName=combinedTextBlocks, Path=ActualHeight}"/>
 
-
+                                
                             </Grid>
                         </ui:CardControl.Header>
-
+                        
                     </ui:CardControl>
 
 
@@ -426,7 +427,7 @@
                                    FontSize="11"
                                    Text="{i18n:T （此处未覆盖的配置可在 独立任务-自动秘境 中配置）}" />
                     </StackPanel>
-
+ 
 
                     <ui:CardExpander Margin="0,0,0,12" ContentPadding="0">
                         <ui:CardExpander.Icon>
@@ -492,7 +493,40 @@
                                             TextWrapping="Wrap" />
                             </Grid>
 
+                            <!--  秘境来源：跟随培养计划仍保存为秘境名的提升指南选项值；切回指定秘境时秘境为空，需要重新选择  -->
                             <Grid Margin="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0"
+                                            Margin="0,0,16,0"
+                                            VerticalAlignment="Center">
+                                    <ui:TextBlock FontTypography="Body"
+                                                  Text="{i18n:T 秘境来源}"
+                                                  TextWrapping="Wrap" />
+                                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                                  Text="{i18n:T 跟随培养计划时按提升指南选择秘境，设置见下方“培养计划刷取设置”}"
+                                                  TextWrapping="Wrap" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1"
+                                            Margin="0,0,36,0"
+                                            VerticalAlignment="Center"
+                                            Orientation="Horizontal">
+                                    <RadioButton Margin="0"
+                                                 Content="{i18n:T 跟随培养计划}"
+                                                 IsChecked="{Binding SelectedConfig.DomainName, Mode=TwoWay, Converter={StaticResource TrainingPlanSourceConverter}}"
+                                                 Style="{StaticResource DomainSourceRadio}" />
+                                    <RadioButton x:Name="DailyManualDomainRadio"
+                                                 Content="{i18n:T 指定秘境}"
+                                                 IsChecked="{Binding SelectedConfig.DomainName, Mode=TwoWay, Converter={StaticResource ManualDomainSourceConverter}}"
+                                                 Style="{StaticResource DomainSourceRadio}" />
+                                </StackPanel>
+                            </Grid>
+
+                            <!--  指定秘境：只列出秘境的选择框与周日奖励序号  -->
+                            <Grid Margin="16"
+                                  Visibility="{Binding IsChecked, ElementName=DailyManualDomainRadio, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="*" />
@@ -520,7 +554,7 @@
                                 <vio:CascadingComboBox Grid.Row="0"
                                           Grid.RowSpan="2"
                                           Grid.Column="1"
-                                          Width="100"
+                                          Width="200"
                                           HorizontalAlignment="Left"
                                           Margin="10,0,10,0"
                                           behavior:DomainCascadingComboBoxBehavior.ClearValue="{Binding SelectedConfig.DomainName, Mode=TwoWay}"
@@ -543,16 +577,16 @@
                                               Text="{i18n:T 选择序号}"
                                               Width="Auto"
                                               TextWrapping="Wrap" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                                <ComboBox Grid.Row="0"
                                           Grid.Column="3"
                                           Grid.RowSpan="2"
                                           MinWidth="60"
                                           Margin="0,0,36,0"
                                           Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                           HorizontalContentAlignment="Center"
-                                          HorizontalAlignment="Stretch"
+                                          HorizontalAlignment="Stretch" 
                                           ItemsSource="{Binding SundayEverySelectedValueList}"
-                                          SelectedItem="{Binding SelectedConfig.SundayEverySelectedValue, Mode=TwoWay}">
+                                          SelectedItem="{Binding SelectedConfig.SundayEverySelectedValue, Mode=TwoWay}" i18n:OptionDisplay.Path="">
                                 </ComboBox>
 
                             </Grid>
@@ -576,7 +610,7 @@
                                               TextWrapping="Wrap" />
                                 <ui:TextBlock Grid.Row="1"
                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                              Text="{i18n:T 仅在选择“自动选择-提升指南”时启用}"
+                                              Text="{i18n:T 秘境来源为跟随培养计划时生效，与独立任务页的自动秘境共用}"
                                               TextWrapping="Wrap" />
                             </Grid>
                         </ui:CardExpander.Header>
@@ -609,7 +643,9 @@
 
                             <Separator Margin="16,0" BorderThickness="0,1,0,0" />
 
-                            <StackPanel Margin="16">
+                            <!--  刷取偏好与备选秘境只在自动计算次数时使用  -->
+                            <StackPanel Margin="16"
+                                        IsEnabled="{Binding Config.AutoDomainConfig.TrainingGuideCalculateRunsEnabled, Mode=OneWay}">
                                 <ui:TextBlock FontTypography="Body"
                                               Text="{i18n:T 刷取偏好}"
                                               TextWrapping="Wrap" />
@@ -623,7 +659,8 @@
 
                             <Separator Margin="16,0" BorderThickness="0,1,0,0" />
 
-                            <StackPanel Margin="16">
+                            <StackPanel Margin="16"
+                                        IsEnabled="{Binding Config.AutoDomainConfig.TrainingGuideCalculateRunsEnabled, Mode=OneWay}">
                                 <ui:TextBlock FontTypography="Body"
                                               Text="{i18n:T 备选秘境}"
                                               TextWrapping="Wrap" />
@@ -693,9 +730,9 @@
                             </Grid>
                         </ui:CardExpander.Header>
                         <StackPanel>
-
-
-
+                            
+                                
+                     
                                 <ui:TextBlock Grid.Row="0"
                                               Grid.Column="0"
                                                 Margin="0,20,0,0"
@@ -703,7 +740,7 @@
                                               FontTypography="Body"
                                               FontSize="12"
                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                              Text="{i18n:T 周期始于凌晨 4:00 ，如周一 4:00 至周二 3:59 刷取周一秘境}"
+                                              Text="{i18n:T 周期始于凌晨 4:00 ，如周一 4:00 至周二 3:59 刷取周一秘境}" 
                                               TextWrapping="Wrap">
                                 </ui:TextBlock>
 
@@ -711,6 +748,7 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="56" />
                                     <ColumnDefinition Width="2*" />
+                                    <ColumnDefinition Width="72" />
                                     <ColumnDefinition Width="3*" />
                                     <ColumnDefinition Width="80" />
                                 </Grid.ColumnDefinitions>
@@ -724,12 +762,17 @@
                                               HorizontalAlignment="Center"
                                               Text="{i18n:T 队伍}"
                                               TextAlignment="Center" />
+                                <!--  勾选后该行跟随培养计划，秘境与奖励不生效；取消勾选回到“留空使用默认”  -->
                                 <ui:TextBlock Grid.Column="2"
+                                              Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                              Text="{i18n:T 培养计划}"
+                                              TextAlignment="Center" />
+                                <ui:TextBlock Grid.Column="3"
                                               Margin="8,0,8,0"
                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                               Text="{i18n:T 秘境}"
                                               TextAlignment="Center" />
-                                <ui:TextBlock Grid.Column="3"
+                                <ui:TextBlock Grid.Column="4"
                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                               Text="{i18n:T 奖励}"
                                               TextAlignment="Center" />
@@ -739,6 +782,7 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="56" />
                                     <ColumnDefinition Width="2*" />
+                                    <ColumnDefinition Width="72" />
                                     <ColumnDefinition Width="3*" />
                                     <ColumnDefinition Width="80" />
                                 </Grid.ColumnDefinitions>
@@ -753,25 +797,43 @@
                                             TextAlignment="Center"
                                             TextWrapping="Wrap"
                                             PlaceholderText="{i18n:T 留空则不切换队伍}" />
-                                <vio:CascadingComboBox Grid.Column="2"
+                                <CheckBox x:Name="WeeklyDefaultTrainingPlanCheckBox"
+                                          Grid.Column="2"
+                                          MinWidth="0"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          IsChecked="{Binding SelectedConfig.DomainName, Mode=TwoWay, Converter={StaticResource TrainingPlanCheckConverter}}"
+                                          ToolTip="{i18n:T 跟随培养计划}" />
+                                <vio:CascadingComboBox Grid.Column="3"
                                           MinWidth="0"
                                           Margin="8,0,8,0"
                                           HorizontalAlignment="Stretch"
+                                          Visibility="{Binding IsChecked, ElementName=WeeklyDefaultTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource BooleanToVisibilityRevertConverter}}"
                                           behavior:DomainCascadingComboBoxBehavior.ClearValue="{Binding SelectedConfig.DomainName, Mode=TwoWay}"
                                           behavior:DomainCascadingComboBoxBehavior.UseFullLabelsWhenOpen="True"
                                           ItemsSource="{x:Static helpers:DomainCascadingItems.Items}"
                                           SelectedCascadingItem="{Binding SelectedConfig.DomainName, Mode=TwoWay, Converter={StaticResource DomainNameConverter}}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Column="3"
+                                <ui:TextBox Grid.Column="3"
+                                            MinWidth="0"
+                                            Margin="8,0,8,0"
+                                            IsEnabled="False"
+                                            IsReadOnly="True"
+                                            Text="{i18n:T 跟随培养计划}"
+                                            TextAlignment="Center"
+                                            Visibility="{Binding IsChecked, ElementName=WeeklyDefaultTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                                <ComboBox Grid.Column="4"
                                           MinWidth="56"
                                           HorizontalContentAlignment="Center"
+                                          IsEnabled="{Binding IsChecked, ElementName=WeeklyDefaultTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource InverseBooleanConverter}}"
                                           ItemsSource="{Binding SundaySelectedValueList}"
-                                          SelectedItem="{Binding SelectedConfig.SundayWeeklySelectedValue, Mode=TwoWay}" />
+                                          SelectedItem="{Binding SelectedConfig.SundayWeeklySelectedValue, Mode=TwoWay}" i18n:OptionDisplay.Path="" />
                             </Grid>
-
+                           
                             <Grid Margin="20,16,20,16">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="56" />
                                     <ColumnDefinition Width="2*" />
+                                    <ColumnDefinition Width="72" />
                                     <ColumnDefinition Width="3*" />
                                     <ColumnDefinition Width="80" />
                                 </Grid.ColumnDefinitions>
@@ -789,26 +851,44 @@
                                             VerticalAlignment="Center"
                                             TextAlignment="Center"
                                             PlaceholderText="{i18n:T 留空使用默认队伍}" />
-                                <vio:CascadingComboBox Grid.Row="0"
+                                <CheckBox x:Name="MondayTrainingPlanCheckBox"
                                           Grid.Column="2"
+                                          MinWidth="0"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          IsChecked="{Binding SelectedConfig.MondayDomainName, Mode=TwoWay, Converter={StaticResource TrainingPlanCheckConverter}}"
+                                          ToolTip="{i18n:T 跟随培养计划}" />
+                                <vio:CascadingComboBox Grid.Row="0"
+                                          Grid.Column="3"
                                           MinWidth="0"
                                           Margin="8,0,8,0"
                                           HorizontalAlignment="Stretch"
+                                          Visibility="{Binding IsChecked, ElementName=MondayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource BooleanToVisibilityRevertConverter}}"
                                           behavior:DomainCascadingComboBoxBehavior.ClearValue="{Binding SelectedConfig.MondayDomainName, Mode=TwoWay}"
                                           behavior:DomainCascadingComboBoxBehavior.UseFullLabelsWhenOpen="True"
                                           ItemsSource="{x:Static helpers:DomainCascadingItems.Items}"
                                           SelectedCascadingItem="{Binding SelectedConfig.MondayDomainName, Mode=TwoWay, Converter={StaticResource DomainNameConverter}}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
-                                          Grid.Column="3"
+                                <ui:TextBox Grid.Column="3"
+                                            MinWidth="0"
+                                            Margin="8,0,8,0"
+                                            IsEnabled="False"
+                                            IsReadOnly="True"
+                                            Text="{i18n:T 跟随培养计划}"
+                                            TextAlignment="Center"
+                                            Visibility="{Binding IsChecked, ElementName=MondayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                                <ComboBox Grid.Row="0"
+                                          Grid.Column="4"
                                           MinWidth="56"
                                           HorizontalContentAlignment="Center"
+                                          IsEnabled="{Binding IsChecked, ElementName=MondayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource InverseBooleanConverter}}"
                                           ItemsSource="{Binding SundaySelectedValueList}"
-                                          SelectedItem="{Binding SelectedConfig.MondaySelectedValue, Mode=TwoWay}" />
+                                          SelectedItem="{Binding SelectedConfig.MondaySelectedValue, Mode=TwoWay}" i18n:OptionDisplay.Path="" />
                             </Grid>
                             <Grid Margin="20,16,20,16">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="56" />
                                     <ColumnDefinition Width="2*" />
+                                    <ColumnDefinition Width="72" />
                                     <ColumnDefinition Width="3*" />
                                     <ColumnDefinition Width="80" />
                                 </Grid.ColumnDefinitions>
@@ -827,26 +907,44 @@
                                             VerticalAlignment="Center"
                                             TextAlignment="Center"
                                             PlaceholderText="{i18n:T 留空使用默认队伍}" />
-                                <vio:CascadingComboBox Grid.Row="0"
+                                <CheckBox x:Name="TuesdayTrainingPlanCheckBox"
                                           Grid.Column="2"
+                                          MinWidth="0"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          IsChecked="{Binding SelectedConfig.TuesdayDomainName, Mode=TwoWay, Converter={StaticResource TrainingPlanCheckConverter}}"
+                                          ToolTip="{i18n:T 跟随培养计划}" />
+                                <vio:CascadingComboBox Grid.Row="0"
+                                          Grid.Column="3"
                                           MinWidth="0"
                                           Margin="8,0,8,0"
                                           HorizontalAlignment="Stretch"
+                                          Visibility="{Binding IsChecked, ElementName=TuesdayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource BooleanToVisibilityRevertConverter}}"
                                           behavior:DomainCascadingComboBoxBehavior.ClearValue="{Binding SelectedConfig.TuesdayDomainName, Mode=TwoWay}"
                                           behavior:DomainCascadingComboBoxBehavior.UseFullLabelsWhenOpen="True"
                                           ItemsSource="{x:Static helpers:DomainCascadingItems.Items}"
                                           SelectedCascadingItem="{Binding SelectedConfig.TuesdayDomainName, Mode=TwoWay, Converter={StaticResource DomainNameConverter}}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
-                                          Grid.Column="3"
+                                <ui:TextBox Grid.Column="3"
+                                            MinWidth="0"
+                                            Margin="8,0,8,0"
+                                            IsEnabled="False"
+                                            IsReadOnly="True"
+                                            Text="{i18n:T 跟随培养计划}"
+                                            TextAlignment="Center"
+                                            Visibility="{Binding IsChecked, ElementName=TuesdayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                                <ComboBox Grid.Row="0"
+                                          Grid.Column="4"
                                           MinWidth="56"
                                           HorizontalContentAlignment="Center"
+                                          IsEnabled="{Binding IsChecked, ElementName=TuesdayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource InverseBooleanConverter}}"
                                           ItemsSource="{Binding SundaySelectedValueList}"
-                                          SelectedItem="{Binding SelectedConfig.TuesdaySelectedValue, Mode=TwoWay}" />
+                                          SelectedItem="{Binding SelectedConfig.TuesdaySelectedValue, Mode=TwoWay}" i18n:OptionDisplay.Path="" />
                             </Grid>
                             <Grid Margin="20,16,20,16">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="56" />
                                     <ColumnDefinition Width="2*" />
+                                    <ColumnDefinition Width="72" />
                                     <ColumnDefinition Width="3*" />
                                     <ColumnDefinition Width="80" />
                                 </Grid.ColumnDefinitions>
@@ -864,27 +962,45 @@
                                             VerticalAlignment="Center"
                                             TextAlignment="Center"
                                             PlaceholderText="{i18n:T 留空使用默认队伍}" />
-                                <vio:CascadingComboBox Grid.Row="0"
+                                <CheckBox x:Name="WednesdayTrainingPlanCheckBox"
                                           Grid.Column="2"
+                                          MinWidth="0"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          IsChecked="{Binding SelectedConfig.WednesdayDomainName, Mode=TwoWay, Converter={StaticResource TrainingPlanCheckConverter}}"
+                                          ToolTip="{i18n:T 跟随培养计划}" />
+                                <vio:CascadingComboBox Grid.Row="0"
+                                          Grid.Column="3"
                                           MinWidth="0"
                                           Margin="8,0,8,0"
                                           HorizontalAlignment="Stretch"
+                                          Visibility="{Binding IsChecked, ElementName=WednesdayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource BooleanToVisibilityRevertConverter}}"
                                           behavior:DomainCascadingComboBoxBehavior.ClearValue="{Binding SelectedConfig.WednesdayDomainName, Mode=TwoWay}"
                                           behavior:DomainCascadingComboBoxBehavior.UseFullLabelsWhenOpen="True"
                                           ItemsSource="{x:Static helpers:DomainCascadingItems.Items}"
                                           SelectedCascadingItem="{Binding SelectedConfig.WednesdayDomainName, Mode=TwoWay, Converter={StaticResource DomainNameConverter}}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
-                                          Grid.Column="3"
+                                <ui:TextBox Grid.Column="3"
+                                            MinWidth="0"
+                                            Margin="8,0,8,0"
+                                            IsEnabled="False"
+                                            IsReadOnly="True"
+                                            Text="{i18n:T 跟随培养计划}"
+                                            TextAlignment="Center"
+                                            Visibility="{Binding IsChecked, ElementName=WednesdayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                                <ComboBox Grid.Row="0"
+                                          Grid.Column="4"
                                           MinWidth="56"
                                           HorizontalContentAlignment="Center"
+                                          IsEnabled="{Binding IsChecked, ElementName=WednesdayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource InverseBooleanConverter}}"
                                           ItemsSource="{Binding SundaySelectedValueList}"
-                                          SelectedItem="{Binding SelectedConfig.WednesdaySelectedValue, Mode=TwoWay}" />
+                                          SelectedItem="{Binding SelectedConfig.WednesdaySelectedValue, Mode=TwoWay}" i18n:OptionDisplay.Path="" />
 
                             </Grid>
                             <Grid Margin="20,16,20,16">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="56" />
                                     <ColumnDefinition Width="2*" />
+                                    <ColumnDefinition Width="72" />
                                     <ColumnDefinition Width="3*" />
                                     <ColumnDefinition Width="80" />
                                 </Grid.ColumnDefinitions>
@@ -902,27 +1018,45 @@
                                             VerticalAlignment="Center"
                                             TextAlignment="Center"
                                             PlaceholderText="{i18n:T 留空使用默认队伍}" />
-                                <vio:CascadingComboBox Grid.Row="0"
+                                <CheckBox x:Name="ThursdayTrainingPlanCheckBox"
                                           Grid.Column="2"
+                                          MinWidth="0"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          IsChecked="{Binding SelectedConfig.ThursdayDomainName, Mode=TwoWay, Converter={StaticResource TrainingPlanCheckConverter}}"
+                                          ToolTip="{i18n:T 跟随培养计划}" />
+                                <vio:CascadingComboBox Grid.Row="0"
+                                          Grid.Column="3"
                                           MinWidth="0"
                                           Margin="8,0,8,0"
                                           HorizontalAlignment="Stretch"
+                                          Visibility="{Binding IsChecked, ElementName=ThursdayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource BooleanToVisibilityRevertConverter}}"
                                           behavior:DomainCascadingComboBoxBehavior.ClearValue="{Binding SelectedConfig.ThursdayDomainName, Mode=TwoWay}"
                                           behavior:DomainCascadingComboBoxBehavior.UseFullLabelsWhenOpen="True"
                                           ItemsSource="{x:Static helpers:DomainCascadingItems.Items}"
                                           SelectedCascadingItem="{Binding SelectedConfig.ThursdayDomainName, Mode=TwoWay, Converter={StaticResource DomainNameConverter}}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
-                                          Grid.Column="3"
+                                <ui:TextBox Grid.Column="3"
+                                            MinWidth="0"
+                                            Margin="8,0,8,0"
+                                            IsEnabled="False"
+                                            IsReadOnly="True"
+                                            Text="{i18n:T 跟随培养计划}"
+                                            TextAlignment="Center"
+                                            Visibility="{Binding IsChecked, ElementName=ThursdayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                                <ComboBox Grid.Row="0"
+                                          Grid.Column="4"
                                           MinWidth="56"
                                           HorizontalContentAlignment="Center"
+                                          IsEnabled="{Binding IsChecked, ElementName=ThursdayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource InverseBooleanConverter}}"
                                           ItemsSource="{Binding SundaySelectedValueList}"
-                                          SelectedItem="{Binding SelectedConfig.ThursdaySelectedValue, Mode=TwoWay}" />
+                                          SelectedItem="{Binding SelectedConfig.ThursdaySelectedValue, Mode=TwoWay}" i18n:OptionDisplay.Path="" />
 
                             </Grid>
                             <Grid Margin="20,16,20,16">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="56" />
                                     <ColumnDefinition Width="2*" />
+                                    <ColumnDefinition Width="72" />
                                     <ColumnDefinition Width="3*" />
                                     <ColumnDefinition Width="80" />
                                 </Grid.ColumnDefinitions>
@@ -940,21 +1074,38 @@
                                             VerticalAlignment="Center"
                                             TextAlignment="Center"
                                             PlaceholderText="{i18n:T 留空使用默认队伍}" />
-                                <vio:CascadingComboBox Grid.Row="0"
+                                <CheckBox x:Name="FridayTrainingPlanCheckBox"
                                           Grid.Column="2"
+                                          MinWidth="0"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          IsChecked="{Binding SelectedConfig.FridayDomainName, Mode=TwoWay, Converter={StaticResource TrainingPlanCheckConverter}}"
+                                          ToolTip="{i18n:T 跟随培养计划}" />
+                                <vio:CascadingComboBox Grid.Row="0"
+                                          Grid.Column="3"
                                           MinWidth="0"
                                           Margin="8,0,8,0"
                                           HorizontalAlignment="Stretch"
+                                          Visibility="{Binding IsChecked, ElementName=FridayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource BooleanToVisibilityRevertConverter}}"
                                           behavior:DomainCascadingComboBoxBehavior.ClearValue="{Binding SelectedConfig.FridayDomainName, Mode=TwoWay}"
                                           behavior:DomainCascadingComboBoxBehavior.UseFullLabelsWhenOpen="True"
                                           ItemsSource="{x:Static helpers:DomainCascadingItems.Items}"
                                           SelectedCascadingItem="{Binding SelectedConfig.FridayDomainName, Mode=TwoWay, Converter={StaticResource DomainNameConverter}}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
-                                          Grid.Column="3"
+                                <ui:TextBox Grid.Column="3"
+                                            MinWidth="0"
+                                            Margin="8,0,8,0"
+                                            IsEnabled="False"
+                                            IsReadOnly="True"
+                                            Text="{i18n:T 跟随培养计划}"
+                                            TextAlignment="Center"
+                                            Visibility="{Binding IsChecked, ElementName=FridayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                                <ComboBox Grid.Row="0"
+                                          Grid.Column="4"
                                           MinWidth="56"
                                           HorizontalContentAlignment="Center"
+                                          IsEnabled="{Binding IsChecked, ElementName=FridayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource InverseBooleanConverter}}"
                                           ItemsSource="{Binding SundaySelectedValueList}"
-                                          SelectedItem="{Binding SelectedConfig.FridaySelectedValue, Mode=TwoWay}" />
+                                          SelectedItem="{Binding SelectedConfig.FridaySelectedValue, Mode=TwoWay}" i18n:OptionDisplay.Path="" />
 
 
                             </Grid>
@@ -962,6 +1113,7 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="56" />
                                     <ColumnDefinition Width="2*" />
+                                    <ColumnDefinition Width="72" />
                                     <ColumnDefinition Width="3*" />
                                     <ColumnDefinition Width="80" />
                                 </Grid.ColumnDefinitions>
@@ -979,27 +1131,45 @@
                                             VerticalAlignment="Center"
                                             TextAlignment="Center"
                                             PlaceholderText="{i18n:T 留空使用默认队伍}" />
-                                <vio:CascadingComboBox Grid.Row="0"
+                                <CheckBox x:Name="SaturdayTrainingPlanCheckBox"
                                           Grid.Column="2"
+                                          MinWidth="0"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          IsChecked="{Binding SelectedConfig.SaturdayDomainName, Mode=TwoWay, Converter={StaticResource TrainingPlanCheckConverter}}"
+                                          ToolTip="{i18n:T 跟随培养计划}" />
+                                <vio:CascadingComboBox Grid.Row="0"
+                                          Grid.Column="3"
                                           MinWidth="0"
                                           Margin="8,0,8,0"
                                           HorizontalAlignment="Stretch"
+                                          Visibility="{Binding IsChecked, ElementName=SaturdayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource BooleanToVisibilityRevertConverter}}"
                                           behavior:DomainCascadingComboBoxBehavior.ClearValue="{Binding SelectedConfig.SaturdayDomainName, Mode=TwoWay}"
                                           behavior:DomainCascadingComboBoxBehavior.UseFullLabelsWhenOpen="True"
                                           ItemsSource="{x:Static helpers:DomainCascadingItems.Items}"
                                           SelectedCascadingItem="{Binding SelectedConfig.SaturdayDomainName, Mode=TwoWay, Converter={StaticResource DomainNameConverter}}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
-                                          Grid.Column="3"
+                                <ui:TextBox Grid.Column="3"
+                                            MinWidth="0"
+                                            Margin="8,0,8,0"
+                                            IsEnabled="False"
+                                            IsReadOnly="True"
+                                            Text="{i18n:T 跟随培养计划}"
+                                            TextAlignment="Center"
+                                            Visibility="{Binding IsChecked, ElementName=SaturdayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                                <ComboBox Grid.Row="0"
+                                          Grid.Column="4"
                                           MinWidth="56"
                                           HorizontalContentAlignment="Center"
+                                          IsEnabled="{Binding IsChecked, ElementName=SaturdayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource InverseBooleanConverter}}"
                                           ItemsSource="{Binding SundaySelectedValueList}"
-                                          SelectedItem="{Binding SelectedConfig.SaturdaySelectedValue, Mode=TwoWay}" />
+                                          SelectedItem="{Binding SelectedConfig.SaturdaySelectedValue, Mode=TwoWay}" i18n:OptionDisplay.Path="" />
 
                             </Grid>
                             <Grid Margin="20,16,20,16">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="56" />
                                     <ColumnDefinition Width="2*" />
+                                    <ColumnDefinition Width="72" />
                                     <ColumnDefinition Width="3*" />
                                     <ColumnDefinition Width="80" />
                                 </Grid.ColumnDefinitions>
@@ -1017,22 +1187,39 @@
                                             VerticalAlignment="Center"
                                             TextAlignment="Center"
                                             PlaceholderText="{i18n:T 留空使用默认队伍}" />
-                                <vio:CascadingComboBox Grid.Row="0"
+                                <CheckBox x:Name="SundayTrainingPlanCheckBox"
                                           Grid.Column="2"
+                                          MinWidth="0"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          IsChecked="{Binding SelectedConfig.SundayDomainName, Mode=TwoWay, Converter={StaticResource TrainingPlanCheckConverter}}"
+                                          ToolTip="{i18n:T 跟随培养计划}" />
+                                <vio:CascadingComboBox Grid.Row="0"
+                                          Grid.Column="3"
                                           MinWidth="0"
                                           Margin="8,0,8,0"
                                           HorizontalAlignment="Stretch"
+                                          Visibility="{Binding IsChecked, ElementName=SundayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource BooleanToVisibilityRevertConverter}}"
                                           behavior:DomainCascadingComboBoxBehavior.ClearValue="{Binding SelectedConfig.SundayDomainName, Mode=TwoWay}"
                                           behavior:DomainCascadingComboBoxBehavior.UseFullLabelsWhenOpen="True"
                                           ItemsSource="{x:Static helpers:DomainCascadingItems.Items}"
                                           SelectedCascadingItem="{Binding SelectedConfig.SundayDomainName, Mode=TwoWay, Converter={StaticResource DomainNameConverter}}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
-                                          Grid.Column="3"
+                                <ui:TextBox Grid.Column="3"
+                                            MinWidth="0"
+                                            Margin="8,0,8,0"
+                                            IsEnabled="False"
+                                            IsReadOnly="True"
+                                            Text="{i18n:T 跟随培养计划}"
+                                            TextAlignment="Center"
+                                            Visibility="{Binding IsChecked, ElementName=SundayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                                <ComboBox Grid.Row="0"
+                                          Grid.Column="4"
                                           MinWidth="56"
                                           HorizontalContentAlignment="Center"
                                           VerticalAlignment="Center"
+                                          IsEnabled="{Binding IsChecked, ElementName=SundayTrainingPlanCheckBox, Mode=OneWay, Converter={StaticResource InverseBooleanConverter}}"
                                           ItemsSource="{Binding SundaySelectedValueList}"
-                                          SelectedItem="{Binding SelectedConfig.SundaySelectedValue, Mode=TwoWay}" />
+                                          SelectedItem="{Binding SelectedConfig.SundaySelectedValue, Mode=TwoWay}" i18n:OptionDisplay.Path="" />
                             </Grid>
                         </StackPanel>
                     </ui:CardExpander>
@@ -1079,11 +1266,11 @@
                             </Grid>
                         </ui:CardControl.Header>
                         <StackPanel Orientation="Horizontal">
-                            <ComboBox i18n:OptionDisplay.Path=""
+                            <ComboBox
                                 Width="60"
                                 Margin="0,0,10,0"
                                 ItemsSource="{Binding  Source={x:Static pages:TaskSettingsPageViewModel.ArtifactSalvageStarList}}"
-                                SelectedItem="{Binding Config.AutoArtifactSalvageConfig.MaxArtifactStar, Mode=TwoWay}">
+                                SelectedItem="{Binding Config.AutoArtifactSalvageConfig.MaxArtifactStar, Mode=TwoWay}" i18n:OptionDisplay.Path="">
                             </ComboBox>
                             <ui:ToggleSwitch
                                 Margin="0,0,36,0"
@@ -1109,7 +1296,7 @@
                                 <ui:TextBlock Grid.Row="1"
                                               Grid.Column="0"
                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                              Text="{i18n:T 每轮领取后识别奖励名称与数量，测试功能，如有问题请提交截图反馈}"
+                                              Text="{i18n:T 每轮领取后识别奖励名称与数量，随通知发送明细，任务结束发送汇总。测试功能，如有问题请提交截图反馈}"
                                               TextWrapping="Wrap" />
                             </Grid>
                         </ui:CardControl.Header>
@@ -1653,15 +1840,15 @@
                                           Content="{i18n:T 周一}"
                                           Margin="0,0,12,8"
                                           IsChecked="{Binding SelectedConfig.LeyLineRunMonday, Mode=TwoWay}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="3"
+                                <ComboBox Grid.Row="3"
                                           Grid.Column="2"
                                           Margin="0,0,12,8"
-                                          ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropTypeListWithEmpty}}"
+                                          ItemTemplate="{StaticResource LeyLineTypeTemplate}" ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropTypeListWithEmpty}}"
                                           SelectedItem="{Binding SelectedConfig.LeyLineMondayType, Mode=TwoWay}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="3"
+                                <ComboBox Grid.Row="3"
                                           Grid.Column="3"
                                           Margin="0,0,0,8"
-                                          ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropCountryListWithEmpty}}"
+                                          ItemTemplate="{StaticResource TaskRegionTemplate}" ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropCountryListWithEmpty}}"
                                           SelectedItem="{Binding SelectedConfig.LeyLineMondayCountry, Mode=TwoWay}" />
 
                                 <CheckBox Grid.Row="4"
@@ -1669,15 +1856,15 @@
                                           Content="{i18n:T 周二}"
                                           Margin="0,0,12,8"
                                           IsChecked="{Binding SelectedConfig.LeyLineRunTuesday, Mode=TwoWay}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="4"
+                                <ComboBox Grid.Row="4"
                                           Grid.Column="2"
                                           Margin="0,0,12,8"
-                                          ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropTypeListWithEmpty}}"
+                                          ItemTemplate="{StaticResource LeyLineTypeTemplate}" ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropTypeListWithEmpty}}"
                                           SelectedItem="{Binding SelectedConfig.LeyLineTuesdayType, Mode=TwoWay}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="4"
+                                <ComboBox Grid.Row="4"
                                           Grid.Column="3"
                                           Margin="0,0,0,8"
-                                          ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropCountryListWithEmpty}}"
+                                          ItemTemplate="{StaticResource TaskRegionTemplate}" ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropCountryListWithEmpty}}"
                                           SelectedItem="{Binding SelectedConfig.LeyLineTuesdayCountry, Mode=TwoWay}" />
 
                                 <CheckBox Grid.Row="5"
@@ -1685,15 +1872,15 @@
                                           Content="{i18n:T 周三}"
                                           Margin="0,0,12,8"
                                           IsChecked="{Binding SelectedConfig.LeyLineRunWednesday, Mode=TwoWay}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="5"
+                                <ComboBox Grid.Row="5"
                                           Grid.Column="2"
                                           Margin="0,0,12,8"
-                                          ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropTypeListWithEmpty}}"
+                                          ItemTemplate="{StaticResource LeyLineTypeTemplate}" ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropTypeListWithEmpty}}"
                                           SelectedItem="{Binding SelectedConfig.LeyLineWednesdayType, Mode=TwoWay}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="5"
+                                <ComboBox Grid.Row="5"
                                           Grid.Column="3"
                                           Margin="0,0,0,8"
-                                          ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropCountryListWithEmpty}}"
+                                          ItemTemplate="{StaticResource TaskRegionTemplate}" ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropCountryListWithEmpty}}"
                                           SelectedItem="{Binding SelectedConfig.LeyLineWednesdayCountry, Mode=TwoWay}" />
 
                                 <CheckBox Grid.Row="6"
@@ -1701,15 +1888,15 @@
                                           Content="{i18n:T 周四}"
                                           Margin="0,0,12,8"
                                           IsChecked="{Binding SelectedConfig.LeyLineRunThursday, Mode=TwoWay}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="6"
+                                <ComboBox Grid.Row="6"
                                           Grid.Column="2"
                                           Margin="0,0,12,8"
-                                          ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropTypeListWithEmpty}}"
+                                          ItemTemplate="{StaticResource LeyLineTypeTemplate}" ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropTypeListWithEmpty}}"
                                           SelectedItem="{Binding SelectedConfig.LeyLineThursdayType, Mode=TwoWay}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="6"
+                                <ComboBox Grid.Row="6"
                                           Grid.Column="3"
                                           Margin="0,0,0,8"
-                                          ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropCountryListWithEmpty}}"
+                                          ItemTemplate="{StaticResource TaskRegionTemplate}" ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropCountryListWithEmpty}}"
                                           SelectedItem="{Binding SelectedConfig.LeyLineThursdayCountry, Mode=TwoWay}" />
 
                                 <CheckBox Grid.Row="7"
@@ -1717,15 +1904,15 @@
                                           Content="{i18n:T 周五}"
                                           Margin="0,0,12,8"
                                           IsChecked="{Binding SelectedConfig.LeyLineRunFriday, Mode=TwoWay}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="7"
+                                <ComboBox Grid.Row="7"
                                           Grid.Column="2"
                                           Margin="0,0,12,8"
-                                          ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropTypeListWithEmpty}}"
+                                          ItemTemplate="{StaticResource LeyLineTypeTemplate}" ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropTypeListWithEmpty}}"
                                           SelectedItem="{Binding SelectedConfig.LeyLineFridayType, Mode=TwoWay}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="7"
+                                <ComboBox Grid.Row="7"
                                           Grid.Column="3"
                                           Margin="0,0,0,8"
-                                          ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropCountryListWithEmpty}}"
+                                          ItemTemplate="{StaticResource TaskRegionTemplate}" ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropCountryListWithEmpty}}"
                                           SelectedItem="{Binding SelectedConfig.LeyLineFridayCountry, Mode=TwoWay}" />
 
                                 <CheckBox Grid.Row="8"
@@ -1733,15 +1920,15 @@
                                           Content="{i18n:T 周六}"
                                           Margin="0,0,12,8"
                                           IsChecked="{Binding SelectedConfig.LeyLineRunSaturday, Mode=TwoWay}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="8"
+                                <ComboBox Grid.Row="8"
                                           Grid.Column="2"
                                           Margin="0,0,12,8"
-                                          ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropTypeListWithEmpty}}"
+                                          ItemTemplate="{StaticResource LeyLineTypeTemplate}" ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropTypeListWithEmpty}}"
                                           SelectedItem="{Binding SelectedConfig.LeyLineSaturdayType, Mode=TwoWay}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="8"
+                                <ComboBox Grid.Row="8"
                                           Grid.Column="3"
                                           Margin="0,0,0,8"
-                                          ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropCountryListWithEmpty}}"
+                                          ItemTemplate="{StaticResource TaskRegionTemplate}" ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropCountryListWithEmpty}}"
                                           SelectedItem="{Binding SelectedConfig.LeyLineSaturdayCountry, Mode=TwoWay}" />
 
                                 <CheckBox Grid.Row="9"
@@ -1749,14 +1936,14 @@
                                           Content="{i18n:T 周日}"
                                           Margin="0,0,12,0"
                                           IsChecked="{Binding SelectedConfig.LeyLineRunSunday, Mode=TwoWay}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="9"
+                                <ComboBox Grid.Row="9"
                                           Grid.Column="2"
                                           Margin="0,0,12,0"
-                                          ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropTypeListWithEmpty}}"
+                                          ItemTemplate="{StaticResource LeyLineTypeTemplate}" ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropTypeListWithEmpty}}"
                                           SelectedItem="{Binding SelectedConfig.LeyLineSundayType, Mode=TwoWay}" />
-                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="9"
+                                <ComboBox Grid.Row="9"
                                           Grid.Column="3"
-                                          ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropCountryListWithEmpty}}"
+                                          ItemTemplate="{StaticResource TaskRegionTemplate}" ItemsSource="{Binding Source={x:Static pages:TaskSettingsPageViewModel.LeyLineOutcropCountryListWithEmpty}}"
                                           SelectedItem="{Binding SelectedConfig.LeyLineSundayCountry, Mode=TwoWay}" />
                             </Grid>
                         </StackPanel>
@@ -1789,10 +1976,10 @@
                                               TextWrapping="Wrap" />
                             </Grid>
                         </ui:CardControl.Header>
-                        <ComboBox i18n:OptionDisplay.Path="" MinWidth="100"
+                        <ComboBox MinWidth="100"
                                   Margin="0,0,28,0"
                                   SelectedItem="{Binding SelectedConfig.AdventurersGuildCountry, Mode=TwoWay}"
-                                  ItemsSource="{Binding AdventurersGuildCountry}" />
+                                  ItemsSource="{Binding AdventurersGuildCountry}" i18n:OptionDisplay.Path="" />
                     </ui:CardControl>
                     <ui:CardControl Margin="0,0,0,12">
                         <ui:CardControl.Icon>
@@ -1836,7 +2023,7 @@
                                FontSize="14"
                                Foreground="{DynamicResource SystemAccentColorPrimaryBrush}"
                                Text="{i18n:T 尘歌壶配置}" />
-
+                   
                     <ui:CardControl Margin="0,0,0,12">
                         <ui:CardControl.Icon>
                             <ui:FontIcon Glyph="&#xf07a;" Style="{StaticResource FaFontIconStyle}" />
@@ -1860,11 +2047,11 @@
                             </Grid>
                         </ui:CardControl.Header>
                         <StackPanel Orientation="Horizontal">
-                            <ComboBox i18n:OptionDisplay.Path="" MinWidth="90"
+                            <ComboBox MinWidth="90"
                                       Margin="0,0,10,0"
                                       SelectedItem="{Binding SelectedConfig.SereniteaPotTpType, Mode=TwoWay}"
-                                      ItemsSource="{Binding SereniteaPotTpTypes}" />
-                            <ToggleButton
+                                      ItemsSource="{Binding SereniteaPotTpTypes}" i18n:OptionDisplay.Path="" />
+                            <ToggleButton                                         
                                 Margin="0,0,28,0"
                                 VerticalAlignment="Center"
                                 HorizontalAlignment="Right"
@@ -1877,7 +2064,7 @@
                                 Click="SereniteaPotTpType_Clicked"
                                 x:Name="PotButton">
                             </ToggleButton>
-
+                            
                             <!-- 弹窗 -->
                                 <Popup Grid.Row="0" Grid.Column="0" x:Name="Popup"
                                        Placement="Bottom"
@@ -1886,7 +2073,7 @@
                                        AllowsTransparency="True"
                                        PopupAnimation="Fade"
                                        HorizontalAlignment="Center"
-                                       Focusable="False"
+                                       Focusable="False" 
                                        StaysOpen="False"
                                        Margin="12">
                                     <Border CornerRadius="12"
@@ -1897,7 +2084,7 @@
                                             BorderThickness="1"
                                             MaxWidth="300"
                                             Margin="12">
-
+                                    
                                         <StackPanel Margin="12">
                                             <Grid>
                                                 <Grid.RowDefinitions>
@@ -1917,7 +2104,7 @@
                                                     <ColumnDefinition Width="Auto" />
                                                     <ColumnDefinition Width="*" />
                                                 </Grid.ColumnDefinitions>
-                                                <ui:TextBlock Grid.Row="0"
+                                                <ui:TextBlock Grid.Row="0" 
                                                               Grid.Column="0"
                                                               Grid.ColumnSpan="2"
                                                               Margin="5,5,5,5"
@@ -1927,18 +2114,18 @@
                                                               Text="{i18n:T 日期不影响领取好感和钱币}"
                                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                                               TextWrapping="Wrap"/>
-                                                <ComboBox i18n:OptionDisplay.Path="" Grid.Row="1"
+                                                <ComboBox Grid.Row="1" 
                                                           Grid.Column="0"
-                                                          Grid.ColumnSpan="2"
+                                                          Grid.ColumnSpan="2" 
                                                           MinWidth="150"
                                                           Margin="5,5,5,5"
                                                           ItemsSource="{x:Static local:OneDragonFlowPage.SereniteaPotSchedule}"
-                                                          x:Name="SereniteaPotComboBox" />
-
+                                                          x:Name="SereniteaPotComboBox" i18n:OptionDisplay.Path="" />
+                                                
                                                 <Separator Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2"  Margin="5,3,5,3" BorderThickness="0,1,0,0" />
-
+                                                
                                                 <CheckBox
-                                                          Grid.Row="3"
+                                                          Grid.Row="3" 
                                                           Grid.Column="0"
                                                           Margin="5,0,5,5"
                                                           Background="Transparent"
@@ -1947,7 +2134,7 @@
                                                           VerticalAlignment="Center"
                                                           IsEnabled="{Binding SelectedConfig.SecretTreasureObjects[1], Mode=TwoWay}"
                                                           x:Name="ClothCheckBox"/>
-                                                <ui:TextBlock Grid.Row="3"
+                                                <ui:TextBlock Grid.Row="3" 
                                                               Grid.Column="1"
                                                               Margin="5,0,5,5"
                                                               FontSize="14"
@@ -1956,9 +2143,9 @@
                                                               Text="{i18n:T 布匹}"
                                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                                               TextWrapping="Wrap"/>
-
+                                                
                                                 <CheckBox
-                                                    Grid.Row="4"
+                                                    Grid.Row="4" 
                                                     Grid.Column="0"
                                                     Margin="5,0,5,5"
                                                     Background="Transparent"
@@ -1966,7 +2153,7 @@
                                                     HorizontalAlignment="Left"
                                                     VerticalAlignment="Center"
                                                     x:Name="MomentResinCheckBox"/>
-                                                <ui:TextBlock Grid.Row="4"
+                                                <ui:TextBlock Grid.Row="4" 
                                                               Grid.Column="1"
                                                               Margin="5,0,5,5"
                                                               FontSize="14"
@@ -1975,9 +2162,9 @@
                                                               Text="{i18n:T 须臾树脂}"
                                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                                               TextWrapping="Wrap"/>
-
+                                                
                                                 <CheckBox
-                                                    Grid.Row="5"
+                                                    Grid.Row="5" 
                                                     Grid.Column="0"
                                                     Margin="5,0,5,5"
                                                     Background="Transparent"
@@ -1985,7 +2172,7 @@
                                                     HorizontalAlignment="Left"
                                                     VerticalAlignment="Center"
                                                     x:Name="SereniteapotExpBookCheckBox"/>
-                                                <ui:TextBlock Grid.Row="5"
+                                                <ui:TextBlock Grid.Row="5" 
                                                               Grid.Column="1"
                                                               Margin="5,0,5,5"
                                                               FontSize="14"
@@ -1994,9 +2181,9 @@
                                                               Text="{i18n:T 大英雄的经验}"
                                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                                               TextWrapping="Wrap"/>
-
+                                                
                                                 <CheckBox
-                                                    Grid.Row="6"
+                                                    Grid.Row="6" 
                                                     Grid.Column="0"
                                                     Margin="5,0,5,5"
                                                     Background="Transparent"
@@ -2004,7 +2191,7 @@
                                                     HorizontalAlignment="Left"
                                                     VerticalAlignment="Center"
                                                     x:Name="SereniteapotExpBookSmallCheckBox"/>
-                                                <ui:TextBlock Grid.Row="6"
+                                                <ui:TextBlock Grid.Row="6" 
                                                               Grid.Column="1"
                                                               Margin="5,0,5,5"
                                                               FontSize="14"
@@ -2013,9 +2200,9 @@
                                                               Text="{i18n:T 流浪者的经验}"
                                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                                               TextWrapping="Wrap"/>
-
+                                                
                                                 <CheckBox
-                                                    Grid.Row="7"
+                                                    Grid.Row="7" 
                                                     Grid.Column="0"
                                                     Margin="5,0,5,5"
                                                     Background="Transparent"
@@ -2023,7 +2210,7 @@
                                                     HorizontalAlignment="Left"
                                                     VerticalAlignment="Center"
                                                     x:Name="MagicmineralprecisionCheckBox"/>
-                                                <ui:TextBlock Grid.Row="7"
+                                                <ui:TextBlock Grid.Row="7" 
                                                               Grid.Column="1"
                                                               Margin="5,0,5,5"
                                                               FontSize="14"
@@ -2032,9 +2219,9 @@
                                                               Text="{i18n:T 精锻用魔矿}"
                                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                                               TextWrapping="Wrap"/>
-
+                                                
                                                 <CheckBox
-                                                    Grid.Row="8"
+                                                    Grid.Row="8" 
                                                     Grid.Column="0"
                                                     Margin="5,0,5,5"
                                                     Background="Transparent"
@@ -2042,7 +2229,7 @@
                                                     HorizontalAlignment="Left"
                                                     VerticalAlignment="Center"
                                                     x:Name="MOlaCheckBox"/>
-                                                <ui:TextBlock Grid.Row="8"
+                                                <ui:TextBlock Grid.Row="8" 
                                                               Grid.Column="1"
                                                               Margin="5,0,5,5"
                                                               FontSize="14"
@@ -2051,9 +2238,9 @@
                                                               Text="{i18n:T 摩拉}"
                                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                                               TextWrapping="Wrap"/>
-
+                                                
                                                 <CheckBox
-                                                    Grid.Row="9"
+                                                    Grid.Row="9" 
                                                     Grid.Column="0"
                                                     Margin="5,0,5,5"
                                                     Background="Transparent"
@@ -2061,7 +2248,7 @@
                                                     HorizontalAlignment="Left"
                                                     VerticalAlignment="Center"
                                                     x:Name="ExpBottleBigCheckBox"/>
-                                                <ui:TextBlock Grid.Row="9"
+                                                <ui:TextBlock Grid.Row="9" 
                                                               Grid.Column="1"
                                                               Margin="5,0,5,5"
                                                               FontSize="14"
@@ -2070,9 +2257,9 @@
                                                               Text="{i18n:T 祝圣精华}"
                                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                                               TextWrapping="Wrap"/>
-
+                                                
                                                 <CheckBox
-                                                    Grid.Row="10"
+                                                    Grid.Row="10" 
                                                     Grid.Column="0"
                                                     Margin="5,0,5,5"
                                                     Background="Transparent"
@@ -2080,7 +2267,7 @@
                                                     HorizontalAlignment="Left"
                                                     VerticalAlignment="Center"
                                                     x:Name="ExpBottleSmallCheckBox"/>
-                                                <ui:TextBlock Grid.Row="10"
+                                                <ui:TextBlock Grid.Row="10" 
                                                               Grid.Column="1"
                                                               Margin="5,0,5,5"
                                                               FontSize="14"
@@ -2089,10 +2276,10 @@
                                                               Text="{i18n:T 祝圣油膏}"
                                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                                               TextWrapping="Wrap"/>
-                                            </Grid>
-
+                                            </Grid>  
+                                            
                                             <Separator  Margin="5,0,5,5" BorderThickness="0,1,0,0" />
-
+                                            
                                             <Grid>
                                                 <Grid.RowDefinitions>
                                                     <RowDefinition Height="Auto" />
@@ -2108,7 +2295,7 @@
                                                     VerticalContentAlignment="Center"
                                                     Width="70"
                                                     Margin="15,0,5,5"
-                                                    Content="{i18n:T 确定}"
+                                                    Content="{i18n:T 确定}" 
                                                     x:Name="PopupConfirmButton"
                                                     Click="SereniteaPotTpType_Clicked"/>
                                                 <Button
@@ -2118,18 +2305,18 @@
                                                     VerticalContentAlignment="Center"
                                                     Width="70"
                                                     Margin="5,0,5,5"
-                                                    Content="{i18n:T 取消}"
+                                                    Content="{i18n:T 取消}" 
                                                     x:Name="PopupCloseButton"
                                                     Click="SereniteaPotTpType_Clicked"/>
                                             </Grid>
                                         </StackPanel>
                                     </Border>
                                 </Popup>
-
-
+                            
+                            
                         </StackPanel>
                     </ui:CardControl>
-
+                    
                     <!--  完成后操作  -->
                     <TextBlock Margin="4,0,0,4"
                                FontSize="14"
@@ -2157,10 +2344,10 @@
                                               TextWrapping="Wrap" />
                             </Grid>
                         </ui:CardControl.Header>
-                        <ComboBox i18n:OptionDisplay.Path="" MinWidth="150"
+                        <ComboBox MinWidth="150"
                                   Margin="0,0,28,0"
                                   SelectedItem="{Binding SelectedConfig.CompletionAction, Mode=TwoWay}"
-                                  ItemsSource="{Binding CompletionActionList}" />
+                                  ItemsSource="{Binding CompletionActionList}" i18n:OptionDisplay.Path="" />
                     </ui:CardControl>
 
                     <!--  可以继续添加其他设置项  -->

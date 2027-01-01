@@ -1,0 +1,5 @@
+[
+  {"fight":"loop-17","frame":75,"sight":true,"target":{"x":949.5,"y":552.5,"barY":497.5,"width":63,"full":69,"label":false},"bars":[{"left":915,"y":497.5,"width":63,"height":5}]},
+  {"fight":"loop-17","frame":76,"sight":false,"target":{"x":910.5,"y":544,"barY":489,"width":40,"full":69,"label":false},"bars":[{"left":876,"y":489,"width":40,"height":4}]},
+  {"fight":"r95","frame":23,"sight":true,"target":{"x":961,"y":542.5,"barY":487.5,"width":64,"full":70,"label":false},"bars":[{"left":926,"y":487.5,"width":64,"height":5}]}
+]

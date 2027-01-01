@@ -1,3 +1,4 @@
+using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.Core.Script.Group;
@@ -10,7 +11,6 @@ using BetterGenshinImpact.Helpers.Ui;
 using WindowHelper = BetterGenshinImpact.Helpers.Ui.WindowHelper;
 using BetterGenshinImpact.Model;
 using BetterGenshinImpact.Service.Interface;
-using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.View.Controls.Drawer;
 using BetterGenshinImpact.View.Controls.Markdown;
 using BetterGenshinImpact.View.Controls.Webview;

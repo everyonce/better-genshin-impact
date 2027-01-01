@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using BetterGenshinImpact.Service.ExternalControl;
 using Xunit;
+using BetterGenshinImpact.Helpers;
+using BetterGenshinImpact.Service.Instance;
 
 namespace BetterGenshinImpact.EnglishTest;
 
@@ -86,15 +88,26 @@ public sealed class IdleRestartStartupIntentTests
             };
             File.WriteAllText(Path.Combine(current, ExternalControlRestart.ManifestPath), JsonSerializer.Serialize(manifest));
             var intent = version == 0 ? null : manifest with { Version = version, StartupMode = mode };
-            var start = ExternalControlRestart.Prepare(current, 123, true, intent);
-            var arguments = new List<string> { "--instance", "childsession", "--restart-from-pid", "123", "--automation" };
+            var start = ExternalControlRestart.Prepare(current, 123, "test-account", true, intent);
+            var arguments = new List<string> { "--instance", "childsession", "--instance-account", "test-account", "--restart-from-pid", "123", "--automation" };
             if (startsGame) arguments.Add("start");
             Assert.Equal(arguments, start.ArgumentList);
+
+            // Round-trip through the startup parser, including a profile name with a space.
+            var safe = ExternalControlRestart.Prepare(current, 123, "East Coast", true, intent, safeMode: true);
+            var parsed = CommandLineOptions.Parse([safe.FileName, ..safe.ArgumentList]);
+            Assert.Equal(BetterGiInstanceType.ChildSession, parsed.InstanceType);
+            Assert.Equal("East Coast", parsed.InstanceAccountId);
+            Assert.Equal(123, parsed.RestartFromProcessId);
+            Assert.True(parsed.SafeMode);
+            Assert.True(parsed.AutomationMode);
+            Assert.Equal(startsGame, parsed.HasTaskArgs);
+
             Assert.Equal(Path.Combine(target, "BetterGI.exe"), start.FileName);
             Assert.Equal(target, start.WorkingDirectory);
             Assert.False(start.UseShellExecute);
             if (intent is not null)
-                Assert.Throws<InvalidOperationException>(() => ExternalControlRestart.Prepare(current, 123, true,
+                Assert.Throws<InvalidOperationException>(() => ExternalControlRestart.Prepare(current, 123, "test-account", true,
                     intent with { DllSha256 = new string('0', 64) }));
         }
         finally { Directory.Delete(root, recursive: true); }

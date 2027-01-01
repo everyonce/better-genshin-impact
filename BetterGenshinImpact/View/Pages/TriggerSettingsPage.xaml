@@ -7,6 +7,7 @@
       xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
       xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
       xmlns:pages="clr-namespace:BetterGenshinImpact.ViewModel.Pages"
+      xmlns:views="clr-namespace:BetterGenshinImpact.View.Pages"
       xmlns:system="clr-namespace:System;assembly=System.Runtime"
       xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
       xmlns:i18n="clr-namespace:BetterGenshinImpact.Service.I18n"
@@ -135,6 +136,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="捡东西 捡材料 按F"
                                   Text="{i18n:T 自动拾取}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -178,33 +180,6 @@
                         Margin="0,0,8,0"
                         IsChecked="{Binding Config.AutoPickConfig.FastModeEnabled, Mode=TwoWay}" />
                 </Grid>-->
-                <Grid Margin="16">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <ui:TextBlock Grid.Row="0"
-                                  Grid.Column="0"
-                                  FontTypography="Body"
-                                  Text="{i18n:T 选择自动拾取文字识别引擎}"
-                                  TextWrapping="Wrap" />
-                    <ui:TextBlock Grid.Row="1"
-                                  Grid.Column="0"
-                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="{i18n:T Paddle可识别所有文字，速度慢，消耗少；Yap可识别部分文字，快且准，消耗大}"
-                                  TextWrapping="Wrap" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
-                              Grid.RowSpan="2"
-                              Grid.Column="1"
-                              Width="100"
-                              Margin="0,0,8,0"
-                              ItemsSource="{Binding PickOcrEngineNames}"
-                              SelectedItem="{Binding Config.AutoPickConfig.OcrEngine, Mode=TwoWay}" />
-                </Grid>
                 <StackPanel Margin="16,16,16,8">
                     <ui:TextBlock FontTypography="BodyStrong"
                                   Text="{i18n:T 黑白名单模式}"
@@ -315,6 +290,7 @@
                         <ui:TextBlock Grid.Row="0"
                                       Grid.Column="0"
                                       FontTypography="Body"
+                                      behavior:SettingSearch.Keywords="不想捡 不捡 过滤"
                                       Text="{i18n:T 黑名单模式规则}"
                                       TextWrapping="Wrap" />
                         <ui:TextBlock Grid.Row="1"
@@ -345,6 +321,7 @@
                         <ui:TextBlock Grid.Row="0"
                                       Grid.Column="0"
                                       FontTypography="Body"
+                                      behavior:SettingSearch.Keywords="只捡 过滤"
                                       Text="{i18n:T 白名单模式规则}"
                                       TextWrapping="Wrap" />
                         <ui:TextBlock Grid.Row="1"
@@ -359,6 +336,31 @@
                                    Command="{Binding OpenWhitelistModeConfigCommand}"
                                    Content="{i18n:T 配置规则}"
                                    Icon="{ui:SymbolIcon Settings24}" />
+                    </Grid>
+                    <Grid Margin="16">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ui:TextBlock Grid.Row="0"
+                                      Grid.Column="0"
+                                      FontTypography="Body"
+                                      Text="{i18n:T 滚轮拾取}"
+                                      TextWrapping="Wrap" />
+                        <ui:TextBlock Grid.Row="1"
+                                      Grid.Column="0"
+                                      Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                      Text="{i18n:T 当前选项不该拾取时，用滚轮选中列表中的白名单物品再拾取，固定使用 Paddle 识别；地图追踪始终启用}"
+                                      TextWrapping="Wrap" />
+                        <ui:ToggleSwitch Grid.Row="0"
+                                         Grid.RowSpan="2"
+                                         Grid.Column="1"
+                                         Margin="0,0,8,0"
+                                         IsChecked="{Binding Config.AutoPickConfig.ScrollPickEnabled, Mode=TwoWay}" />
                     </Grid>
                 </StackPanel>
                 <Grid Margin="16">
@@ -380,13 +382,13 @@
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   Text="{i18n:T 默认为 F，自带了 E 和 G 按键，需要改成其他键的请阅读文档}"
                                   TextWrapping="Wrap" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="1"
                               Width="80"
                               Margin="0,0,8,0"
                               ItemsSource="{Binding PickButtonNames}"
-                              SelectedItem="{Binding Config.AutoPickConfig.PickKey, Mode=TwoWay}" />
+                              SelectedItem="{Binding Config.AutoPickConfig.PickKey, Mode=TwoWay}" i18n:OptionDisplay.Path="" />
                 </Grid>
             </StackPanel>
         </ui:CardExpander>
@@ -487,6 +489,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="小窗"
                                   Text="{i18n:T 画中画窗口（建议和后台模式同时开启）}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -527,7 +530,7 @@
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   Text="后台模式下会自动切换到使用交互键"
                                   TextWrapping="Wrap" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="1"
                               Margin="0,0,8,0"
@@ -546,6 +549,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="跳过剧情 对话太快 点击太快 点剧情"
                                   Text="{i18n:T 快速跳过对话文本}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -559,6 +563,172 @@
                                      Margin="0,0,8,0"
                                      IsChecked="{Binding Config.AutoSkipConfig.QuicklySkipConversationsEnabled, Mode=TwoWay}" />
                 </Grid>
+                <Grid Margin="16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ui:TextBlock Grid.Row="0"
+                                  Grid.Column="0"
+                                  FontTypography="Body"
+                                  Text="{i18n:T 显示剧情简介}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Grid.Row="1"
+                                  Grid.Column="0"
+                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 触发对话后将展示本轮对话的剧情简介，推荐在快速跳过对话文本时开启}"
+                                  TextWrapping="Wrap" />
+                    <ComboBox Grid.Row="0"
+                              Grid.RowSpan="2"
+                              Grid.Column="1"
+                              Margin="0,0,12,0"
+                              DisplayMemberPath="Value"
+                              ItemsSource="{Binding SynopsisStyleDict}"
+                              SelectedValue="{Binding Config.AutoSkipConfig.SynopsisStyle, Mode=TwoWay}"
+                              SelectedValuePath="Key" />
+                    <ui:ToggleSwitch Grid.Row="0"
+                                     Grid.RowSpan="2"
+                                     Grid.Column="2"
+                                     Margin="0,0,8,0"
+                                     IsChecked="{Binding Config.AutoSkipConfig.SynopsisEnabled, Mode=TwoWay}" />
+                </Grid>
+                <ui:CardExpander Margin="16, 0, 16, 16"
+                                 ContentPadding="0">
+                    <ui:CardExpander.Header>
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ui:TextBlock Grid.Row="0"
+                                          Grid.Column="0"
+                                          FontTypography="Body"
+                                          Text="{i18n:T 剧情简介详细设置}"
+                                          TextWrapping="Wrap" />
+                            <ui:TextBlock Grid.Row="1"
+                                          Grid.Column="0"
+                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                          TextWrapping="Wrap"
+                                          Text="{i18n:T 调整剧情简介的识别性能、展示时长，以及外观设置入口}" />
+                        </Grid>
+                    </ui:CardExpander.Header>
+                    <StackPanel>
+                        <Grid Margin="16">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ui:TextBlock Grid.Row="0"
+                                          Grid.Column="0"
+                                          FontTypography="Body"
+                                          Text="{i18n:T 性能层级}"
+                                          TextWrapping="Wrap" />
+                            <ui:TextBlock Grid.Row="1"
+                                          Grid.Column="0"
+                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                          Text="{i18n:T 【低/中/高】 越高识别效果越好，所需的计算机资源也更多。默认：中。}"
+                                          TextWrapping="Wrap" />
+                            <ComboBox Grid.Row="0"
+                                      Grid.RowSpan="2"
+                                      Grid.Column="1"
+                                      Margin="0,0,8,0"
+                                      ItemsSource="{Binding SynopsisPerformanceModels}"
+                                      SelectedItem="{Binding Config.AutoSkipConfig.SynopsisPerformance, Mode=TwoWay}" />
+                        </Grid>
+                        <Grid Margin="16">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ui:TextBlock Grid.Row="0"
+                                          Grid.Column="0"
+                                          FontTypography="Body"
+                                          Text="{i18n:T 展示持续时间（秒）}"
+                                          TextWrapping="Wrap" />
+                            <ui:TextBlock Grid.Row="1"
+                                          Grid.Column="0"
+                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                          TextWrapping="Wrap"
+                                          Text="{i18n:T 范围：5-120，默认值60。}" />
+                            <ui:TextBox Grid.Row="0"
+                                        Grid.RowSpan="2"
+                                        Grid.Column="1"
+                                        MinWidth="90"
+                                        Margin="0,0,8,0"
+                                        Text="{Binding Config.AutoSkipConfig.SynopsisDisplayDurationTimeSecond, Mode=TwoWay}" />
+                        </Grid>
+                        <Grid Margin="16">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ui:TextBlock Grid.Row="0"
+                                          Grid.Column="0"
+                                          FontTypography="Body"
+                                          Text="{i18n:T 提前结束时间（秒）}"
+                                          TextWrapping="Wrap" />
+                            <ui:TextBlock Grid.Row="1"
+                                          Grid.Column="0"
+                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                          TextWrapping="Wrap"
+                                          Text="{i18n:T 如果当前对话结束了，展示将提前多少秒关闭，范围：0-120，默认值50。}" />
+                            <ui:TextBox Grid.Row="0"
+                                        Grid.RowSpan="2"
+                                        Grid.Column="1"
+                                        MinWidth="90"
+                                        Margin="0,0,8,0"
+                                        Text="{Binding Config.AutoSkipConfig.SynopsisDisplaySpeedUpSecond, Mode=TwoWay}" />
+                        </Grid>
+                        <Grid Margin="16">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ui:TextBlock Grid.Row="0"
+                                          Grid.Column="0"
+                                          FontTypography="Body"
+                                          Text="{i18n:T 外观与位置}"
+                                          TextWrapping="Wrap" />
+                            <ui:TextBlock Grid.Row="1"
+                                          Grid.Column="0"
+                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                          Text="{i18n:T 字体大小、颜色、展示位置等在「设置 - 遮罩窗口 - 剧情简介遮罩」中调整，展示位置支持在游戏画面上拖拽。}"
+                                          TextWrapping="Wrap" />
+                            <ui:Button Grid.Row="0"
+                                       Grid.RowSpan="2"
+                                       Grid.Column="1"
+                                       Margin="0,0,8,0"
+                                       Command="{Binding GoToSynopsisOverlaySettingsCommand}"
+                                       Content="{i18n:T 前往设置}"
+                                       Icon="{ui:SymbolIcon ArrowRight24}" />
+                        </Grid>
+                    </StackPanel>
+                </ui:CardExpander>
                 <Grid Margin="16">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -644,12 +814,12 @@
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   Text="{i18n:T 进入对话后，对话选项的选择方式}"
                                   TextWrapping="Wrap" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="1"
                               Margin="0,0,8,0"
                               ItemsSource="{Binding ClickChatOptionNames}"
-                              SelectedItem="{Binding Config.AutoSkipConfig.ClickChatOption, Mode=TwoWay}" />
+                              SelectedItem="{Binding Config.AutoSkipConfig.ClickChatOption, Mode=TwoWay}" i18n:OptionDisplay.Path="" />
                 </Grid>
                 <Grid Margin="16">
                     <Grid.RowDefinitions>
@@ -663,6 +833,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="对话太快 点击太快"
                                   Text="{i18n:T 选择对话选项前的延迟（毫秒）}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -689,6 +860,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="配音 点击太快"
                                   Text="{i18n:T 听完语音后再选择对话选项}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -755,12 +927,12 @@
                                          VerticalAlignment="Center"
                                          Fill="{DynamicResource AccentFillColorDefaultBrush}" />
                                 <ui:TextBlock FontTypography="BodyStrong"
-                                              Text="{Binding VoiceDiagnosticState.VerdictText}" />
+                                              Text="{Binding VoiceDiagnosticState.VerdictText, Mode=OneWay}" />
                             </StackPanel>
                             <ui:TextBlock Grid.Column="1"
                                           FontSize="18"
                                           FontWeight="SemiBold"
-                                          Text="{Binding VoiceDiagnosticState.ProbabilityText}" />
+                                          Text="{Binding VoiceDiagnosticState.ProbabilityText, Mode=OneWay}" />
                         </Grid>
                         <ProgressBar Grid.Row="1"
                                      Height="6"
@@ -778,21 +950,21 @@
                                               Text="{i18n:T 模型概率}" />
                                 <ui:TextBlock Margin="0,4,0,0"
                                               FontWeight="SemiBold"
-                                              Text="{Binding VoiceDiagnosticState.ProbabilityText}" />
+                                              Text="{Binding VoiceDiagnosticState.ProbabilityText, Mode=OneWay}" />
                             </StackPanel>
                             <StackPanel Grid.Column="1">
                                 <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                               Text="{i18n:T RMS}" />
                                 <ui:TextBlock Margin="0,4,0,0"
                                               FontWeight="SemiBold"
-                                              Text="{Binding VoiceDiagnosticState.RmsText}" />
+                                              Text="{Binding VoiceDiagnosticState.RmsText, Mode=OneWay}" />
                             </StackPanel>
                             <StackPanel Grid.Column="2">
                                 <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                               Text="{i18n:T 峰值}" />
                                 <ui:TextBlock Margin="0,4,0,0"
                                               FontWeight="SemiBold"
-                                              Text="{Binding VoiceDiagnosticState.PeakText}" />
+                                              Text="{Binding VoiceDiagnosticState.PeakText, Mode=OneWay}" />
                             </StackPanel>
                         </Grid>
                         <Grid Grid.Row="3" Margin="0,12,0,0">
@@ -801,17 +973,17 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <ui:TextBlock FontWeight="SemiBold"
-                                          Text="{Binding VoiceDiagnosticState.DecisionText}" />
+                                          Text="{Binding VoiceDiagnosticState.DecisionText, Mode=OneWay}" />
                             <ui:TextBlock Grid.Column="1"
                                           Margin="12,0,0,0"
                                           VerticalAlignment="Center"
                                           Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          Text="{Binding VoiceDiagnosticState.StatusText}" />
+                                          Text="{Binding VoiceDiagnosticState.StatusText, Mode=OneWay}" />
                         </Grid>
                         <ui:TextBlock Grid.Row="4"
                                       Margin="0,8,0,0"
                                       Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                      Text="{Binding VoiceDiagnosticState.ThresholdText}"
+                                      Text="{Binding VoiceDiagnosticState.ThresholdText, Mode=OneWay}"
                                       TextWrapping="Wrap" />
                         <Grid Grid.Row="5" Margin="0,14,0,0">
                             <Grid.ColumnDefinitions>
@@ -821,11 +993,11 @@
                             <ui:TextBlock Margin="0,0,12,0"
                                           VerticalAlignment="Center"
                                           Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          Text="{Binding VoiceDiagnosticState.RecordingStatusText}"
+                                          Text="{Binding VoiceDiagnosticState.RecordingStatusText, Mode=OneWay}"
                                           TextTrimming="CharacterEllipsis" />
                             <ui:Button Grid.Column="1"
                                        Command="{Binding ToggleVoiceDiagnosticRecordingCommand}"
-                                       Content="{Binding VoiceDiagnosticState.RecordingButtonText}" />
+                                       Content="{Binding VoiceDiagnosticState.RecordingButtonText, Mode=OneWay}" />
                         </Grid>
                     </Grid>
                 </Border>
@@ -969,6 +1141,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="探索派遣"
                                   Text="{i18n:T 凯瑟琳 - 自动重新派遣}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -992,6 +1165,9 @@
             </StackPanel>
         </ui:CardExpander>
 
+
+        <!--  自动配音：开关、运行状态与设置入口  -->
+        <views:QuestVoiceCard DataContext="{Binding QuestVoice, Mode=OneWay}" />
 
         <!--  自动邀约  -->
         <ui:CardExpander Margin="0,0,0,12" ContentPadding="0">
@@ -1070,19 +1246,33 @@
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   Text="{i18n:T 会按照选择分支的关键词进行选项选择}"
                                   TextWrapping="Wrap" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
-                              Grid.RowSpan="2"
-                              Grid.Column="1"
-                              Margin="0,0,8,0"
-                              MaxDropDownHeight="360"
-                              ScrollViewer.CanContentScroll="False"
-                              ScrollViewer.VerticalScrollBarVisibility="Auto"
-                              ItemsSource="{Binding HangoutBranches, Mode=OneWay}"
-                              SelectedItem="{Binding Config.AutoSkipConfig.AutoHangoutEndChoose, Mode=TwoWay}">
-                        <b:Interaction.Behaviors>
-                            <behavior:ComboBoxPopupScrollBehavior />
-                        </b:Interaction.Behaviors>
-                    </ComboBox>
+                    <StackPanel Grid.Row="0"
+                                Grid.RowSpan="2"
+                                Grid.Column="1"
+                                Margin="0,0,8,0"
+                                Orientation="Horizontal">
+                        <ComboBox Width="120"
+                                  MaxDropDownHeight="360"
+                                  ScrollViewer.CanContentScroll="False"
+                                  ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                  ItemsSource="{Binding HangoutCharacters, Mode=OneWay}"
+                                  SelectedItem="{Binding HangoutCharacter, Mode=TwoWay}">
+                            <b:Interaction.Behaviors>
+                                <behavior:ComboBoxPopupScrollBehavior />
+                            </b:Interaction.Behaviors>
+                        </ComboBox>
+                        <ComboBox Width="220"
+                                  Margin="8,0,0,0"
+                                  MaxDropDownHeight="360"
+                                  ScrollViewer.CanContentScroll="False"
+                                  ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                  ItemsSource="{Binding HangoutEndings, Mode=OneWay}"
+                                  SelectedItem="{Binding Config.AutoSkipConfig.AutoHangoutEndChoose, Mode=TwoWay}">
+                            <b:Interaction.Behaviors>
+                                <behavior:ComboBoxPopupScrollBehavior />
+                            </b:Interaction.Behaviors>
+                        </ComboBox>
+                    </StackPanel>
                 </Grid>
                 <Grid Margin="16">
                     <Grid.RowDefinitions>
@@ -1184,6 +1374,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="回血 加血 营养袋"
                                   Text="{i18n:T 自动吃药}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -1269,6 +1460,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="自动传送"
                                   Text="{i18n:T 快速传送}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -1413,6 +1605,31 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  Text="{i18n:T 启用大地图遮罩}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Grid.Row="1"
+                                  Grid.Column="0"
+                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 在大地图上显示点位和点位选择按钮，关闭后小地图仍显示已选点位}"
+                                  TextWrapping="Wrap" />
+                    <ui:ToggleSwitch Grid.Row="0"
+                                     Grid.RowSpan="2"
+                                     Grid.Column="1"
+                                     Margin="0,0,8,0"
+                                     IsChecked="{Binding Config.MapMaskConfig.BigMapMaskEnabled, Mode=TwoWay}" />
+                </Grid>
+                <Grid Margin="16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ui:TextBlock Grid.Row="0"
+                                  Grid.Column="0"
+                                  FontTypography="Body"
                                   Text="{i18n:T 启用小地图遮罩}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -1425,6 +1642,39 @@
                                      Grid.Column="1"
                                      Margin="0,0,8,0"
                                      IsChecked="{Binding Config.MapMaskConfig.MiniMapMaskEnabled, Mode=TwoWay}" />
+                </Grid>
+                <Grid Margin="16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ui:TextBlock Grid.Row="0"
+                                  Grid.Column="0"
+                                  FontTypography="Body"
+                                  Text="{i18n:T 记录移动轨迹}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Grid.Row="1"
+                                  Grid.Column="0"
+                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 用小地图记录走过的路线和动作，保存在本机}"
+                                  TextWrapping="Wrap" />
+                    <ui:Button Grid.Row="0"
+                               Grid.RowSpan="2"
+                               Grid.Column="1"
+                               Margin="10,0,16,0"
+                               Command="{Binding OpenMapTrackFolderCommand}"
+                               Content="{i18n:T 打开目录}"
+                               Icon="{ui:SymbolIcon FolderOpen24}" />
+                    <ui:ToggleSwitch Grid.Row="0"
+                                     Grid.RowSpan="2"
+                                     Grid.Column="2"
+                                     Margin="0,0,8,0"
+                                     IsChecked="{Binding Config.MapMaskConfig.PathAutoRecordEnabled, Mode=TwoWay}" />
                 </Grid>
             </StackPanel>
         </ui:CardExpander>
@@ -1538,309 +1788,80 @@
                                      Margin="0,0,8,0"
                                      IsChecked="{Binding Config.SkillCdConfig.HideWhenZero, Mode=TwoWay}" />
                 </Grid>
-                <ui:CardExpander Margin="16, 0, 16, 16"
-                                 ContentPadding="0">
-                    <ui:CardExpander.Header>
-                        <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <ui:TextBlock Grid.Row="0"
-                                          Grid.Column="0"
-                                          FontTypography="Body"
-                                          Text="{i18n:T 计时器样式调节}"
-                                          TextWrapping="Wrap" />
-                            <ui:TextBlock Grid.Row="1"
-                                          Grid.Column="0"
-                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          TextWrapping="Wrap"
-                                          Text="{i18n:T 调整计时器的横坐标、纵坐标、间隔、大小和颜色}" />
-                        </Grid>
-                    </ui:CardExpander.Header>
-                    <StackPanel>
-                        <Grid Margin="16">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <ui:TextBlock Grid.Row="0"
-                                          Grid.Column="0"
-                                          FontTypography="Body"
-                                          Text="{i18n:T 横坐标}"
-                                          TextWrapping="Wrap" />
-                            <ui:TextBlock Grid.Row="1"
-                                          Grid.Column="0"
-                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          TextWrapping="Wrap"
-                                          Text="{i18n:T 调整计时器在界面上的横坐标，范围：0-1920，默认值1520。}" />
-                            <ui:TextBox Grid.Row="0"
-                                        Grid.RowSpan="2"
-                                        Grid.Column="1"
-                                        MinWidth="90"
-                                        Margin="0,0,8,0"
-                                        Text="{Binding Config.SkillCdConfig.PX, Mode=TwoWay}" />
-                        </Grid>
-                        <Grid Margin="16">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <ui:TextBlock Grid.Row="0"
-                                          Grid.Column="0"
-                                          FontTypography="Body"
-                                          Text="{i18n:T 纵坐标}"
-                                          TextWrapping="Wrap" />
-                            <ui:TextBlock Grid.Row="1"
-                                          Grid.Column="0"
-                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          TextWrapping="Wrap"
-                                          Text="{i18n:T 调整计时器在界面上的纵坐标，范围：0-1080，默认值245。}" />
-                            <ui:TextBox Grid.Row="0"
-                                        Grid.RowSpan="2"
-                                        Grid.Column="1"
-                                        MinWidth="90"
-                                        Margin="0,0,8,0"
-                                        Text="{Binding Config.SkillCdConfig.PY, Mode=TwoWay}" />
-                        </Grid>
-                        <Grid Margin="16">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <ui:TextBlock Grid.Row="0"
-                                          Grid.Column="0"
-                                          FontTypography="Body"
-                                          Text="{i18n:T 计时器间隔}"
-                                          TextWrapping="Wrap" />
-                            <ui:TextBlock Grid.Row="1"
-                                          Grid.Column="0"
-                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          TextWrapping="Wrap"
-                                          Text="{i18n:T 调整计时器之间的间隔，范围：0-200，默认值91.2。}" />
-                            <ui:TextBox Grid.Row="0"
-                                        Grid.RowSpan="2"
-                                        Grid.Column="1"
-                                        MinWidth="90"
-                                        Margin="0,0,8,0"
-                                        Text="{Binding Config.SkillCdConfig.Gap, Mode=TwoWay}" />
-                        </Grid>
-                        <Grid Margin="16">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <ui:TextBlock Grid.Row="0"
-                                          Grid.Column="0"
-                                          FontTypography="Body"
-                                          Text="{i18n:T 计时器大小}"
-                                          TextWrapping="Wrap" />
-                            <ui:TextBlock Grid.Row="1"
-                                          Grid.Column="0"
-                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          TextWrapping="Wrap"
-                                          Text="{i18n:T 调整计时器大小，范围：0-10，默认值1。}" />
-                            <ui:TextBox Grid.Row="0"
-                                        Grid.RowSpan="2"
-                                        Grid.Column="1"
-                                        MinWidth="90"
-                                        Margin="0,0,8,0"
-                                        Text="{Binding Config.SkillCdConfig.Scale, Mode=TwoWay}" />
-                        </Grid>
-                        <Grid Margin="16">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <ui:TextBlock Grid.Row="0"
-                                          Grid.Column="0"
-                                          FontTypography="Body"
-                                          Text="{i18n:T CD ≥ 0.8s 时数字颜色}"
-                                          TextWrapping="Wrap" />
-                            <ui:TextBlock Grid.Row="1"
-                                          Grid.Column="0"
-                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          Text="{i18n:T 支持6位或8位 Hex 格式颜色}"
-                                          TextWrapping="Wrap" />
-                            <!-- 颜色预览 -->
-                            <Border Grid.Row="0"
-                                     Grid.RowSpan="2"
-                                     Grid.Column="1"
-                                     Width="24"
-                                     Height="24"
-                                     Margin="0,0,8,0"
-                                     VerticalAlignment="Center"
-                                     BorderBrush="#40000000"
-                                     BorderThickness="1"
-                                     CornerRadius="4">
-                                <Border.Background>
-                                    <SolidColorBrush Color="{Binding Config.SkillCdConfig.TextNormalColor, Converter={StaticResource StringToColorConverter}}" />
-                                </Border.Background>
-                            </Border>
-                            <!-- 颜色输入框 -->
-                            <ui:TextBox Grid.Row="0"
-                                        Grid.RowSpan="2"
-                                        Grid.Column="2"
-                                        MinWidth="120"
-                                        Margin="0,0,8,0"
-                                        Text="{Binding Config.SkillCdConfig.TextNormalColor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                        </Grid>
-                        <Grid Margin="16">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <ui:TextBlock Grid.Row="0"
-                                          Grid.Column="0"
-                                          FontTypography="Body"
-                                          Text="{i18n:T CD ≥ 0.8s 时背景颜色}"
-                                          TextWrapping="Wrap" />
-                            <ui:TextBlock Grid.Row="1"
-                                          Grid.Column="0"
-                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          Text="{i18n:T 支持6位或8位 Hex 格式颜色}"
-                                          TextWrapping="Wrap" />
-                            <!-- 颜色预览 -->
-                            <Border Grid.Row="0"
-                                     Grid.RowSpan="2"
-                                     Grid.Column="1"
-                                     Width="24"
-                                     Height="24"
-                                     Margin="0,0,8,0"
-                                     VerticalAlignment="Center"
-                                     BorderBrush="#40000000"
-                                     BorderThickness="1"
-                                     CornerRadius="4">
-                                <Border.Background>
-                                    <SolidColorBrush Color="{Binding Config.SkillCdConfig.BackgroundNormalColor, Converter={StaticResource StringToColorConverter}}" />
-                                </Border.Background>
-                            </Border>
-                            <!-- 颜色输入框 -->
-                            <ui:TextBox Grid.Row="0"
-                                        Grid.RowSpan="2"
-                                        Grid.Column="2"
-                                        MinWidth="120"
-                                        Margin="0,0,8,0"
-                                        Text="{Binding Config.SkillCdConfig.BackgroundNormalColor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                        </Grid>
-                        <Grid Margin="16">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <ui:TextBlock Grid.Row="0"
-                                          Grid.Column="0"
-                                          FontTypography="Body"
-                                          Text="{i18n:T CD &lt; 0.8s 时数字颜色}"
-                                          TextWrapping="Wrap" />
-                            <ui:TextBlock Grid.Row="1"
-                                          Grid.Column="0"
-                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          Text="{i18n:T 支持6位或8位 Hex 格式颜色}"
-                                          TextWrapping="Wrap" />
-                            <!-- 颜色预览 -->
-                            <Border Grid.Row="0"
-                                     Grid.RowSpan="2"
-                                     Grid.Column="1"
-                                     Width="24"
-                                     Height="24"
-                                     Margin="0,0,8,0"
-                                     VerticalAlignment="Center"
-                                     BorderBrush="#40000000"
-                                     BorderThickness="1"
-                                     CornerRadius="4">
-                                <Border.Background>
-                                    <SolidColorBrush Color="{Binding Config.SkillCdConfig.TextReadyColor, Converter={StaticResource StringToColorConverter}}" />
-                                </Border.Background>
-                            </Border>
-                            <!-- 颜色输入框 -->
-                            <ui:TextBox Grid.Row="0"
-                                        Grid.RowSpan="2"
-                                        Grid.Column="2"
-                                        MinWidth="120"
-                                        Margin="0,0,8,0"
-                                        Text="{Binding Config.SkillCdConfig.TextReadyColor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                        </Grid>
-                        <Grid Margin="16">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <ui:TextBlock Grid.Row="0"
-                                          Grid.Column="0"
-                                          FontTypography="Body"
-                                          Text="{i18n:T CD &lt; 0.8s 时背景颜色}"
-                                          TextWrapping="Wrap" />
-                            <ui:TextBlock Grid.Row="1"
-                                          Grid.Column="0"
-                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          Text="{i18n:T 支持6位或8位 Hex 格式颜色}"
-                                          TextWrapping="Wrap" />
-                            <!-- 颜色预览 -->
-                            <Border Grid.Row="0"
-                                     Grid.RowSpan="2"
-                                     Grid.Column="1"
-                                     Width="24"
-                                     Height="24"
-                                     Margin="0,0,8,0"
-                                     VerticalAlignment="Center"
-                                     BorderBrush="#40000000"
-                                     BorderThickness="1"
-                                     CornerRadius="4">
-                                <Border.Background>
-                                    <SolidColorBrush Color="{Binding Config.SkillCdConfig.BackgroundReadyColor, Converter={StaticResource StringToColorConverter}}" />
-                                </Border.Background>
-                            </Border>
-                            <!-- 颜色输入框 -->
-                            <ui:TextBox Grid.Row="0"
-                                        Grid.RowSpan="2"
-                                        Grid.Column="2"
-                                        MinWidth="120"
-                                        Margin="0,0,8,0"
-                                        Text="{Binding Config.SkillCdConfig.BackgroundReadyColor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                        </Grid>
+                <Grid Margin="16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ui:TextBlock Grid.Row="0"
+                                  Grid.Column="0"
+                                  FontTypography="Body"
+                                  Text="{i18n:T 计时器大小}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Grid.Row="1"
+                                  Grid.Column="0"
+                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  TextWrapping="Wrap"
+                                  Text="{i18n:T 调整头像旁冷却计时器的大小，计时器会随游戏分辨率自动缩放}" />
+                    <StackPanel Grid.Row="0"
+                                Grid.RowSpan="2"
+                                Grid.Column="1"
+                                Margin="16,0,8,0"
+                                VerticalAlignment="Center"
+                                Orientation="Horizontal">
+                        <Slider Width="180"
+                                VerticalAlignment="Center"
+                                IsSnapToTickEnabled="True"
+                                Maximum="2"
+                                Minimum="0.6"
+                                TickFrequency="0.1"
+                                Value="{Binding Config.SkillCdConfig.Scale, Mode=TwoWay}" />
+                        <TextBlock MinWidth="44"
+                                   Margin="12,0,0,0"
+                                   VerticalAlignment="Center"
+                                   FontFamily="Cascadia Mono, Consolas, Courier New, monospace"
+                                   FontSize="14"
+                                   Text="{Binding Config.SkillCdConfig.Scale, Mode=OneWay, StringFormat={}{0:0.0}x}" />
                     </StackPanel>
-                </ui:CardExpander>
+                </Grid>
+                <Grid Margin="16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ui:TextBlock Grid.Row="0"
+                                  Grid.Column="0"
+                                  FontTypography="Body"
+                                  Text="{i18n:T 计时器位置}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Grid.Row="1"
+                                  Grid.Column="0"
+                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  TextWrapping="Wrap"
+                                  Text="{i18n:T 进入遮罩编辑模式后，在游戏画面上拖动示例计时器调整位置（仅可在角色头像附近移动），右键示例退出编辑}" />
+                    <ui:Button Grid.Row="0"
+                               Grid.RowSpan="2"
+                               Grid.Column="1"
+                               Margin="16,0,8,0"
+                               Command="{Binding EnterSkillCdLayoutEditCommand}"
+                               Content="{i18n:T 拖拽调整}"
+                               Icon="{ui:SymbolIcon ArrowMove24}" />
+                    <ui:Button Grid.Row="0"
+                               Grid.RowSpan="2"
+                               Grid.Column="2"
+                               Margin="0,0,8,0"
+                               Command="{Binding ResetSkillCdLayoutCommand}"
+                               Content="{i18n:T 重置位置}" />
+                </Grid>
             </StackPanel>
         </ui:CardExpander>
 

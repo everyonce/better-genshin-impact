@@ -1,4 +1,7 @@
 using System;
+using System.Buffers;
+using System.Diagnostics;
+using System.Threading;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -13,6 +16,11 @@ namespace BetterGenshinImpact.Core.Script.Dependence;
 internal sealed class CaptureRetention(string root)
 {
     internal const int LatestFrames = 256;
+    /// <summary>Hint for the single sequential pass over a retiring image or its metadata.</summary>
+    private const uint SequentialScan = 0x08000000;
+
+    /// <summary>Reduce small reads during hash verification without a large-object allocation.</summary>
+    private const int ImageReadBuffer = 80 * 1024;
     internal const long RecentBytes = 512L * 1024 * 1024;
     internal const int PinnedFrames = 32;
     internal const long PinnedBytes = 64L * 1024 * 1024;
@@ -91,8 +99,68 @@ internal sealed class CaptureRetention(string root)
         }
     }
 
-    private static bool DeleteOwned(Entry entry, string path, string metadata)
+    /// <summary>
+    /// Read the oldest ordinary PNG and its metadata during encoding. This
+    /// gives Windows a chance to cache them for the upcoming sweep. Only
+    /// Sweep, with the exact payload size, may verify and retire a pair.
+    /// </summary>
+    internal void WarmOldestFrame(CancellationToken token)
     {
+        if (token.IsCancellationRequested) return;
+        try
+        {
+            Entry[] ordinary;
+            lock (Gate)
+            {
+                using var lease = Lease();
+                ordinary = [.. Read().Where(x => !x.Pinned)];
+            }
+            if (ordinary.Length < 3 || (ordinary.Length < LatestFrames &&
+                ordinary.Sum(x => x.Bytes) < RecentBytes - CaptureStorageBudget.FrameReserveBytes))
+                return;
+
+            var oldest = ordinary.MinBy(x => x.CreatedTicks)!;
+            var png = Path.Combine(root, oldest.Path);
+            if (oldest.Bytes <= CaptureStorageBudget.FrameReserveBytes)
+                ReadAhead(png, oldest.Bytes, token);
+            if (oldest.MetadataHash != "")
+                ReadAhead(Path.ChangeExtension(png, ".json"), 128 * 1024, token);
+        }
+        catch (IOException) { /* Busy or missing. The actual sweep decides admission. */ }
+        catch (UnauthorizedAccessException) { /* Leave this pair alone. */ }
+        catch (OverflowException) { /* Unusable ledger. Leave diagnosis to the sweep. */ }
+    }
+
+
+    /// <summary>Read only the bounded candidate from the checked ledger. Never change its bytes.</summary>
+    private static void ReadAhead(string path, long maximumBytes, CancellationToken token)
+    {
+        if (token.IsCancellationRequested) return;
+        CaptureStorageBudget.AssertOrdinaryPath(path);
+        const int block = 64 * 1024;
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+            1, FileOptions.SequentialScan);
+        long remaining = file.Length;
+        if (remaining > maximumBytes) return;
+
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(block);
+        try
+        {
+            while (remaining > 0 && !token.IsCancellationRequested)
+            {
+                int read = file.Read(buffer, 0, (int)Math.Min(block, remaining));
+                if (read == 0) break;
+                remaining -= read;
+            }
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
+    }
+
+
+    private static bool DeleteOwned(Entry entry, string path, string metadata, CaptureWriteTiming? timing)
+    {
+        long start = Stopwatch.GetTimestamp();
+        if (timing != null) timing.RetirementAttempts++;
         var expected = new List<(string Path, string Hash)> { (path, entry.Hash) };
         if (File.Exists(metadata))
         {
@@ -105,20 +173,30 @@ internal sealed class CaptureRetention(string root)
             foreach (var item in expected)
             {
                 CaptureStorageBudget.AssertOrdinaryPath(item.Path);
-                var handle = CreateFile(item.Path, 0x80000000 | 0x00010000, 0, IntPtr.Zero, 3, 0x80, IntPtr.Zero);
+                timing?.MarkRotation("path", ref start);
+                var handle = CreateFile(item.Path, 0x80000000 | 0x00010000, 0, IntPtr.Zero, 3, 0x80 | SequentialScan, IntPtr.Zero);
+                timing?.MarkRotation("open", ref start);
                 if (handle.IsInvalid) { handle.Dispose(); return false; }
-                var stream = new FileStream(handle, FileAccess.Read);
+                var stream = new FileStream(handle, FileAccess.Read, item.Path == path ? ImageReadBuffer : 8 * 1024);
                 streams.Add(stream);
-                if (Convert.ToHexString(SHA256.HashData(stream)) != item.Hash) return false;
+                bool matches = Convert.ToHexString(SHA256.HashData(stream)) == item.Hash;
+                timing?.MarkRotation("verify", ref start);
+                if (!matches) return false;
             }
             foreach (var stream in streams)
             {
                 var disposition = new Disposition { Delete = true };
                 if (!SetFileInformationByHandle(stream.SafeFileHandle, 4, ref disposition, (uint)Marshal.SizeOf<Disposition>())) return false;
             }
+            timing?.MarkRotation("mark", ref start);
             return true;
         }
-        finally { foreach (var stream in streams) stream.Dispose(); }
+        finally
+        {
+            start = Stopwatch.GetTimestamp();
+            foreach (var stream in streams) stream.Dispose();
+            timing?.MarkRotation("close", ref start);
+        }
     }
 
     internal void Pin(string session, int frame)
@@ -154,7 +232,7 @@ internal sealed class CaptureRetention(string root)
         }
     }
 
-    internal void Sweep(DateTime now, long pendingBytes = 0, int pendingFrames = 0)
+    internal void Sweep(DateTime now, long pendingBytes = 0, int pendingFrames = 0, CaptureWriteTiming? timing = null)
     {
         lock (Gate)
         {
@@ -181,7 +259,7 @@ internal sealed class CaptureRetention(string root)
                 // Refuse active/locked or changed data; remove only this writer's immutable bytes.
                 try
                 {
-                    if (DeleteOwned(entry, path, metadata)) entries.Remove(entry);
+                    if (DeleteOwned(entry, path, metadata, timing)) entries.Remove(entry);
                 }
                 catch (IOException) { /* Locked captures stay retained; the hard quota provides backpressure. */ }
                 catch (UnauthorizedAccessException) { /* Never override file permissions. */ }
@@ -192,12 +270,14 @@ internal sealed class CaptureRetention(string root)
                 // Preserving such files must never silently expand the retention limit.
                 long actualBytes = 0;
                 int actualFrames = 0;
+                long start = Stopwatch.GetTimestamp();
                 CaptureStorageBudget.VisitFiles(Path.Combine(root, "observations"), file =>
                 {
                     if (!file.Extension.Equals(".png", StringComparison.OrdinalIgnoreCase)) return;
                     actualBytes = checked(actualBytes + file.Length);
                     actualFrames++;
                 });
+                timing?.MarkRotation("count", ref start);
                 // A changed/locked old entry can survive the ordinary sweep. Do not
                 // let that one entry prevent retiring other owned, unchanged frames
                 // when admitting the next capture. Preserve pins and the newest two.
@@ -213,7 +293,7 @@ internal sealed class CaptureRetention(string root)
                     try
                     {
                         var length = new FileInfo(path).Length;
-                        if (!DeleteOwned(entry, path, Path.ChangeExtension(path, ".json"))) continue;
+                        if (!DeleteOwned(entry, path, Path.ChangeExtension(path, ".json"), timing)) continue;
                         entries.Remove(entry);
                         actualFrames--;
                         actualBytes -= length;
@@ -221,7 +301,9 @@ internal sealed class CaptureRetention(string root)
                     catch (IOException) { /* Preserve locked or changed evidence. */ }
                     catch (UnauthorizedAccessException) { /* Never override permissions. */ }
                 }
+                start = Stopwatch.GetTimestamp();
                 Save(entries);
+                timing?.MarkRotation("save", ref start);
                 if (actualFrames + pendingFrames > LatestFrames + PinnedFrames || actualBytes + pendingBytes > RecentBytes + PinnedBytes)
                     throw new IOException("Capture retention is full; locked or unregistered evidence requires review");
             }

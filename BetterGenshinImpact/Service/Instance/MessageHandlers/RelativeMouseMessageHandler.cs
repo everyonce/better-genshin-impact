@@ -166,7 +166,7 @@ internal sealed class RelativeMouseMessageHandler
     {
         if (connection.RemoteEndpoint is { } endpoint)
         {
-            RemoveTarget(endpoint.WindowsSessionId);
+            RemoveTarget(endpoint, connection);
         }
         return InstanceIpcEnvelope.Response(
             request,
@@ -176,10 +176,11 @@ internal sealed class RelativeMouseMessageHandler
     /// <summary>
     /// 在子实例注销或连接断开时移除目标；最后一个目标移除后恢复本地鼠标状态。
     /// </summary>
-    internal void RemoveTarget(int windowsSessionId)
+    internal void RemoveTarget(InstanceEndpoint endpoint, InstanceConnection connection)
     {
-        _targets.TryRemove(windowsSessionId, out _);
-        StopIfUnused();
+        // A new worker may have subscribed before the old disconnect is observed.
+        if (_targets.TryRemove(new KeyValuePair<int, InstanceConnection>(endpoint.WindowsSessionId, connection)))
+            StopIfUnused();
     }
 
     internal bool IsGameMouseModeEnabled =>

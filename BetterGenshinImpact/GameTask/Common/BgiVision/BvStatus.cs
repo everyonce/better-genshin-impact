@@ -5,7 +5,7 @@ using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.QuickTeleport.Assets;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Helpers;
-using Microsoft.Extensions.Localization;
+using BetterGenshinImpact.GameTask.I18n;
 using OpenCvSharp;
 using System;
 using System.Globalization;
@@ -272,9 +272,7 @@ public static partial class Bv
                 RegionOfInterest = new Rect(0, 0, region.Width, region.Height / 2)
             });
 
-            CultureInfo cultureInfo = new CultureInfo(Config.OtherConfig.GameCultureInfoName);
-            IStringLocalizer stringLocalizer = App.GetService<IStringLocalizer<BvResxHelper>>() ?? throw new Exception();
-            string revival = stringLocalizer.WithCultureGet(cultureInfo, "复苏");
+            string revival = GameTextService.Instance.Get(GameTextKeys.Common.Revive, Config.OtherConfig.GameCultureInfoName);
             if (list.Any(r => r.Text.Contains(revival)))
             {
                 return true;
@@ -296,7 +294,9 @@ public static partial class Bv
             RecognitionType = RecognitionTypes.Ocr,
             RegionOfInterest = new Rect(0, region.Height / 4 * 3, region.Width, region.Height / 4)
         });
-        using var r = list.FirstOrDefault(r => r.Text.Contains("复苏"));
+
+        string revival = GameTextService.Instance.Get(GameTextKeys.Common.Revive, Config.OtherConfig.GameCultureInfoName);
+        using var r = list.FirstOrDefault(r => r.Text.Contains(revival));
         if (r != null)
         {
             r.Click();

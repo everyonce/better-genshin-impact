@@ -12,11 +12,8 @@ $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 if ((Test-Path -LiteralPath $OutputDirectory) -and (Get-ChildItem -LiteralPath $OutputDirectory -Force | Select-Object -First 1)) {
     throw "Choose an empty output directory. Existing files will not be overwritten: $OutputDirectory"
 }
-foreach ($asset in @('Map\Editor\index.html', 'Web\ScriptRepo\index.html')) {
-    if (!(Test-Path -LiteralPath (Join-Path $WebAssetsRoot $asset))) {
-        throw "Missing English web asset: $asset. Run Build/EnglishWeb/build.ps1 first."
-    }
-}
+$webInstaller = Join-Path $PSScriptRoot 'copy-english-pages.ps1'
+& $webInstaller -WebAssetsRoot $WebAssetsRoot
 # Retire superseded releases before allocating another portable runtime. The policy
 # pins the user's retained builds and preserves evidence through same-volume moves.
 $retentionScript = Join-Path $PSScriptRoot 'manage-release-retention.ps1'
@@ -31,20 +28,7 @@ if (!$SkipTests) {
 }
 & $DotNet publish (Join-Path $repo 'BetterGenshinImpact\BetterGenshinImpact.csproj') -c Release -p:Platform=x64 -m:1 -nr:false -p:UseSharedCompilation=false -r win-x64 --self-contained true -o $OutputDirectory
 if ($LASTEXITCODE) { throw 'English portable publish failed.' }
-foreach ($assetDirectory in @('Map\Editor', 'Web\ScriptRepo')) {
-    $destination = Join-Path $OutputDirectory "Assets\$assetDirectory"
-    New-Item -ItemType Directory -Path $destination -Force | Out-Null
-    Get-ChildItem -LiteralPath (Join-Path $WebAssetsRoot $assetDirectory) |
-        Copy-Item -Destination $destination -Recurse -Force
-}
-Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination $OutputDirectory
-Copy-Item -LiteralPath (Join-Path $repo 'Docs\English-Build.txt') -Destination $OutputDirectory
-Copy-Item -LiteralPath (Join-Path $repo 'Docs\Local-Setup.txt') -Destination $OutputDirectory
-$webSource = Join-Path $OutputDirectory 'English-Web-Source'
-New-Item -ItemType Directory -Path $webSource -Force | Out-Null
-foreach ($sourceItem in @('README.md', 'source.json', 'build.ps1', 'floor-names.json', 'floor-name-notes.md', 'patches', 'licenses')) {
-    Copy-Item -LiteralPath (Join-Path $repo "Build\EnglishWeb\$sourceItem") -Destination $webSource -Recurse -Force
-}
+& $webInstaller -WebAssetsRoot $WebAssetsRoot -OutputDirectory $OutputDirectory
 # Clean portable defaults for this English-game build. Existing installations are untouched.
 $config = @{ otherConfig = @{ uiCultureInfoName = 'en'; gameCultureInfoName = 'en' } }
 New-Item -ItemType Directory -Path (Join-Path $OutputDirectory 'User') -Force | Out-Null

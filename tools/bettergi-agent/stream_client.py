@@ -943,6 +943,8 @@ class AsyncVideoRecorder:
 
         try:
             self.directory.mkdir(parents=True, exist_ok=False)
+            from policy_rgb_archive import DispatchFrames
+            dispatch_frames = DispatchFrames()
             with (RecordingJournal(self.directory, 'frames.jsonl', reserve) as frames,
                   RecordingJournal(self.directory, 'observations.jsonl', reserve) as observations,
                   RecordingJournal(self.directory, 'events.jsonl', reserve) as events,
@@ -957,8 +959,10 @@ class AsyncVideoRecorder:
                         except queue.Empty:
                             break
                         try:
-                            events.write(json.dumps(item, separators=(',', ':'), allow_nan=False) + '\n')
-                        except Exception:
+                            events.write(json.dumps(dispatch_frames.encode(item), separators=(',', ':'), allow_nan=False) + '\n')
+                        except Exception as error:
+                            # Publish the cause before the controller sees any evidence loss.
+                            self.fail(error)
                             self.dropped_events += 1
                             raise
                     events.flush()
@@ -972,7 +976,8 @@ class AsyncVideoRecorder:
                         try:
                             observations.write(json.dumps(item, separators=(',', ':'), allow_nan=False) + '\n')
                             self.recorded_observations += 1
-                        except Exception:
+                        except Exception as error:
+                            self.fail(error)
                             self.dropped_observations += 1
                             raise
                     observations.flush()

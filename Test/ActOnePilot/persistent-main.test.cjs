@@ -33,16 +33,27 @@ function scene(now,kind='blank') {
   return {timestamp:now,screenshotPath:'blank.png',map:null,hud,ocr:[]};
 }
 
-async function runMain({storageVersion=1,focusFailures=0,sessionId=6,remote=true,enableInput=false,autoEnterGame,observations=['world'],cancelDuringFocus=false,requestSequence,missionSource}={}) {
+async function runMain({storageVersion=1,focusFailures=0,sessionId=6,remote=true,enableInput=false,autoEnterGame,observations=['world'],cancelDuringFocus=false,requestSequence,missionSource,onAck,onRelease}={}) {
   let now=100000,polls=0,releases=0,focuses=0,callback=null,observeCount=0,startupObservationCount=null;
   const files=new Map(),states=[],sleeps=[],captures=[],startupSteps=[],events=[];
-  const write=(p,t)=>{files.set(p,t);if(p==='controller-status.json')states.push(JSON.parse(t));return true;};
+  const write=(p,t)=>{
+    files.set(p,t);
+    if(p==='controller-status.json'){
+      const state=JSON.parse(t);
+      states.push(state);
+      if(state.settledRequestId && onAck){
+        const receipt=JSON.parse(files.get(`receipts/${state.session}/${state.settledRequestId}.json`));
+        onAck(state,receipt,releases);
+      }
+    }
+    return true;
+  };
   const api={now:()=>now,focusGame:async()=>{focuses++;if(focuses<=focusFailures)throw Error('No RDP game focus');},
     setHeartbeat:fn=>{callback=fn;},heartbeat:(_,force)=>callback(force),checkStop:()=>{},requireInputReady:()=>{},
     observe:async(session,n)=>{captures.push([session,n]);const kind=observations[Math.min(observeCount,observations.length-1)]||'blank';observeCount++;
       return scene(now,kind);},
     write,append:(p,t)=>write(p,(files.get(p)||'')+t),wasSeen:(s,id)=>files.has(`receipts/${s}/${id}.json`),
-    beginMission:()=>{events.length=0;},events:()=>events.slice(),release:()=>{releases++;},
+    beginMission:()=>{events.length=0;},events:()=>events.slice(),release:()=>{if(onRelease)onRelease(files);releases++;},
     sleep:async ms=>{now+=ms;},
     reconnectGame:()=>{startupSteps.push({step:'reconnectGame'});events.push({type:'reconnectGame',frameId:observeCount,startedAt:now,finishedAt:now});},
     startGame:step=>{startupSteps.push({step});return {frameId:observeCount};}};
@@ -75,6 +86,45 @@ async function runMain({storageVersion=1,focusFailures=0,sessionId=6,remote=true
   let error=null;try{await vm.runInContext(fs.readFileSync(path.join(root,'main.js'),'utf8'),context);}catch(e){error=e;}
   return {files,states,polls,releases,focuses,captures,sleeps,startupSteps,startupObservationCount,error};
 }
+
+test('the listener acknowledges the exact idle frame after release returns',async()=>{
+  const changes=[];
+  let released=null;
+  const h=await runMain({
+    onRelease(files){if(files.has('request.json'))released=JSON.parse(files.get('request.json')).id;},
+    onAck(s,r){changes.push({s,r,released});}
+  });
+  assert.ifError(h.error);
+  assert.deepEqual([...new Set(changes.map(x=>x.s.settledRequestId))],['request-1','request-2']);
+  for(const {s,r,released:id} of changes){
+    assert.equal(s.state,'idle');
+    assert.equal(s.activeRequestId,null);
+    assert.equal(s.frameId,r.frameId);
+    assert.equal(s.settledRequestId,id);
+    assert.equal(r.id,id);
+    assert.equal(r.status,'completed');
+  }
+  assert.ok(h.states.filter(s=>s.state!=='idle').every(s=>!s.settledRequestId));
+});
+
+test('a terminal receipt followed by a failed key-up is not acknowledged',async()=>{
+  let failed=false;
+  const h=await runMain({
+    onRelease(files){
+      if(!files.has('request.json') || failed)return;
+      const {id,session}=JSON.parse(files.get('request.json'));
+      const raw=files.get(`receipts/${session}/${id}.json`);
+      if(id==='request-1' && raw && JSON.parse(raw).status==='completed'){
+        failed=true;
+        throw Error('Key release failed');
+      }
+    }
+  });
+  assert.ifError(h.error);
+  assert.equal(failed,true);
+  assert.ok(h.states.every(s=>s.settledRequestId!=='request-1'));
+  assert.ok(h.states.some(s=>s.settledRequestId==='request-2'));
+});
 
 test('actual main listener survives two hours and a month idle, then honors explicit stop',async()=>{
   const h=await runMain();assert.equal(h.error,null);assert.equal(h.polls,3);assert.equal(h.focuses,1);

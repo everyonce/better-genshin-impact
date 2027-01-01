@@ -18,7 +18,9 @@ var ActOneMission = (function () {
             Number.isInteger(observation.timestamp) && stamp.capturedAt <= observation.timestamp && observation.timestamp <= now);
     }
     function freshGroundScanIdentity(observation, now) {
-        return matchingGroundScanIdentity(observation,now) && now-observation.hud.captureStamp.capturedAt<=1000;
+        // On a moving frame the last part of the step isn't visible yet.
+        var maxAge=observation&&observation.timings&&observation.timings.duringMovement ? 400 : 1000;
+        return matchingGroundScanIdentity(observation,now) && now-observation.hud.captureStamp.capturedAt<=maxAge;
     }
     function groundScanStopReason(observation, now) {
         if (!freshGroundScanIdentity(observation, now)) return 'Fresh ground enemy scan required';
@@ -35,8 +37,12 @@ var ActOneMission = (function () {
     function normalize(degrees) { return (degrees % 360 + 360) % 360; }
     function bearing(from, to) { return normalize(Math.atan2(-(to.y - from.y), -(to.x - from.x)) * 180 / Math.PI); }
     // Use the same heading convention and mouse sensitivity for navigation and a camera-only observation.
-    function waypointHeadingError(from,to){return (from.cameraAngle-bearing(from,to)+540)%360-180;}
-    function navigationTurnPixels(error){return Math.max(-750,Math.min(750,Math.round(-8*error)));}
+    function signedHeading(angle){return (angle+540)%360-180;}
+    function waypointHeadingError(from,to){return signedHeading(from.cameraAngle-bearing(from,to));}
+    function navigationTurnPixels(error,calibration){
+        var pixelsPerDegree=calibration===9||calibration===10?calibration:8;
+        return Math.max(-750,Math.min(750,Math.round(-pixelsPerDegree*error)));
+    }
 
     // The first render after key-up can precede the last bit of forward motion.
     // Use it only for continuing on the same heading with room for another full
@@ -47,6 +53,15 @@ var ActOneMission = (function () {
         var health=o.hud.health,before=stream.frame.hud.health;
         if(health.current!==before.current||health.max!==before.max)return false;
         return straightAdvance(o.map,stream);
+    }
+
+    // The bridge centerline is surveyed in both directions. Stay away
+    // from its edges and finish using settled captures near each waypoint.
+    function onBridge(p){
+        if(!p||p.map!=='Teyvat')return false;
+        var x=p.x+1025.95,y=p.y-2185.35,dx=26.15,dy=13.45;
+        var span=Math.hypot(dx,dy);
+        return Math.abs(x*dy-y*dx)<=1.75*span && Math.abs(x*dx+y*dy)<=(span+.01)*span;
     }
 
     function straightAdvance(m,stream){
@@ -62,25 +77,50 @@ var ActOneMission = (function () {
         return freshGroundScanIdentity(o,now) && healthyGroundScene(o,r,allowBars);
     }
     // Keep scene recognition independent of capture age so we can decide whether to look again.
-    function healthyGroundScene(o,r,allowBars){
-        var h=o&&o.hud,m=o&&o.map,p=h&&h.health;
+    function measuredGroundScene(o,r,allowBars){
+        var h=o&&o.hud,m=o&&o.map;
         return !!(h&&o.session===r.session&&!o.fastSample&&!o.mapPositionInherited&&
             namedDialogueAccount(o,r.expectedUid)&&m&&m.map==='Teyvat'&&Number.isFinite(m.x)&&Number.isFinite(m.y)&&
             Number.isFinite(m.cameraAngle)&&h.world===true&&h.groundControls===true&&
             !h.auto&&!h.climbing&&!h.swimming&&!h.bigMap&&!h.journal&&!h.choice&&!h.dialogueReady&&!h.tutorialStep&&
-            !h.lowHealth&&!h.loading&&!h.unknownHud&&!h.aerialBossVisible&&!h.hostileDirectionArrow&&
-            validHealth(p)&&p.current>=p.max*.6&&Array.isArray(h.enemyBars)&&(allowBars||h.enemyBars.length===0));
+            !h.loading&&!h.unknownHud&&!h.aerialBossVisible&&!h.hostileDirectionArrow&&
+            Array.isArray(h.enemyBars)&&(allowBars||h.enemyBars.length===0));
+    }
+
+    // Walking and interaction also require a healthy player on that spot.
+    function healthyGroundScene(o,r,allowBars){
+        var h=o&&o.hud,p=h&&h.health;
+        return measuredGroundScene(o,r,allowBars) && !h.lowHealth && validHealth(p) && p.current>=p.max*.6;
     }
 
     // A second component can mask a directional arrow in the normal one-arrow classifier.
     // Keep possible warning-ring icons and near-horizontal health rails outside a travel look.
-    function gridRelookFragments(h){
+    // Use this evidence only for a camera look on departure. The reported scan
+    // remains ambiguous, and moving still requires new clear observations.
+    function roofOrFringe(r,c){
+        var area=r.width*r.height,count=r.orangePixels;
+        if(!('fringe' in r))return count===area;
+        var f=r.fringe,center=(2*Math.ceil(c.width/2)+1)*(2*Math.ceil(c.height/2)+1);
+        return Number.isInteger(count)&&count>area/2&&count<area&&!!f&&
+            f.orangeCenterPixels===center&&Number.isInteger(f.redPixels)&&
+            f.redPixels>0&&f.redPixels<=count&&f.unmatchedPixels===0;
+    }
+
+    function roofVerified(frame,target,c){
+        var r=c.guildRoof,stamp=frame.hud.captureStamp;
+        return r&&stamp&&r.session===frame.session&&r.frameId===frame.frameId&&r.capturedAt===stamp.capturedAt&&
+            r.left===Math.round(c.x)-28&&r.top===Math.round(c.y)-24&&r.width===57&&r.height===49&&
+            roofOrFringe(r,c)&&!frame.hud.hostileDirectionArrow&&
+            atCityDeparture(frame,target,'guild')&&atKatheryneCounter(frame);
+    }
+    function gridRelookFragments(h,frame,target){
         var items=h.enemyBarDiagnostic&&h.enemyBarDiagnostic.fieldCandidates;
         return Array.isArray(items)&&items.length===h.enemyBarObservation.candidateCount&&items.every(function(c){
-            return c&&[c.x,c.y,c.width,c.height,c.rectangularity].every(Number.isFinite)&&c.width>0&&c.height>0&&
-                !(c.width>=10&&c.width<=20&&c.height>=7&&c.height<=18&&Math.abs(c.x-960)>=390&&
-                  Math.abs(c.y-540)<=230&&Math.abs(Math.hypot(c.x-960,c.y-540)-495)<=42)&&
-                !(c.width>=16&&c.width/c.height>=3&&c.rectangularity>=.65);
+            if(!c||![c.x,c.y,c.width,c.height,c.rectangularity].every(Number.isFinite)||c.width<=0||c.height<=0||
+               c.width>=16&&c.width/c.height>=3&&c.rectangularity>=.65)return false;
+            var warning=c.width>=10&&c.width<=20&&c.height>=7&&c.height<=18&&Math.abs(c.x-960)>=390&&
+                Math.abs(c.y-540)<=230&&Math.abs(Math.hypot(c.x-960,c.y-540)-495)<=42;
+            return !warning||!!(frame&&target&&roofVerified(frame,target,c));
         });
     }
     // Use the walking bearing only on the streets and bridge where the minimap cone
@@ -89,13 +129,13 @@ var ActOneMission = (function () {
         [-881.6,2264.2],[-893,2257.1],[-902,2244],[-911.31,2240.56],[-913.51,2232.67],[-920,2237],
         [-925.9,2233.1],[-937.3,2227.9],[-962.6,2216.7],[-999.8,2198.8],[-1052.1,2171.9],[-1100,2190],[-1120.64,2190.83]
     ];
-    function nearPath(p, points) {
+    function nearPath(p, points, tolerance=3) {
         if(p.map!=='Teyvat')return false;
         for(var i=1;i<points.length;i++) {
             var a=points[i-1],b=points[i];
             var x=p.x-a[0],y=p.y-a[1],dx=b[0]-a[0],dy=b[1]-a[1];
             var t=Math.max(0,Math.min(1,(x*dx+y*dy)/(dx*dx+dy*dy)));
-            if(Math.hypot(x-t*dx,y-t*dy)<3)return true;
+            if(Math.hypot(x-t*dx,y-t*dy)<tolerance)return true;
         }
         return false;
     }
@@ -127,20 +167,32 @@ var ActOneMission = (function () {
             Math.hypot(o.map.x+1120.63,o.map.y-2190.83)<=2&&Math.hypot(target.x+1148,target.y-2193)<1);
     }
     var fountainDescent=[[-867.68,2281.37],[-882.15,2262.4]];
+    // Measured standing position at Katheryne's window, shared by both approaches.
+    var guildCounter=[-913.51,2232.67];
+
     // Set the pitch before the first turn on these streets. Looking at the
     // paving keeps red roofs and awnings out of the HUD warning area.
     var cityLegs=[
         {start:[-867.68,2281.37], next:[-869,2278]},      // Teleport stairs.
-        {start:[-937.3,2227.9], next:[-925.9,2233.1]},    // City gate to Guild.
-        {start:[-913.51,2232.67], next:[-920,2237]}        // Guild back to the gate.
+        {name:'cityEntrance',start:[-937.3,2227.9], next:[-925.9,2233.1]},    // City gate to Guild.
+        {name:'guild', start:guildCounter, next:[-920,2237]}        // Guild back to the gate.
     ];
-    function atCityDeparture(o,target) {
+    function atCityDeparture(o,target,name) {
         if(!o||!o.map||o.map.map!=='Teyvat'||target.map!=='Teyvat')return false;
         function distance(p,point){return Math.hypot(p.x-point[0],p.y-point[1]);}
-        var onStreet=cityLegs.some(leg=>distance(o.map,leg.start)<=2&&distance(target,leg.next)<1);
+        var onStreet=cityLegs.some(leg=>(!name||leg.name===name)&&distance(o.map,leg.start)<=2&&distance(target,leg.next)<1);
         // Older itineraries walk directly from the teleport toward the fountain.
-        return onStreet||distance(o.map,fountainDescent[0])<2&&distance(target,fountainDescent[1])<1&&
+        return onStreet||!name&&distance(o.map,fountainDescent[0])<2&&distance(target,fountainDescent[1])<1&&
             Math.abs(waypointHeadingError(o.map,target))<=8;
+    }
+    // The camera can swing back over the awning after the first stride. Use
+    // the same re-observation strategy while still on the measured departure.
+    function onGuildStreet(image,target){
+        if(atCityDeparture(image,target,'guild'))return true;
+        if(!image||!image.map||image.map.map!=='Teyvat'||target.map!=='Teyvat')return false;
+        var street=cityLegs.find(leg=>leg.name==='guild');
+        return Math.hypot(target.x-street.next[0],target.y-street.next[1])<1&&
+            nearPath(image.map,[street.start,street.next],1);
     }
     // Inner district measured on City_102. These bounds permit a stationary
     // camera look only. A new ground scan still has to authorize movement.
@@ -175,11 +227,11 @@ var ActOneMission = (function () {
                 Math.abs(Math.hypot(c.x-960,c.y-540)-495)>55));
     }
     // These fragments justify pausing or looking for a clear view, never walking.
-    function fieldNeedsRelook(request,image,now) {
+    function fieldNeedsRelook(request,image,now,lookTarget) {
         if(!relookField(image,request,now,false))return false;
         var h=image.hud,scan=h.enemyBarObservation;
         return scan.state==='ambiguous'&&scan.reason==='unanchored_bar_shaped_components'&&scan.acceptedCount===0&&
-            Number.isInteger(scan.candidateCount)&&scan.candidateCount>=1&&scan.candidateCount<=64&&gridRelookFragments(h)&&
+            Number.isInteger(scan.candidateCount)&&scan.candidateCount>=1&&scan.candidateCount<=64&&gridRelookFragments(h,image,lookTarget)&&
             h.health.current>=h.health.max*.85;
     }
     // City_102 gives the axis between the two posts. Aiming at the far end of the
@@ -228,12 +280,18 @@ var ActOneMission = (function () {
         }
         return true;
     }
+
+    // Both city look paths require the selected name as well as a position at the desk.
+    function atKatheryneCounter(o) {
+        return Math.hypot(o.map.x-guildCounter[0],o.map.y-guildCounter[1])<=2 &&
+            namedNpcPrompt(o,'Katheryne').selected;
+    }
     // At the end of the firing lane, walking forward faces the sunset. Looking to
     // the right faces the tower instead (measured bearing 292.5 degrees).
     var towerRoadEnd=[[-1187,2207],[-1178.748,2208.937]];
-    async function walkSideways(api,observe,request,image,lastClear,target,deadline) {
+    async function walkSideways(api,observe,request,image,lastClear,target,deadline,justTurned) {
         if(!api.stepSideways || !request.groundHandoff || !request.requireMeasuredGround || !lastClear ||
-           !fieldNeedsRelook(request,image,api.now()))return null;
+           !fieldNeedsRelook(request,image,api.now(),target))return null;
 
         var atTower=nearPath(target,towerRoadEnd) &&
             Math.hypot(target.x-towerRoadEnd[1][0],target.y-towerRoadEnd[1][1])<1;
@@ -242,10 +300,14 @@ var ActOneMission = (function () {
         if(!onRoad(lastClear.map)||!onRoad(target))return null;
         var current=image, proof={waypoint:target,sourceFrameId:image.frameId,turns:0,steps:[],inputMs:0};
         function gap(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
-        // Miles patrols across the guild approach. In range of his exact talk
-        // prompt we can still check movement and keep walking without pressing F.
-        function passingGuard() {
-            return !atTower && Math.hypot(current.map.x+918.58,current.map.y-2218.57)<=4 &&
+        function expectedNpc() {
+            if(atTower)return false;
+            // Facing along the street puts the red canopy above the next waypoint.
+            // Looking across the street brings the same counter back into view.
+            if(atCityDeparture(current,target,'guild')&&atKatheryneCounter(current))return true;
+            // Miles patrols across the guild approach. In range of his exact talk
+            // prompt we can still check movement and keep walking without pressing F.
+            return Math.hypot(current.map.x+918.58,current.map.y-2218.57)<=4 &&
                 namedNpcPrompt(current,'Miles').selected;
         }
         // Include the pose, clock and player on the actual frame used for input.
@@ -253,53 +315,102 @@ var ActOneMission = (function () {
             return relookField(current,request,api.now(),false) && onRoad(current.map) &&
                 current.frameId>previous.frameId && current.hud.captureStamp.capturedAt>previous.hud.captureStamp.capturedAt &&
                 current.hud.health.max===previous.hud.health.max && current.hud.health.current===previous.hud.health.current &&
-                !current.hud.objectiveChanged && (!current.hud.interact || passingGuard()) &&
+                !current.hud.objectiveChanged && (!current.hud.interact || expectedNpc()) &&
                 Array.isArray(current.hud.objectives) && current.hud.objectives.every(x=>typeof x==='string'&&!x.trim());
         }
         function difference(a,b){return (a-b+540)%360-180;}
         function clear(){return !groundScanStopReason(current,api.now());}
-        async function read(maxMove) {
+        async function read(maxMove,captureAfter) {
             var previous=current;
-            api.checkStop();await api.sleep(150);
+            api.checkStop();
+            var wait=captureAfter?captureAfter-api.now():150;
+            if(wait>0)await api.sleep(wait);
             current=await observe();
             return agrees(previous)&&gap(previous.map,current.map)<=maxMove;
         }
 
-        // Start only during normal forward travel, facing the next waypoint. Require two
+        // At the guild desk the roof can obscure the waypoint *during* the
+        // turn to face it. Verify that turn before requesting another look.
+        // Before stepping we still need two clear views across the road.
+        function canLookFrom(view) {
+            var error=waypointHeadingError(view.map,target);
+            if(Math.abs(error)<=12)return true;
+            if(!justTurned||!atCityDeparture(lastClear,target,'guild')||
+               !atCityDeparture(view,target,'guild')||gap(view.map,lastClear.map)>1)return false;
+            var before=waypointHeadingError(lastClear.map,target);
+            var turned=difference(view.map.cameraAngle,lastClear.map.cameraAngle);
+            return Math.abs(error)<=Math.abs(before)-5&&turned*before<0;
+        }
+
+        // Start only during normal travel toward the next waypoint. Require two
         // stationary views with no anchor, solid bar, or warning shape in either image.
         if(!agrees(lastClear)||gap(lastClear.map,image.map)>8||!pathToGoal(image.map)||
-           Math.abs(waypointHeadingError(image.map,target))>12||api.now()+10000>=deadline)return null;
+           !canLookFrom(image)||api.now()+10000>=deadline)return null;
         function finish(error){return {error:error,field:current,proof:proof};}
         if(!await read(1))return finish('Road view changed');
 
         // After a turn the camera may still be moving while Kaeya is stationary.
         // Give it one more image to settle before deciding which way to look.
         if(Math.abs(difference(current.map.cameraAngle,image.map.cameraAngle))>4){
-            if(!fieldNeedsRelook(request,current,api.now()) ||
+            // If the ambiguity clears as the camera settles, require a second clear view.
+            // The side-step path below still needs two ambiguous views and its original fragments.
+            var clearedDuringTurn=clear();
+            if((!clearedDuringTurn && !fieldNeedsRelook(request,current,api.now(),target)) ||
                gap(current.map,lastClear.map)>8 || !pathToGoal(current.map) ||
-               Math.abs(waypointHeadingError(current.map,target))>12)
+               !canLookFrom(current))
                 return finish('Road view changed');
             var first=image;
             image=current;
             proof.settlingFrameId=image.frameId;
             if(!await read(1) || gap(first.map,current.map)>1 ||
-               Math.abs(difference(current.map.cameraAngle,image.map.cameraAngle))>4)
+               Math.abs(difference(current.map.cameraAngle,image.map.cameraAngle))>4 ||
+               clearedDuringTurn&&(!clear()||!pathToGoal(current.map)||!canLookFrom(current)))
                 return finish('Road view changed');
         }
         proof.pairedFrameId=current.frameId;
-        if(clear())return finish();
+        if(clear()){
+            proof.clearedWhileStill=true;
+            return finish();
+        }
 
         // Face away from the market stall or toward the platform.
         var flecks=image.hud.enemyBarDiagnostic.fieldCandidates;
-        var lookLeft=!atTower&&flecks.reduce((n,c)=>n+c.x-960,0)>=0;
+        // At the guild counter the pavement is to our left. Roof and HUD
+        // highlights on either side can flicker as we turn toward it.
+        var lookLeft=!atTower&&(atCityDeparture(image,target,'guild')||flecks.reduce((n,c)=>n+c.x-960,0)>=0);
         proof.side=lookLeft?'right':'left';
         var nextYaw=normalize(bearing(image.map,target)+(lookLeft?-90:90));
         if(atTower&&Math.abs(difference(nextYaw,292.5))>25)return finish('Sideways view would miss the tower');
         // Recheck immediately before pressing the key, including time to park.
         function requireInput(walking) {
             if(api.now()+7000>=deadline || !relookField(current,request,api.now(),false) ||
-               !(clear()||!walking&&fieldNeedsRelook(request,current,api.now())))
+               !(clear()||!walking&&fieldNeedsRelook(request,current,api.now(),target)))
                 throw new Error('Road input needs a current ground scan');
+        }
+
+        // The first minimap after key-up can show only part of the step.
+        // Accept the rest only along the commanded direction, within the
+        // original four-unit limit, followed by a stationary view.
+        var lastStepOrigin;
+        async function confirmStepEnded(stepEnd,oldError,yaw){
+            if(!atTower || !lastStepOrigin || api.now()+7000>=deadline)return false;
+            var step=proof.steps[proof.steps.length-1];
+            if(step.to!==stepEnd.frameId)return false; // Only the first realignment after this step.
+            function alongStep(){
+                var direction=lastStepOrigin.cameraAngle+(proof.side==='left'?-90:90);
+                return gap(lastStepOrigin,current.map)<=4 &&
+                    gap(current.map,target)<gap(stepEnd.map,target) &&
+                    Math.abs(difference(bearing(stepEnd.map,current.map),direction))<=20;
+            }
+            var turned=current;
+            if(!alongStep() || Math.abs(difference(turned.map.cameraAngle,yaw))>=Math.abs(oldError))return false;
+            var earliest=turned.hud.captureStamp.capturedAt+150;
+            if(!await read(.25,earliest) || current.hud.captureStamp.capturedAt<earliest ||
+                !clear() || !pathToGoal(current.map) || !alongStep() ||
+                Math.abs(difference(current.map.cameraAngle,turned.map.cameraAngle))>5 ||
+                Math.abs(waypointHeadingError(current.map,target)-90)>8)return false;
+            step.turnReading=turned.frameId;
+            return true;
         }
 
         // Face perpendicular to the road. Once walking, Genshin can turn
@@ -313,8 +424,13 @@ var ActOneMission = (function () {
                 await api.rotate(navigationTurnPixels(err),()=>requireInput(midStride));
                 proof.inputMs+=api.now()-t;
                 proof.turns++;
-                if(!await read(1)||gap(station,current.map)>1)return 'Field changed during camera turn';
+                var beforeTurn=current;
+                if(!await read(midStride&&atTower?4:1))return 'Field changed during camera turn';
                 if(midStride&&(!clear()||!pathToGoal(current.map)))return 'Lost clear path during camera turn';
+                if(gap(station,current.map)>1||gap(beforeTurn.map,current.map)>1){
+                    if(midStride&&await confirmStepEnded(beforeTurn,err,yaw))return;
+                    return 'Field changed during camera turn';
+                }
                 var angle=difference(current.map.cameraAngle,yaw);
                 if(Math.abs(angle)>=Math.abs(err))return 'Road turn was not visible';
                 err=angle;
@@ -324,7 +440,7 @@ var ActOneMission = (function () {
         if(turnError)return finish(turnError);
         // The canopy at the guild can stay below Kaeya's feet after a sideways
         // turn. Raise the camera once to get it out of view before trying D or A.
-        if(!clear()&&!atTower&&api.raiseMarketView&&fieldNeedsRelook(request,current,api.now())&&
+        if(!clear()&&!atTower&&api.raiseMarketView&&fieldNeedsRelook(request,current,api.now(),target)&&
            current.hud.enemyBarDiagnostic.fieldCandidates.every(c=>c.y>=720)){
             var from=current;
             var began=api.now();
@@ -368,11 +484,24 @@ var ActOneMission = (function () {
             var began=api.now();
             await api.stepSideways(start,proof.side,proof.steps.length&&distance>4?400:250,()=>requireInput(true));
             proof.inputMs+=api.now()-began;
+            lastStepOrigin=start.map;
             var step={from:start.frameId};proof.steps.push(step);
             if(!await read(4))return finish('Could not measure side step');
+            var progress=distance-gap(current.map,target);
+            // The minimap can still show the pre-step position while
+            // Kaeya is visibly moving. Measure once more with keys up.
+            if(progress<.5&&clear()&&api.now()+7000<deadline){
+                step.firstReading=current.frameId;
+                var heading=current.map.cameraAngle;
+                var sampleAt=current.hud.captureStamp.capturedAt+150;
+                if(!await read(4,sampleAt)||current.hud.captureStamp.capturedAt<sampleAt||!clear()||gap(start.map,current.map)>4||
+                    Math.abs(difference(heading,current.map.cameraAngle))>5)
+                    return finish('Lost the road while measuring a side step');
+                progress=distance-gap(current.map,target);
+            }
             step.to=current.frameId;
-            step.progress=distance-gap(current.map,target);
-            if(step.progress<.5)return finish('No progress along road');
+            step.progress=progress;
+            if(progress<.5)return finish('No progress along road');
         }
     }
 
@@ -401,25 +530,64 @@ var ActOneMission = (function () {
             Array.isArray(h.enemyBars)&&!h.enemyBars.length&&h.enemyBarObservation.state==='unavailable'&&
             h.enemyBarObservation.reason==='not_recognized_overworld_ground';
     }
+
+    // The gold trim of the teleport platform can read as a fragment
+    // of a quest. At the gate a camera reset can disambiguate it.
+    // Both readings afterward still have to show an empty tracker.
+    // The journal button is centered near (60, 200) at 1080p. Its OCR
+    // box sometimes clips the top of the quest tracker. Discard that view
+    // and read twice more before deciding whether to move the camera.
+    function isJournalButton(row) {
+        if(!Number.isFinite(row.width)||!Number.isFinite(row.height))return false;
+        var x=row.x+row.width/2,y=row.y+row.height/2;
+        return row.text.trim().length<=2 && Math.abs(x-60)<=8 && Math.abs(y-200)<=12 &&
+            row.width>=36 && row.width<=80 && row.height>=36 && row.height<=80 &&
+            row.y+row.height<=244;
+    }
     // A flame can enter the last image after both native arrivals. Keep the waypoint,
     // release all controls and hand off through inventory as for a failed second scan.
     function pauseAtArrival(request,result,image,now) {
         return atProvenWaypoint(request,result,image)&&fieldNeedsRelook(request,image,now);
     }
-    async function waypointRelook(r,o,api,observe){
+    async function waypointRelook(r,o,api,observe,verifyWithReceipt){
         var grid=r.step==='explorationWaypointRelook',target=r.waypoints[0],lastError,dx;
+        var pairStart,settleMs=180;
         // A skyline fragment can disappear while we are stopped. When the
         // interrupted return walk asks for a better view, still take that look.
         var lowerReturn=grid&&r.lowerReturnView===true;
+        // After centering the camera at Katheryne, her awning can still obscure
+        // the street. Use the remaining look to turn toward our exit.
+        // If we're already facing our exit, look 90 degrees left. This is
+        // the camera view used to strafe right down the same street.
+        var across=grid&&r.lookAcrossGuildStreet===true;
+        // A gate reset can frame the red skyline. Once the camera is
+        // level, the next useful view is along the road to the archer.
+        var tower=grid&&r.lookTowardTowerRoad===true;
+        var atTurnLocation=tower?atGateDeparture:onGuildStreet;
+        var headingTurn=grid&&(tower||across||r.lookTowardGuildExit===true);
+        function lookError(map){
+            var error=waypointHeadingError(map,target);
+            return across?signedHeading(error+90):error;
+        }
         function needsPaving(image){
-            if(lowerReturn&&!returningToGate(image.map,target))return false;
-            if(lowerReturn&&image.hud.enemyBarObservation.state==='clear')return true;
+            if(lowerReturn){
+                if(!returningToGate(image.map,target))return false;
+                if(image.hud.enemyBarObservation.state==='clear')return true;
+                // Mondstadt’s spires catch the sun even from the camp road.
+                // Only look down in place. Keep the entire warning ring
+                // clear, in addition to the normal source-image checks.
+                var edges=image.hud.enemyBarDiagnostic?.fieldCandidates;
+                if(Array.isArray(edges)&&edges.length&&edges.every(c=>c.y<400&&c.width<=24&&c.height<=10&&
+                    Math.abs(Math.hypot(c.x-960,c.y-540)-495)>55))return true;
+            }
+            // Looking back into the booth puts tiles anywhere on screen.
+            // checkSource still requires every fragment to pass the
+            // enemy arrow and bar checks before any camera input.
+            if(grid&&onGuildStreet(image,target))return true;
+
             return cityRoofLook(image,target);
         }
-        // The gold trim of the teleport platform can read as a fragment
-        // of a quest. At the gate a camera reset can disambiguate it.
-        // Both readings afterward still have to show an empty tracker.
-        function trackerPermitsLook(frame,allowFragment,atGate) {
+        function trackerPermitsLook(frame,allowFragment,atGate,purpose) {
             var rows=frame.hud.objectives;
             if(!Array.isArray(rows)||rows.some(v=>typeof v!=='string'))return false;
             if(rows.every(v=>!v.trim()))return true;
@@ -430,30 +598,66 @@ var ActOneMission = (function () {
             // when the full-screen pass found no text under the minimap.
             // After the reset both the native and independent observations
             // must still have an empty tracker before the route continues.
-            return /^(?:[A-Z]{1,2}|[0-9]{1,2})$/.test(rows[0].trim())&&
-                Array.isArray(frame.ocr)&&frame.ocr.length>0&&!frame.ocr.some(row=>
-                    !row||!Number.isFinite(row.x)||!Number.isFinite(row.y)||row.height!==undefined&&!Number.isFinite(row.height)||
-                    typeof row.text!=='string'||
-                    row.text.trim()&&row.x<700&&row.y<315&&row.y+(row.height||0)>=230);
+            // A lone lowercase letter can come from the cropped pass on foliage.
+            // It allows another observation after a reset, never a camera input.
+            return (/^(?:[A-Z]{1,2}|[0-9]{1,2})$/.test(rows[0].trim())||
+                purpose==='confirmGate'&&/^[a-z]$/.test(rows[0].trim()))&&
+                // The journal button can overhang the crop when the horizon returns.
+                // Both exceptions permit only an observation while standing still.
+                noTrackerTextInFullImage(frame,purpose==='recheckTracker'||purpose==='confirmGate');
         }
-        var resetGate=grid&&atGateDeparture(o,target)&&!groundScanStopReason(o,api.now());
-        // At the counter Katheryne's red canopy can require a lower view even while
-        // her prompt is selected. Allow pitch only, with the same stationary pair.
+
+        // The cropped and full-image OCR passes can disagree on scenery.
+        // Malformed or missing OCR never counts as an empty tracker region.
+        function noTrackerTextInFullImage(frame,allowJournal){
+            return Array.isArray(frame.ocr)&&frame.ocr.length>0&&!frame.ocr.some(row=>
+                !row||!Number.isFinite(row.x)||!Number.isFinite(row.y)||row.height!==undefined&&!Number.isFinite(row.height)||
+                typeof row.text!=='string'||
+                row.text.trim()&&row.x<700&&row.y<315&&row.y+(row.height||0)>=230&&
+                !(allowJournal&&isJournalButton(row)));
+        }
+
+        // At the Guild stairs the emblem above Katheryne can read as “4”.
+        // This permits a new observation. Two genuinely empty tracker reads
+        // in a row are still required before any camera input.
+        function uncertainGuildTracker(){
+            if(!grid||!atCityDeparture(o,target,'cityEntrance')||!o.hud||o.hud.interact)return false;
+            const rows=o.hud.objectives;
+            return Array.isArray(rows)&&rows.length===1&&typeof rows[0]==='string'&&
+                rows[0].trim()==='4'&&noTrackerTextInFullImage(o,false);
+        }
+        var resetGate=grid&&!headingTurn&&atGateDeparture(o,target)&&!groundScanStopReason(o,api.now());
+        // At the counter Katheryne's red canopy can obscure the street even while
+        // her prompt is selected. The pair also protects the second look toward the exit.
         // Talking to her still requires the later independent clear scan.
         function canLookWithPrompt() {
             if(!grid||lowerReturn||!needsPaving(o))return false;
             if(insideCity(o.map)&&insideCity(target)){
                 var alfry=Math.hypot(o.map.x+844.9,o.map.y-2224.4)<=4;
                 var mikhail=Math.hypot(o.map.x+872.8,o.map.y-2275.2)<=4;
-                var katheryne=Math.hypot(o.map.x+913.51,o.map.y-2232.67)<=2;
                 return alfry&&namedNpcPrompt(o,'Alfry').selected||
                     mikhail&&namedNpcPrompt(o,'Mikhail').selected||
-                    katheryne&&namedNpcPrompt(o,'Katheryne').selected;
+                    atKatheryneCounter(o);
             }
             return false;
         }
+        // Use the earlier image to establish that the scene stayed still up to the
+        // second exposure. OCR and archiving the second image can take time. At the
+        // actual input boundary checkSource still checks the latest image against now.
+        function closeInTime(previous){
+            return freshGroundScanIdentity(previous,o.hud.captureStamp.capturedAt);
+        }
         function checkSource(){
-            if(grid&&api.now()+180>=r.createdAt+r.deadlineMs)throw new Error('Exploration waypoint look deadline reached');
+            // After a completed walk to the Guild, keep the selected NPC
+            // in both pre-turn images. This look has no movement authority.
+            if(grid&&r.talkTo==='Katheryne'&&
+                    (!o.map||!atKatheryneCounter(o)||Math.hypot(target.x-guildCounter[0],target.y-guildCounter[1])>=1))
+                throw new Error('Katheryne is no longer selected');
+            // If the camera driver was delayed, recheck the pair and apply
+            // the ordinary field age limit to the latest image at input time.
+            if(grid&&pairStart&&!closeInTime(pairStart))
+                throw new Error('The stationary camera images no longer form a pair');
+            if(grid&&api.now()+(pairStart?settleMs+180:180)>=r.createdAt+r.deadlineMs)throw new Error('Exploration waypoint look deadline reached');
             if(!relookField(o,r,api.now(),false)||(o.hud.interact&&!canLookWithPrompt())||(Math.hypot(o.map.x-target.x,o.map.y-target.y)<.75&&!(grid&&needsPaving(o))))
                 throw new Error('Waypoint relook requires the current healthy field and no selected interaction');
             if(resetGate&&(!atGateDeparture(o,target)||groundScanStopReason(o,api.now())))
@@ -461,20 +665,26 @@ var ActOneMission = (function () {
             var scan=o.hud.enemyBarObservation;
             var fragments=scan.state==='ambiguous'&&scan.reason==='unanchored_bar_shaped_components'&&
                 scan.acceptedCount===0&&Number.isInteger(scan.candidateCount)&&scan.candidateCount>=1&&
-                scan.candidateCount<=64&&(!grid||gridRelookFragments(o.hud));
+                scan.candidateCount<=64&&(!grid||gridRelookFragments(o.hud,o,target));
+            if(headingTurn){
+                var angle=Math.abs(waypointHeadingError(o.map,target));
+                if(!atTurnLocation(o,target)||(across?angle>12:angle<=8))
+                    throw new Error(tower?'The gate or camera bearing changed':'The Guild street or camera bearing changed');
+            }
             if(lowerReturn&&!needsPaving(o))throw new Error('Not on the measured road back to the gate');
-            var departing=grid&&(atCityDeparture(o,target)||resetGate||lowerReturn)&&!groundScanStopReason(o,api.now());
+            var departing=grid&&(atCityDeparture(o,target)||onGuildStreet(o,target)||resetGate||tower||lowerReturn)&&!groundScanStopReason(o,api.now());
             if(!(fragments||departing) || grid&&(o.hud.health.current<o.hud.health.max*.85||
                 !trackerPermitsLook(o,resetGate,resetGate)))
                 throw new Error('Waypoint relook requires an unanchored zero-accepted scan or a clear street');
         }
         function clearOnCapture(){
-            // A torch can flicker out while a look request is being delivered.
-            // This permits a new observation with no input. The downward
-            // look before the city stairs is deliberate even on clear ground.
+            // A torch can flicker out in transit, allowing an input-free read.
+            // Still take a requested turn when this happens, so we don't
+            // spend the last look facing the same booth or skyline.
             var t=api.now();
             return !!(grid&&t+180<r.createdAt+r.deadlineMs&&relookField(o,r,t,false)&&
-                !groundScanStopReason(o,t)&&!resetGate&&!lowerReturn&&!atCityDeparture(o,target)&&o.hud.health.current>=o.hud.health.max*.85&&
+                !groundScanStopReason(o,t)&&!resetGate&&!lowerReturn&&
+                !headingTurn&&!atCityDeparture(o,target)&&o.hud.health.current>=o.hud.health.max*.85&&
                 trackerPermitsLook(o,false));
         }
         function sameYaw(a,b){
@@ -492,9 +702,9 @@ var ActOneMission = (function () {
         // A floating NPC symbol on the guild street can briefly read as a letter.
         // Wait once. We still need two consecutive empty tracker readings
         // before we move the camera.
-        if(grid&&atCityDeparture(o,target)&&relookField(o,r,api.now(),false)&&
-            !groundScanStopReason(o,api.now())&&!trackerPermitsLook(o,false)&&
-            trackerPermitsLook(o,true)&&api.now()+1200<r.createdAt+r.deadlineMs){
+        if(grid&&atCityDeparture(o,target)&&relookField(o,r,api.now(),false)&&!groundScanStopReason(o,api.now())&&
+            api.now()+1200<r.createdAt+r.deadlineMs&&
+            ((!trackerPermitsLook(o,false)&&trackerPermitsLook(o,true))||uncertainGuildTracker())){
             var unclear=o;
             o=await observe();
             checkSource();
@@ -503,19 +713,71 @@ var ActOneMission = (function () {
                 throw new Error('The street changed while rechecking quest text');
         }
         var wasClear=clearOnCapture();
-        if(!wasClear)checkSource();
         if(grid){
             var start=o, nowClear;
             // A changing minimap icon can disturb the heading while the scene
             // itself is still. Before pitching the camera, the heading must
             // settle back to the original view for two consecutive captures.
-            var waitForYaw=!wasClear&&needsPaving(start);
-            for(var sample=1;;sample++){
-                var previous=o;
+            // A published screenshot can already be stale if the disk was busy.
+            // It can disqualify a turn, but cannot authorize one.
+            function mayRetakePair(unclearTracker){
+                const now=api.now();
+                return now+2000<r.createdAt+r.deadlineMs&&matchingGroundScanIdentity(o,now)&&
+                    healthyGroundScene(o,r,false)&&!measuredGroundIssue(o.hud)&&
+                    o.hud.health.current>=o.hud.health.max*.85&&
+                    (trackerPermitsLook(o,false)||unclearTracker)&&(!o.hud.interact||canLookWithPrompt());
+            }
+            async function takeStationaryView(){
+                if(typeof api.checkStop==='function')api.checkStop();
+                const previous=o;
                 o=await observe();
+                return previous;
+            }
+            function verifyView(previous){
                 nowClear=clearOnCapture();
                 if(!nowClear)checkSource();
                 requireStationary(start,previous);
+            }
+
+            var retookPair=false;
+            // Saving the first view of the Guild exit can take over a second.
+            // That image can tell us where we started. The mouse guard below
+            // must see two newer, stationary exposures before it can turn.
+            // Both delay cases share the same single retake and deadline.
+            if(r.lookTowardGuildExit===true&&start.timestamp-start.hud?.captureStamp?.capturedAt>1000&&
+                !start.timings?.duringMovement&&start.hud.captureStamp.capturedAt>=r.createdAt&&
+                mayRetakePair(false)&&atCityDeparture(start,target,'guild')&&Math.abs(lookError(start.map))>8){
+                retookPair=true;
+                verifyView(await takeStationaryView());
+                if(!sameYaw(o,start))throw new Error('The camera moved while refreshing the Guild view');
+            }else if(!wasClear){
+                checkSource();
+            }
+            var waitForYaw=!retookPair&&!wasClear&&needsPaving(start);
+            for(var sample=1;;sample++){
+                var previous=await takeStationaryView();
+                const clippedJournal=resetGate&&atGateDeparture(o,target)&&
+                    !trackerPermitsLook(o,true,true)&&trackerPermitsLook(o,true,true,'recheckTracker');
+                const unclearTracker=clippedJournal||uncertainGuildTracker();
+                if(unclearTracker||!freshGroundScanIdentity(o,api.now())||!closeInTime(previous)){
+                    if(retookPair||!mayRetakePair(unclearTracker))
+                        throw new Error('Could not get two recent views before turning');
+                    requireStationary(start,previous);
+                    if(unclearTracker&&(!sameYaw(o,start)||!sameYaw(o,previous)))
+                        throw new Error('The camera moved while checking the quest tracker');
+                    retookPair=true;
+                    verifyView(await takeStationaryView());
+                    previous=await takeStationaryView();
+                    // A tracker retry belongs to this stationary pose. Don’t
+                    // reuse it after waiting out a camera movement.
+                    if(unclearTracker&&(!sameYaw(previous,start)||!sameYaw(o,start)||!sameYaw(o,previous)))
+                        throw new Error('The camera moved while checking the quest tracker');
+                    if(unclearTracker&&(!trackerPermitsLook(previous,false)||!trackerPermitsLook(o,false)))
+                        throw new Error('Quest text is still visible after checking the quest tracker');
+                    if(!closeInTime(previous))
+                        throw new Error('The new camera views are too far apart');
+                }
+                verifyView(previous);
                 if(sameYaw(previous,start)&&sameYaw(o,start)&&sameYaw(o,previous))break;
                 if(!waitForYaw||!needsPaving(o)||sample>=3||api.now()+1200>=r.createdAt+r.deadlineMs)
                     throw new Error('Exploration waypoint relook requires a stationary pair');
@@ -526,18 +788,28 @@ var ActOneMission = (function () {
                     capturedAt:o.hud.captureStamp.capturedAt,postScan:'clear',reason:'Ground cleared before the look'};
             }
             if(wasClear)throw new Error('The clear view did not persist through the waypoint look');
+        }else{
+            checkSource();
         }
-        lastError=waypointHeadingError(o.map,target);
-        var lowerView=grid&&needsPaving(start)&&needsPaving(o);
-        if(Math.abs(lastError)<=8&&!lowerView&&!resetGate)return {status:'completed',step:r.step,talkTo:r.talkTo,waypoint:target,turnSent:false,
+        lastError=lookError(o.map);
+        var adjustPitch=grid&&!headingTurn&&needsPaving(start)&&needsPaving(o);
+        var centerGuild=adjustPitch&&onGuildStreet(start,target)&&onGuildStreet(o,target);
+        if(Math.abs(lastError)<=8&&!adjustPitch&&!resetGate)return {status:'completed',step:r.step,talkTo:r.talkTo,waypoint:target,turnSent:false,
             measuredClear:false,reason:'Camera already faces the waypoint',frameId:o.frameId};
-        if(!lowerView&&(o.hud.interact||grid&&start.hud.interact))
-            throw new Error('Selected interaction needs a stationary downward look');
-        dx=lowerView||resetGate?0:navigationTurnPixels(lastError);
-        if(resetGate)await api.resetGateView(o,checkSource);
-        else if(lowerView)await api.lowerCityView(o,checkSource);
+        if(!adjustPitch&&!headingTurn&&(o.hud.interact||grid&&start.hud.interact))
+            throw new Error('Selected interaction needs a verified stationary look');
+        if(grid)pairStart=previous;
+        settleMs=resetGate||centerGuild?900:adjustPitch||headingTurn?350:180;
+        dx=adjustPitch||resetGate?0:navigationTurnPixels(lastError);
+        if(resetGate||centerGuild)await api.resetCamera(o,checkSource,centerGuild?'guild':'gate');
+        else if(adjustPitch)await api.lowerCityView(o,checkSource);
+        else if(headingTurn){
+            // A large turn here can leave the noticeboard behind the tracker. Aim at the paving in the same mouse move.
+            const showPaving=!across&&!tower&&Math.abs(lastError)>90&&clearAtBooth(o);
+            await api.rotate(dx,checkSource,o,showPaving);
+        }
         else await api.rotate(dx,checkSource);
-        await api.sleep(resetGate?900:lowerView?350:180);
+        await api.sleep(settleMs);
         var after=await observe(),fresh=after.frameId>o.frameId&&relookField(after,r,api.now(),grid)&&
             after.hud.captureStamp.capturedAt>o.hud.captureStamp.capturedAt&&
             Math.hypot(after.map.x-o.map.x,after.map.y-o.map.y)<=1.5;
@@ -545,43 +817,110 @@ var ActOneMission = (function () {
         // change yaw or leave a centered view unchanged. We can verify
         // the scene and stationary pose here. There is no pitch sensor.
         var stationary=fresh&&after.hud.health.current===o.hud.health.current&&after.hud.health.max===o.hud.health.max;
-        if(lowerView)stationary=stationary&&Math.abs((after.map.cameraAngle-o.map.cameraAngle+540)%360-180)<=4&&
+
+        // Under the Guild awning a horizontal turn can push the camera
+        // against the avatar and barely change its heading. Offer the planner
+        // another observation from this spot. The failed turn remains
+        // unverified and has no authority to walk.
+        function clearAtBooth(image){
+            return atCityDeparture(image,target,'guild')&&atKatheryneCounter(image)&&
+                image.hud.enemyBarObservation.state==='clear'&&trackerPermitsLook(image,false);
+        }
+        // A skipped or unavailable full-frame OCR read cannot contradict the crop.
+        function emptyFullTracker(image){
+            return image.timings&&image.timings.objectiveSource==='crop'&&
+                Number.isFinite(image.timings.fullOcrMs)&&image.timings.fullOcrMs>0&&
+                noTrackerTextInFullImage(image,false);
+        }
+        var blockedAtBooth=false,pendingTrackerView;
+        if(headingTurn&&stationary){
+            // Hold the origin fixed so minimap position jitter cannot
+            // make a failed mouse move appear to change the view.
+            const turned={...o.map,cameraAngle:after.map.cameraAngle};
+            const progress=Math.abs(lastError)-Math.abs(lookError(turned));
+            blockedAtBooth=!across&&!tower&&sameYaw(o,after)&&progress>=0&&progress<5&&
+                Math.abs(lookError(turned))>8&&clearAtBooth(o)&&clearAtBooth(after)&&
+                !groundScanStopReason(after,api.now());
+            stationary=atTurnLocation(after,target)&&Math.abs(lookError(turned))<=Math.abs(lastError)-5;
+            if(stationary&&!trackerPermitsLook(after,false)){
+                // After turning past the counter, the cropped tracker can read the noticeboard as text.
+                // Defer judgment only when the full image disagrees and every non-tracker check passed.
+                stationary=false;
+                if(verifyWithReceipt&&!across&&!tower&&clearAtBooth(o)&&
+                   atCityDeparture(after,target,'guild')&&atKatheryneCounter(after)&&
+                   after.hud.enemyBarObservation.state==='clear'&&!groundScanStopReason(after,api.now())&&
+                   Array.isArray(after.hud.objectives)&&after.hud.objectives.every(row=>typeof row==='string')&&
+                   emptyFullTracker(after)){
+                    pendingTrackerView=after;
+                }
+            }
+        }
+        if(centerGuild)stationary=stationary&&onGuildStreet(after,target)&&trackerPermitsLook(after,false);
+        else if(adjustPitch)stationary=stationary&&Math.abs((after.map.cameraAngle-o.map.cameraAngle+540)%360-180)<=4&&
             (Math.hypot(o.map.x-target.x,o.map.y-target.y)<=2||
                 Math.abs(waypointHeadingError(after.map,target))<=Math.max(8,Math.abs(lastError)+4));
         var trackerRecheckFrame;
         if(resetGate){
             // A label on the platform may still overlap the first level view.
-            // Don't reset the camera twice. Give the clear tracker one more
-            // chance to appear while the character is standing still.
-            if(stationary&&!trackerPermitsLook(after,false)&&trackerPermitsLook(after,true,true)&&
-                    !groundScanStopReason(after,api.now())&&api.now()+1200<r.createdAt+r.deadlineMs){
+            // Don't reset the camera twice. Wait at most three more images for
+            // an empty tracker. A fragment in the full view still stops a retry.
+            var level=after;
+            stationary=stationary&&!after.hud.interact;
+            for(var tries=0;tries<3&&stationary&&!trackerPermitsLook(after,false)&&trackerPermitsLook(after,true,true,'confirmGate')&&
+                    !groundScanStopReason(after,api.now())&&api.now()+1200<r.createdAt+r.deadlineMs;tries++){
                 let first=after;
-                trackerRecheckFrame=first.frameId;
+                trackerRecheckFrame=level.frameId;
                 if(typeof api.checkStop==='function')api.checkStop();
                 after=await observe();
                 fresh=relookField(after,r,api.now(),false)&&after.frameId>first.frameId&&
                     after.hud.captureStamp.capturedAt>first.hud.captureStamp.capturedAt;
-                stationary=fresh&&sameYaw(after,first)&&atGateDeparture(after,target)&&
+                stationary=fresh&&!after.hud.interact&&sameYaw(after,first)&&sameYaw(after,level)&&atGateDeparture(after,target)&&
                     after.hud.health.current===first.hud.health.current&&after.hud.health.max===first.hud.health.max&&
-                    [first,o].every(f=>Math.hypot(f.map.x-after.map.x,f.map.y-after.map.y)<=1);
+                    [first,level,o].every(f=>Math.hypot(f.map.x-after.map.x,f.map.y-after.map.y)<=1);
             }
             stationary=stationary&&trackerPermitsLook(after,false);
         }
-        var verified=lowerView||resetGate?stationary&&['clear','threat'].includes(after.hud.enemyBarObservation.state):
+        var verified=adjustPitch||resetGate||headingTurn?stationary&&['clear','threat'].includes(after.hud.enemyBarObservation.state):
             fresh&&Math.abs(waypointHeadingError(after.map,target))<=Math.abs(lastError)-3;
         var result={status:'completed',step:r.step,talkTo:r.talkTo,waypoint:target,turnSent:true,dx:dx,
             sourceFrameId:o.frameId,frameId:after.frameId,measuredClear:!!(verified&&!groundScanStopReason(after,api.now()))};
         if(grid){
-            if(lowerView)result.loweredCityView=true;
+            if(centerGuild)result.centeredGuildCamera=!!stationary;
+            else if(adjustPitch)result.loweredCityView=true;
+            if(headingTurn){
+                const verifiedHeading=stationary&&api.now()<=r.createdAt+r.deadlineMs;
+                if(across)result.turnedAcrossGuildStreet=verifiedHeading;
+                else if(tower)result.turnedTowardTowerRoad=verifiedHeading;
+                else result.turnedTowardGuildExit=verifiedHeading;
+            }
             // A stationary player with only unanchored fragments can wait for
             // the controller's independent observation of the settled view.
-            if(lowerView&&stationary&&fieldNeedsRelook(r,after,api.now())&&api.now()<=r.createdAt+r.deadlineMs)
+            if((adjustPitch||headingTurn||resetGate)&&stationary&&fieldNeedsRelook(r,after,api.now(),target)&&api.now()<=r.createdAt+r.deadlineMs)
                 result.awaitSettledView=true;
+            if(blockedAtBooth&&api.now()<=r.createdAt+r.deadlineMs)result.blockedAtGuildBooth=true;
             if(trackerRecheckFrame)result.trackerRecheckFrame=trackerRecheckFrame;
             if(resetGate)result.gateVerifiedAfterReset=!!verified&&api.now()<=r.createdAt+r.deadlineMs;
             else result.viewChanged=!!verified&&api.now()<=r.createdAt+r.deadlineMs;
             result.capturedAt=fresh?after.hud.captureStamp.capturedAt:null;
             result.postScan=fresh?after.hud.enemyBarObservation.state:null;
+            if(pendingTrackerView){
+                // The engine already takes this final picture. No retry, OCR call or input is issued.
+                verifyWithReceipt(image=>{
+                    const first=pendingTrackerView, now=api.now();
+                    if(now<=r.createdAt+r.deadlineMs&&relookField(image,r,now,true)&&
+                       image.session===first.session&&image.frameId===first.frameId+1&&
+                       image.hud.captureStamp.capturedAt>first.hud.captureStamp.capturedAt&&
+                       freshGroundScanIdentity(first,image.hud.captureStamp.capturedAt)&&
+                       image.hud.health.current===first.hud.health.current&&image.hud.health.max===first.hud.health.max&&
+                       clearAtBooth(image)&&!groundScanStopReason(image,now)&&emptyFullTracker(image)&&sameYaw(image,first)&&
+                       [o,first].every(previous=>Math.hypot(previous.map.x-image.map.x,previous.map.y-image.map.y)<=1.5)&&
+                       Math.abs(lookError({...o.map,cameraAngle:image.map.cameraAngle}))<=Math.abs(lastError)-5){
+                        return {...result,trackerConfirmedFromFrame:first.frameId,frameId:image.frameId,
+                            capturedAt:image.hud.captureStamp.capturedAt,measuredClear:true,turnedTowardGuildExit:true,viewChanged:true};
+                    }
+                    return result;
+                });
+            }
         }
         return result;
     }
@@ -779,13 +1118,22 @@ var ActOneMission = (function () {
         async function regainPosition(target) {
             if(!exploring || !request.groundHandoff || !lastMeasured ||
                 !refreshableField(lastMeasured,target) || mapFixes.length>=2)return false;
+            // These labels establish only that we can wait here. The two fixes
+            // below still require ordinary ground, position and threat evidence.
+            function canWaitForMinimap(o) {
+                var h=o.hud,s=h.skillLabelStamp;
+                if(h.groundControls===true)return true;
+                return !!(s && h.groundControls===false && o.map===null &&
+                    s.source==='game-capture-start' && s.session===o.session && s.frameId===o.frameId &&
+                    s.capturedAt===h.captureStamp.capturedAt);
+            }
             function sameWalker(o,previous) {
                 var h=o&&o.hud,hp=h&&h.health,was=lastMeasured.hud.health;
                 return !!(o && o.session===request.session && !o.fastSample && !o.mapPositionInherited &&
                     freshGroundScanIdentity(o,api.now()) && o.frameId>previous.frameId &&
                     h.captureStamp.capturedAt>previous.hud.captureStamp.capturedAt &&
                     namedDialogueAccount(o,request.expectedUid) && validHealth(hp) &&
-                    hp.current===was.current && hp.max===was.max && !h.lowHealth && h.groundControls===true &&
+                    hp.current===was.current && hp.max===was.max && !h.lowHealth && canWaitForMinimap(o) &&
                     !h.auto && !h.dialogueReady && !h.choice && !h.climbing && !h.swimming &&
                     !h.bigMap && !h.journal && !h.objectiveChanged && !h.loading && !h.unknownHud &&
                     !h.tutorialStep && !(h.enemyBars||[]).length);
@@ -1033,9 +1381,12 @@ var ActOneMission = (function () {
                         groundStop=groundStop==='Ground enemy scan did not establish clear ground'?
                             await refreshFlickeringScene(groundStop,target):await refreshExpiredGround(groundStop,target);
                         if (groundStop && !triedStrafe) {
-                            var detour=await walkSideways(api,observe,request,current,lastMeasured,target,began+request.deadlineMs);
+                            var detour=await walkSideways(api,observe,request,current,lastMeasured,target,
+                                                         began+request.deadlineMs,turnSource===lastMeasured);
                             if(detour){
-                                triedStrafe=true;
+                                // A flicker can disappear on the second image. Allow one more
+                                // pair in that case, still with at most one actual detour.
+                                triedStrafe=strafeProof.length!==0||!detour.proof.clearedWhileStill;
                                 strafeProof.push(detour.proof);
                                 turns+=detour.proof.turns;
                                 movements+=detour.proof.steps.length;
@@ -1282,7 +1633,12 @@ var ActOneMission = (function () {
                 if (magnitude > (/^Talk to Kaeya/.test(request.objective)?3:8)) {
                     if (turnAttempts >= 16) return stop('Camera did not converge');
                     if(lisaUnsafe(current)) return stop(lisaUnsafeReason(current));
-                    var pixels=walkedHeading===null ? navigationTurnPixels(diff) : Math.max(-350,Math.min(350,Math.round(-10*diff)));
+                    // A patrol may have measured a different turn rate from its own game frames.
+                    // Keep the normal rate for special guides, quest turns and obstacle recovery.
+                    var calibration=useAdviser&&!guide&&!stalled&&current.hud.groundControls&&
+                        !current.fastSample&&!current.mapPositionInherited ? api.cameraPixelsPerDegree : null;
+                    var pixels=walkedHeading===null ? navigationTurnPixels(diff,calibration)
+                        : Math.max(-350,Math.min(350,Math.round(-10*diff)));
                     var rotateStart = api.now();
                     try {
                         await api.rotate(pixels,roadGuard);
@@ -1330,6 +1686,10 @@ var ActOneMission = (function () {
                     !current.hud.bigMap && !current.hud.journal && !namedFinal && !markerApproach &&
                     namedDialogueAccount(current,api.gpuAdviserUid) && groundScanStopReason(current,api.now())===null) {
                     stream={frame:current,target:target,nativeMs:held,routeDeadline:began+request.deadlineMs};
+                    // Start each pair of steps from a settled observation.
+                    stream.onOpenBridge=api.overlapBridgeReads===true&&held===800&&distance>=20&&
+                        !guide&&!request.talkTo&&!request.fightOnContact&&request.expectedUid===api.gpuAdviserUid&&
+                        !(current.timings&&current.timings.duringMovement)&&onBridge(current.map)&&onBridge(target);
                     held=api.gpuAdvisedForwardMs(current,target,held,stream);
                     var adviceScan=groundScanStopReason(current,api.now());
                     if (adviceScan) {
@@ -1368,9 +1728,9 @@ var ActOneMission = (function () {
                             continue;
                         }
                     }
-                    stream.acceptEarlyPosition=position=>straightAdvance(position,stream);
+                    stream.acceptEarlyPosition=position=>straightAdvance(position,stream)&&(!step.duringMovement||onBridge(position));
                     current=await observe(stream);
-                    if(current.timings&&current.timings.afterRelease){
+                    if(current.timings&&(current.timings.afterRelease||current.timings.duringMovement)){
                         step.observedFrame=current.frameId;
                         if(!stillStraight(current,stream,request,api.now())||!navigationObjective(current)){
                             // Stop on a threat or changed game state. Never mask it
@@ -1581,16 +1941,96 @@ var ActOneMission = (function () {
             Math.abs(labels[0].y + labels[0].height / 2 - prompts[0].y - prompts[0].height / 2) < 25};
     }
     // Match the account on the actual frame used for input, including after a scene transition.
+    // BetterGI reads the UID twice, once at full screen and once in a larger crop.
+    // A missing expected reading is inconclusive.
+    // Any other whole number in that corner vetoes the frame, even with a bad label.
+    function inspectAccount(frame, uid, count=1) {
+        var matches=0;
+        for(const row of frame.ocr||[]) {
+            if(!(row.x>1600 && row.y>1020))continue;
+            var text=row.text.trim(), readings=text.match(/[0-9]{9,}/g)||[];
+            if(readings.some(value=>value!==uid))return 'mismatch';
+            if(/^(?:UID)?[: ]*[0-9]{9,10}$/.test(text))matches++;
+        }
+        return matches===count?'confirmed':'unreadable';
+    }
+
     function namedDialogueAccount(frame, uid, count=1) {
-        var matches = (frame.ocr || []).filter(function(row) {
-            return row.x > 1600 && row.y > 1020 && /^(?:UID)?[: ]*[0-9]{9,10}$/.test(row.text.trim());
-        });
-        return matches.length === count && matches.every(row=>row.text.trim().replace(/^(?:UID)?[: ]*/, '') === uid);
+        return inspectAccount(frame,uid,count)==='confirmed';
+    }
+
+    // At the end of Katheryne's farewell the fading bar once read 4015/40115.
+    // If the current HP is unchanged and only the maximum grew, take one
+    // more image at rest. Keep both original readings in the evidence.
+    async function rereadFarewellHealth(api,observe,current,entry,request,end) {
+        var before=entry.hud.health,h=current.hud,p=h.health;
+        function atCounter(frame) {
+            return measuredGroundScene(frame,request,false) && !frame.hud.characterAcquired &&
+                matchingGroundScanIdentity(frame,api.now()) && !measuredGroundIssue(frame.hud) &&
+                Math.hypot(frame.map.x-entry.map.x,frame.map.y-entry.map.y)<=2;
+        }
+        if(!h.lowHealth || !validHealth(p) || p.current!==before.current || p.max<=before.max ||
+            !atCounter(current) || current.frameId<=entry.frameId ||
+            h.captureStamp.capturedAt<=entry.hud.captureStamp.capturedAt)return null;
+
+        // Even an old frame can tell us to discard its reading. Only a fresh
+        // return to clear ground with the original HP can finish the dialogue.
+        api.checkStop();
+        if(api.now()+100>=end)return null;
+        await api.sleep(100);
+        api.checkStop();
+        if(api.now()>=end)return null;
+        var next=await observe();
+        api.checkStop();
+        var now=api.now();
+        if(now<end && atCounter(next) && freshGroundScanIdentity(next,now) &&
+            next.frameId>current.frameId && next.hud.captureStamp.capturedAt>h.captureStamp.capturedAt &&
+            healthyGroundScene(next,request,false) && next.hud.health.current===before.current &&
+            next.hud.health.max===before.max)return {frame:next};
+        return {failure:{status:'stopped',reason:'Could not confirm health at the NPC after saying goodbye'}};
+    }
+
+    // A faded or garbled UID authorizes no input. Give it up to the usual
+    // greeting wait to recover, within this phase's remaining budget.
+    async function confirmDialogueIdentity(frame, request, end, api, observe) {
+        var until=Math.min(end,api.now()+5000);
+        function stop(reason){return {failure:{status:'stopped',reason}};}
+        for(;;){
+            api.checkStop();
+            var identity=frame.session===request.session
+                ? inspectAccount(frame,request.expectedUid)
+                : 'mismatch';
+            if(identity==='mismatch')return stop('Named dialogue account changed');
+            if(api.now()>=until)return stop('Account ID unreadable within the conversation deadline');
+
+            var h=frame.hud,stamp=h.captureStamp;
+            // The health bar is hidden in dialogue; lowHealth alone also
+            // reports that absence. The street must have a visible bar.
+            var unsafeHealth=h.lowHealth&&(h.world||h.health);
+            if(unsafeHealth || h.hostileDirectionArrow || h.aerialBossVisible ||
+                    h.enemyBarObservation?.state==='threat' || (h.enemyBars||[]).length)
+                return stop(unsafeHealth ? 'Low health during the conversation' : 'Threat during the conversation');
+
+            if(identity==='confirmed')return {frame};
+            await api.sleep(180);
+            api.checkStop();
+            if(api.now()>=until)return stop('No time left to read the account ID');
+            var next=await observe(),latest=next.hud.captureStamp;
+            if(next.session!==request.session)return stop('Named dialogue account changed');
+            var fresh=next.frameId>frame.frameId && next.timestamp>frame.timestamp;
+            if(stamp||latest){
+                fresh=fresh&&stamp&&latest&&latest.source==='game-capture-start'&&
+                    latest.session===next.session&&latest.frameId===next.frameId&&latest.capturedAt>stamp.capturedAt;
+            }
+            if(!fresh)
+                return stop('No fresh image to confirm the account ID');
+            frame=next;
+        }
     }
     // An arrival may already have triggered the conversation. If still in the field, interact once
     // only with the requested label aligned to the active F key, then witness that NPC's greeting.
     // Resume after Goodbye was already selected. There is no new menu choice to credit.
-    async function finishSpokenFarewell(api,observe,first,current,end,samePlayer) {
+    async function finishSpokenFarewell(api,observe,first,current,end,request) {
         var failed='Spoken farewell did not return to the world';
         var result={status:'stopped',reason:failed,talkTo:'Katheryne',interactionFrameId:null,presses:0,
             inputMs:0,spokenFarewellFrames:[first.frameId,current.frameId],farewell:null};
@@ -1602,8 +2042,12 @@ var ActOneMission = (function () {
         result.presses++;
         for(var i=0;i<6&&api.now()+500<end;i++) {
             api.checkStop();await api.sleep(500);
-            var next=await observe(),h=next.hud;
-            if(!samePlayer(next)||next.frameId<=current.frameId||api.now()>=end)break;
+            var next=await observe();
+            var player=await confirmDialogueIdentity(next,request,end,api,observe);
+            if(player.failure)return player.failure;
+            next=player.frame;
+            if(next.frameId<=current.frameId)break;
+            var h=next.hud;
             current=next;
             if(h.world&&h.groundControls&&validHealth(h.health)&&next.map&&next.map.map==='Teyvat'){
                 result.status='completed';
@@ -1615,9 +2059,10 @@ var ActOneMission = (function () {
         return result;
     }
     async function runNamedDialogue(api, observe, request) {
-        var end = api.now() + request.deadlineMs, current = await observe(), openingFrame = null;
-        function samePlayer(frame) { return frame.session === request.session && namedDialogueAccount(frame, request.expectedUid); }
-        if (!samePlayer(current)) return {status:'stopped', reason:'Named dialogue account changed'};
+        var end = api.now() + request.deadlineMs, current = await observe(), openingFrame = null, entry = null;
+        var player=await confirmDialogueIdentity(current,request,end,api,observe);
+        if(player.failure)return player.failure;
+        current=player.frame;
         var closing=request.resumeGuildLine==='farewell';
         if (request.resumeGuildLine) {
             var first=guildLine(current,request,api.now(),closing)&&current.frameId>request.expectedFrameId&&current;
@@ -1625,7 +2070,7 @@ var ActOneMission = (function () {
             if(!first||!guildLine(current,request,api.now(),closing)||current.frameId<=first.frameId||
                 current.hud.captureStamp.capturedAt<=first.hud.captureStamp.capturedAt)
                 return {status:'stopped',reason:'Guild line did not persist on two fresh images'};
-            if(closing)return finishSpokenFarewell(api,observe,first,current,end,samePlayer);
+            if(closing)return finishSpokenFarewell(api,observe,first,current,end,request);
         }
         if (request.resumeMenuOnly && !keyboardFarewell(current,request) && !pointerFarewell(current,request,api.now()))
             return {status:'stopped',reason:'Verified named farewell menu is no longer open'};
@@ -1659,25 +2104,22 @@ var ActOneMission = (function () {
             api.checkStop();
             if (api.now() >= end) return {status:'stopped', reason:'Named conversation deadline reached'};
             openingFrame = current.frameId;
+            entry = current;
             await api.keyPress('VK_F', current);
         }
         var greetingDeadline = Math.min(end, api.now() + 5000);
         while (api.now() < greetingDeadline) {
             api.checkStop();
-            if (!samePlayer(current)) {
-                // Fade frames can temporarily lose the UID. Wait without sending another input.
-                if (current.session !== request.session || (current.ocr || []).some(function(r) {
-                    return r.x > 1600 && r.y > 1020 && /[0-9]{9,10}/.test(r.text);
-                })) break;
-                await api.sleep(200); current = await observe(); continue;
-            }
+            player=await confirmDialogueIdentity(current,request,greetingDeadline,api,observe);
+            if(player.failure)return player.failure;
+            current=player.frame;
             if ((openingFrame === null || current.frameId > openingFrame) && namedSpeakerVisible(current, request.talkTo) &&
                 current.map === null && current.hud.world === false && !current.hud.health &&
                 (current.hud.auto === true && (current.hud.dialogueReady === true || current.hud.choice === true) ||
                  keyboardFarewell(current,request))) {
                 var remaining = Math.floor(end - api.now());
                 if (remaining < 1000) break;
-                var result = await runDialogue(api, observe, {initial:current, deadlineMs:remaining, namedRequest:request});
+                var result = await runDialogue(api, observe, {initial:current, deadlineMs:remaining, namedRequest:request, entryGround:entry});
                 result.talkTo = request.talkTo;
                 result.interactionFrameId = openingFrame;
                 result.greetingFrameId = current.frameId;
@@ -1724,14 +2166,14 @@ var ActOneMission = (function () {
         while (api.now() - began < deadlineMs && presses < maxPresses) {
             api.checkStop();
             if (options.namedRequest) {
-                if (current.session !== options.namedRequest.session || !namedDialogueAccount(current, options.namedRequest.expectedUid)) {
-                    // A confirmed exit can briefly hide the UID during the world transition. Send no input in the fade.
-                    if(farewell&&current.session===options.namedRequest.session&&!current.hud.world&&!(current.ocr||[]).some(
-                        r=>r.x>1600&&r.y>1020&&/[0-9]{9,10}/.test(r.text))){
-                        await api.sleep(180);current=await observe();continue;
-                    }
-                    return {status:'stopped', reason:'Named dialogue account changed'};
+                if(farewell && options.entryGround && current.hud.lowHealth && current.frameId>farewell.frameId) {
+                    var checked=await rereadFarewellHealth(api,observe,current,options.entryGround,options.namedRequest,began+deadlineMs);
+                    if(checked && checked.failure)return checked.failure;
+                    if(checked)current=checked.frame;
                 }
+                var player=await confirmDialogueIdentity(current,options.namedRequest,began+deadlineMs,api,observe);
+                if(player.failure)return player.failure;
+                current=player.frame;
                 // The arrival owns conversation only. A tutorial or reward is a different task.
                 if (current.hud.tutorialStep || current.hud.characterAcquired ||
                     typeof api.actTwoHideoutTutorialReady === 'function' && api.actTwoHideoutTutorialReady(current))
@@ -1895,8 +2337,8 @@ var ActOneMission = (function () {
         return result('stopped','World HUD not observed before bounded post-click deadline; no retry sent',
             doorClicked?'doorUnverified':doorVisible?'doorPromptUnclicked':sawLoading?'loadingUnverified':titleVisible?'titlePromptUnverified':'titleClearedUnverified');
     }
-    async function runQuestStep(name, observation, api, observe, request) {
-        if(name==='namedWaypointRelook'||name==='explorationWaypointRelook')return waypointRelook(request,observation,api,observe);
+    async function runQuestStep(name, observation, api, observe, request, verifyWithReceipt) {
+        if(name==='namedWaypointRelook'||name==='explorationWaypointRelook')return waypointRelook(request,observation,api,observe,verifyWithReceipt);
         if(name==='actTwoCombatPhaseReview')return api.runActTwoCombatPhaseReview(observation);
         if(name==='actTwoPartyOcrRegression')return api.runActTwoPartyOcrRegression(observation);
         if(name==='actTwoFieldInspect')return api.runActTwoNavigationWithPause(observation,observe,async function(field){return {status:'completed',step:name,fieldFrameId:field.frameId,actions:0,reason:'Fresh ground observation only; no movement requested'};});
@@ -3199,6 +3641,6 @@ var ActOneMission = (function () {
             if(current&&current.hud&&current.hud.climbing) grounded=0;
         }
     }
-    return { needsArrivalImage:needsArrivalImage, pauseAtArrival:pauseAtArrival, keyboardFarewell:keyboardFarewell, guildNavigationFromInventory:guildNavigationFromInventory, travelHoldMs:travelHoldMs, reviewedClimbRelease:reviewedClimbRelease, settledClimbLanding:settledClimbLanding, statueHealingApproach:statueHealingApproach, navigationTurnPixels: navigationTurnPixels, runNavigation: runNavigation, runDialogue: runDialogue, runQuestStep:runQuestStep, bearing: bearing, objectiveMatches: objectiveMatches, selectDialogueChoice: selectDialogueChoice };
+    return { isJournalButton:isJournalButton, needsArrivalImage:needsArrivalImage, pauseAtArrival:pauseAtArrival, keyboardFarewell:keyboardFarewell, guildNavigationFromInventory:guildNavigationFromInventory, travelHoldMs:travelHoldMs, reviewedClimbRelease:reviewedClimbRelease, settledClimbLanding:settledClimbLanding, statueHealingApproach:statueHealingApproach, navigationTurnPixels: navigationTurnPixels, runNavigation: runNavigation, runDialogue: runDialogue, runQuestStep:runQuestStep, bearing: bearing, objectiveMatches: objectiveMatches, selectDialogueChoice: selectDialogueChoice };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = ActOneMission;

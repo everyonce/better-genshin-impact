@@ -22,6 +22,7 @@ LAP_LENGTHS = {
 # Both of these legs end at the surveyed bridge midpoint.
 OUTBOUND, GUILD_VISIT, INBOUND = 5, 7, 9
 BRIDGE_MIDPOINT = dict(map='Teyvat', x=-999.8, y=2198.8)
+GUILD_COUNTER = dict(map='Teyvat', x=-913.51, y=2232.67)
 
 
 def walks_bridge(config):

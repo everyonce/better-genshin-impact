@@ -142,6 +142,63 @@ Create one of these files in the directory containing `status.json`.
 | `PARK` | With the settings above, finish the current lap and wait in inventory at the gate. |
 | `STOP` | Withhold further commands. An input already in flight may finish. Check its final receipt. |
 
+### Measuring pauses on the bridge
+
+With GPU advice enabled, try `--overlap-bridge-reads`. BetterGI reads
+the screen during a long forward step near the center of the bridge.
+W still comes up on schedule. If that image shows clear, straight
+progress with room for another full step, BetterGI can use it for one
+more forward decision. It takes a settled view next. At a corner or
+an obstacle the pilot waits for a settled view first.
+
+To see whether it helped, find W events with
+`gpuSteering.duringMovement`. Measure from the first key-up to the
+next key-down. Also check how old the image was at key-down. It
+expires 400 ms after capture. `settledFrame` indicates a decision
+that needed another look. If `fallback` is present the controller
+never used that observation for input.
+
+In the observation's timings, `duringMovement` contains the OCR
+cost incurred on the walking thread. The ordinary OCR fields count
+only work done after key-up. Use these to tell the difference between
+a faster recognition pass and one that overlapped the previous step.
+
+### If the camera keeps turning twice
+
+Watch a few turns in a GPU-assisted patrol. If the character stays in
+place and the **second turn is usually in the same direction**, the
+controller may be underestimating how far it needs to move the mouse.
+
+Try `--camera-pixels-per-degree 10` for the next run. The default
+is 8, and 9 is a smaller adjustment. The option applies to measured
+walking turns. It leaves Genshin’s sensitivity setting and Amber’s
+bow aim unchanged. The pilot still observes the screen after turning
+and checks the road before pressing W.
+
+Compare runs on the same route. In each navigation receipt, read the
+`key` and `rotate` events in order. Count each rotation followed by
+another rotation before any key press. If that happens less often and
+the route finishes faster without extra recovery steps, keep the new
+value for this machine. Return to the default if the camera starts
+oscillating.
+
+### If Amber loses aim before she can shoot
+
+With GPU advice and field combat enabled, add `--check-bow-release`.
+Once Amber has charged her shot, BetterGI takes one last look. If the
+sight vanished, the enemy moved, or the new capture took more than
+100 ms, it withholds the click and reads the full game screen again.
+The usual health, account, focus and target checks still apply.
+
+To measure the delay, find a `bowReleaseCheck` event in the combat
+receipt and the `VK_LBUTTON` key event for the same frame. Subtract
+`startedAt` on the check from `downAt` on the key event. That interval
+includes capture, verification and key dispatch. A veto has a reason
+in the check event and leaves no corresponding key press or shot.
+
+Use a BetterGI build and launcher from the same revision for either
+experiment. Omit each flag to restore its default behavior.
+
 ### When a route stalls
 
 - If an image expires before a step, BetterGI can stand still and look again. Repeated disagreement between heading readings can be resolved by measuring a short walk on a surveyed street.
@@ -214,3 +271,20 @@ The next pilot launch loads the new scripts. The command prints its evidence dir
 Sometimes the minimap stops scrolling just before Kaeya arrives. The route controller can reopen the world once after a short final sidestep to check whether he made it. It needs the original command and inventory pause, the images before and after the step, a clear road, unchanged health and the same account throughout.
 
 No movement is allowed during the check. Two fresh views must agree that Kaeya moved at least half a metre closer and reached the original 1.7 m arrival radius. If he is still blocked, BetterGI parks there. Look for `towerRecheck` in the leg's progress file and the original “No progress along road” result in its history.
+
+## Measure what the GPU model changes
+
+To test whether P2P's forward advice helps, run the same route with `--observe-forward-advice` and the GPU adviser enabled. All navigation checks remain active. BetterGI chooses its normal W hold while the model processes the live images throughout the press.
+
+- In the regular run, look for accepted decisions and applied `pulses` on the key event.
+- In the comparison, a valid suggestion has status `observed`. Its `proposedMs` is what the model wanted. `observedPulses` are also proposals. Use the recorded key-down and key-up times for what the character received.
+
+Compare whole legs or laps, including time between presses, corrections and recovery. One suggestion can change which images both controllers see next.
+
+### Replay the exact stream the model saw
+
+For a local training or evaluation recording, add `--record-adviser-frames` to a single live lap (`--laps 1`). The model records each RGB image it evaluates, the first action it suggests, when its history resets and whether it published the advice. The source in the header can be joined to the controller's actual key receipts. This uses the existing model feed inside RDP and writes to the episode's own `gpu-adviser/recording` directory.
+
+After the job retires, use `recording(job_dir / 'gpu-adviser')` from `advice_recording.py`. It yields metadata and packed 192 × 192 RGB bytes and checks each image digest. To export individual images in the training archive format, pass the row's `header` and pixels to `write_policy_rgb` from `policy_rgb_archive.py`.
+
+The writer stops at 8,192 images or 1 GiB and checks for 20 GiB of free space every 64 frames. If the disk falls behind, gameplay continues. The recording is marked incomplete and excluded from evaluation. Images can include the in-game account ID. Keep these files local.

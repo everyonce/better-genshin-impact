@@ -334,6 +334,45 @@ class LauncherTests(unittest.TestCase):
         self.assertTrue(result['pilotRetired'])
         job.close.assert_called_once()
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows file publication')
+    def test_readers_reopen_the_same_path_after_a_sharing_violation(self):
+        route = load(Path(__file__).with_name('act-one-route.py'), '_published_state')
+        path = self.root / 'status.json'
+        for reader in (route.read, launcher.read, launcher.FILE_PROTOCOL.read):
+            for winerror in (None, 32):
+                with self.subTest(reader=reader, winerror=winerror):
+                    error = PermissionError(13, 'Sharing violation')
+                    error.winerror = winerror
+                    with mock.patch.object(Path, 'read_text', autospec=True,
+                                           side_effect=[error, '{"status":"running"}']) as reading, \
+                            mock.patch('time.monotonic', return_value=1), mock.patch('time.sleep') as wait:
+                        self.assertEqual(reader(path), {'status': 'running'})
+                    self.assertEqual(reading.call_args_list, [mock.call(path, encoding='utf-8-sig')]*2)
+                    wait.assert_called_once()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows file publication')
+    def test_status_reader_reports_the_last_access_error_within_its_retry_budget(self):
+        path = self.root / 'status.json'
+        locked = [PermissionError(13, f'Locked at attempt {i}') for i in range(4)]
+        for clock, opens in [([1]*4, 4), ([1, 1.1], 1)]:
+            with self.subTest(attempts=opens), mock.patch.object(Path, 'read_text', side_effect=locked) as read, \
+                    mock.patch('time.monotonic', side_effect=clock), mock.patch('time.sleep'):
+                with self.assertRaises(PermissionError) as caught:
+                    launcher.read(path)
+                self.assertIs(caught.exception, locked[opens-1])
+                self.assertEqual(read.call_count, opens)
+
+    def test_a_bad_publication_is_reported_immediately(self):
+        path = self.root / 'status.json'
+        other = PermissionError(13, 'Unrelated error')
+        other.winerror = 86
+        for result, error in [('{', ValueError), (FileNotFoundError(), FileNotFoundError), (other, PermissionError)]:
+            with self.subTest(error=error), mock.patch.object(Path, 'read_text', side_effect=[result]) as read, \
+                    mock.patch('time.sleep') as wait:
+                self.assertRaises(error, launcher.read, path)
+                read.assert_called_once()
+                wait.assert_not_called()
+
     def test_progress_writers_retry_same_bytes_while_reader_holds_destination(self):
         """A transient Windows reader must not abort a completed gameplay action."""
         route = load(Path(__file__).with_name('act-one-route.py'), '_test_route_files')

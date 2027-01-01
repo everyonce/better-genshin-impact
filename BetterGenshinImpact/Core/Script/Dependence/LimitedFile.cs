@@ -496,8 +496,7 @@ public class LimitedFile(string rootPath)
                 // Admission control runs before encoding and again for the exact payload.
                 CaptureStorageBudget.Check(Path.Combine(rootPath, "observations"), CaptureStorageBudget.FrameReserveBytes);
                 timing?.Finished("preflight");
-                Cv2.ImEncode(".png", mat, out var encoded);
-                timing?.Finished("encode");
+                var encoded = CaptureImageWriter.Encode(rootPath, mat, timing);
                 _captureWriter.Write(rootPath, path, encoded, timing: timing);
             }
             else Cv2.ImWrite(path, mat);
@@ -519,10 +518,49 @@ public class LimitedFile(string rootPath)
     public Task<bool> WriteImageAsync(string path, Mat mat) => QueueImage(path, mat, null);
 
     /// <summary>Return the write result and timings for this particular screenshot to the script.</summary>
-    public async Task<string> WriteImageWithTimingAsync(string path, Mat mat)
+    public Task<string> WriteImageWithTimingAsync(string path, Mat mat) =>
+        WriteMeasured(path, mat, false);
+
+    /// <summary>Opt in to a 50/50 comparison of writes with and without read-ahead.</summary>
+    public Task<string> CompareImageWritesAsync(string path, Mat mat) =>
+        WriteMeasured(path, mat, Random.Shared.Next(2) == 0);
+
+    /// <summary>Measure both arms in the same bounded writer, with identical verification.</summary>
+    private async Task<string> WriteMeasured(string path, Mat mat, bool readAhead)
+    {
+        var timing = new CaptureWriteTiming { ReadAhead = readAhead };
+        var saved = await QueueImage(path, mat, timing).ConfigureAwait(false);
+        return timing.Report(saved);
+    }
+
+    /// <summary>Persist the exact original pixels of an accepted walking frame and report write timings.</summary>
+    public async Task<string> WriteWalkingFrameAsync(string path, WalkingFrame frame)
     {
         var timing = new CaptureWriteTiming();
-        var saved = await QueueImage(path, mat, timing).ConfigureAwait(false);
+        var saved = false;
+        try
+        {
+            path = NormalizePath(EnsureImageExtension(path));
+            if (IsValidImagePath(path) && CaptureImageWriter.Applies(rootPath, path) &&
+                Path.GetExtension(path).Equals(".png", StringComparison.OrdinalIgnoreCase) &&
+                frame.OriginalPng is { } png)
+            {
+                // Keep only these immutable bytes alive for the write. Script may dispose the frame
+                // immediately. The writer rechecks the parent, exact quota and retention at commit.
+                saved = await _imageWriteQueue.TryWriteEncodedAsync(() =>
+                {
+                    timing.Finished("dispatch");
+                    _captureWriter.Write(rootPath, path, png, timing: timing);
+                    return true;
+                }).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            // A failed file write may be reported before the app's UI services exist.
+            Serilog.Log.Error(ex, "Could not save walking frame");
+        }
+
         return timing.Report(saved);
     }
 

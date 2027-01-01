@@ -5,6 +5,7 @@ using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.Pulonia.Executors;
 using BetterGenshinImpact.Pulonia.Models;
 using BetterGenshinImpact.Pulonia.Services;
+using BetterGenshinImpact.ViewModel.Combat;
 using BetterGenshinImpact.ViewModel.SoloTaskSettings;
 using BetterGenshinImpact.ViewModel.Resin;
 using Microsoft.Extensions.DependencyInjection;
@@ -61,7 +62,7 @@ public sealed class PuloniaTaskSettingsEditorViewModel : ObservableObject
     /// </summary>
     /// <param name="registry">独立任务注册表；为空时只使用通用卡片。</param>
     /// <param name="definition">能力定义。</param>
-    /// <param name="effectiveParameters">当前有效参数（默认值、预设、分组覆盖与节点参数合并后的结果）。</param>
+    /// <param name="effectiveParameters">当前有效参数（能力默认值、共享设置与任务参数合并后的结果）。</param>
     /// <param name="services">可选专属设置依赖容器，省略时使用应用服务。</param>
     /// <returns>设置编辑器。</returns>
     public static PuloniaTaskSettingsEditorViewModel Create(SoloTaskRegistry? registry,
@@ -71,42 +72,56 @@ public sealed class PuloniaTaskSettingsEditorViewModel : ObservableObject
         var dedicated = registry is null
             ? null
             : SoloTaskSettingsFactory.Create(registry, PuloniaSoloTaskExecutor.ToTaskId(definition.TaskType), effectiveParameters, services);
+        var fields = CreateFields(definition, effectiveParameters, services?.GetService<IResinSettingsDialogs>(),
+            services?.GetService<ICombatTeamService>());
         if (dedicated is not null)
         {
             // 专属界面仅接管明确编辑的字段，其他业务参数仍可通过卡片修改。
             var edited = dedicated.EditedParameterNames.ToHashSet(StringComparer.Ordinal);
             return new PuloniaTaskSettingsEditorViewModel(definition, effectiveParameters, dedicated,
-                CreateFields(definition, effectiveParameters, services?.GetService<IResinSettingsDialogs>()).Where(field => !edited.Contains(field.Name)).ToArray());
+                fields.Where(field => !edited.Contains(field.Name)).ToArray());
         }
 
         // 2. 没有专属界面时按 Schema 生成通用设置卡片
-        return new PuloniaTaskSettingsEditorViewModel(definition, effectiveParameters, null,
-            CreateFields(definition, effectiveParameters, services?.GetService<IResinSettingsDialogs>()));
+        return new PuloniaTaskSettingsEditorViewModel(definition, effectiveParameters, null, fields);
+    }
+
+    /// <summary>宿主提供计划默认战斗队伍，或战斗队伍目录变化后再次调用；只刷新战斗队伍卡片的显示。</summary>
+    /// <param name="planTeamId">计划默认战斗队伍；没有设置时为 null。</param>
+    public void SetPlanCombatTeam(string? planTeamId)
+    {
+        DedicatedSettings?.SetPlanCombatTeam(planTeamId);
+        foreach (var field in Fields)
+            field.CombatTeam?.SetPlanTeam(planTeamId);
     }
 
     /// <summary>
-    /// 按能力 Schema 生成通用设置卡片：枚举、秘境和战斗策略显示为下拉框，每周安排展开为七天卡片。
+    /// 按能力 Schema 生成通用设置卡片：枚举、秘境和战斗策略显示为下拉框。
     /// </summary>
     /// <param name="definition">能力定义；为空时没有字段。</param>
     /// <param name="values">当前有效参数。</param>
+    /// <param name="dialogs">可选的树脂设置弹窗。</param>
+    /// <param name="combatTeams">可选的战斗队伍目录与窗口入口。</param>
     /// <returns>设置字段。</returns>
     internal static IReadOnlyList<PuloniaOneDragonParameterFieldViewModel> CreateFields(
-        PuloniaTaskDefinition? definition, JObject values, IResinSettingsDialogs? dialogs = null)
+        PuloniaTaskDefinition? definition, JObject values, IResinSettingsDialogs? dialogs = null, ICombatTeamService? combatTeams = null)
     {
         if (definition?.ParameterSchema["properties"] is not JObject properties)
             return [];
         var required = new HashSet<string>(
             (definition.ParameterSchema["required"] as JArray ?? new JArray()).Values<string>().OfType<string>(),
             StringComparer.Ordinal);
+        // 共享设置覆盖的顶层参数只能在共享设置中修改，任务参数表单不显示
+        var sharedRoots = definition.SettingBindings.Values.Select(path => path.Split('.')[0]).ToHashSet(StringComparer.Ordinal);
         return properties.Properties()
+            // 适配这台电脑的参数只在节点的高级设置中修改
+            .Where(property => !sharedRoots.Contains(property.Name) && !definition.AdvancedParameters.Contains(property.Name))
             .Select(property =>
             {
-                var schema = property.Name == PuloniaSoloTaskExecutor.WeekdayOverridesParameter
-                    ? PuloniaOneDragonSettingChoices.WeekdaySchema(properties, values, definition.TaskType)
-                    : PuloniaOneDragonSettingChoices.Decorate(property.Name, property.Value as JObject ?? new JObject(),
-                        values[property.Name], definition.TaskType);
+                var schema = PuloniaOneDragonSettingChoices.Decorate(property.Name, property.Value as JObject ?? new JObject(),
+                    values[property.Name], definition.TaskType);
                 return new PuloniaOneDragonParameterFieldViewModel(property.Name, schema, values[property.Name],
-                    required.Contains(property.Name), dialogs);
+                    required.Contains(property.Name), dialogs, combatTeams);
             })
             .ToArray();
     }

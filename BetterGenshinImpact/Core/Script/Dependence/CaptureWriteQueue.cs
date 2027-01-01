@@ -53,4 +53,23 @@ internal sealed class CaptureWriteQueue
             throw;
         }
     }
+
+    /// <summary>Write a prepared PNG under the same concurrency limit as ordinary image writes.</summary>
+    internal Task<bool> TryWriteEncodedAsync(Func<bool> write)
+    {
+        if (!_slots.Wait(0)) return Task.FromResult(false);
+        try
+        {
+            return Task.Run(() =>
+            {
+                try { return write(); }
+                finally { _slots.Release(); }
+            });
+        }
+        catch
+        {
+            _slots.Release();
+            throw;
+        }
+    }
 }

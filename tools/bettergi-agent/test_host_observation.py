@@ -270,7 +270,12 @@ class HostEpisodeTests(unittest.TestCase):
                 arguments.extend(['--enable-input', '--max-input-actions', '1'])
             args = client.parse_arguments(arguments)
             with patch.object(client, 'Bridge', LocalBridge), patch.object(client, 'AsyncVideoRecorder', Recorder), redirect_stdout(io.StringIO()):
-                result = client.run_episode(args, None if observe else Policy())
+                if malformed:
+                    with self.assertRaisesRegex(ValueError, 'host snapshot'):
+                        client.run_episode(args, None if observe else Policy())
+                    result = None
+                else:
+                    result = client.run_episode(args, None if observe else Policy())
             report = json.loads(output.read_text())
         return result, report, submitted, recorded, events, predictions
 
@@ -303,7 +308,8 @@ class HostEpisodeTests(unittest.TestCase):
 
     def test_missing_host_stops_before_recording_prediction_or_submission(self):
         result, report, submitted, recorded, _, predictions = self.run_case(malformed=True)
-        self.assertEqual(result, 1)
+        self.assertIsNone(result)
+        self.assertEqual(report['status'], 'failed')
         self.assertIn('host snapshot', report['streamError'])
         self.assertFalse(submitted or recorded or predictions)
 

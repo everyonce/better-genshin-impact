@@ -1,4 +1,11 @@
-"""Portable source and inert admission checks; no native/model module is imported."""
+"""Portable source and admission checks without importing a model.
+
+The P2P adapter pin was requalified against commit 283591cf
+using the native FP16 model and the same recorded images on both builds.
+Cache contents, proposals and generator states matched through 48 accepted
+timesteps. Seven rejections rolled back exactly, including at the first
+CUDA graph capture. This port still grants no input authority.
+"""
 import ast
 import hashlib
 from pathlib import Path
@@ -56,6 +63,13 @@ class PortCases(unittest.TestCase):
     def test_final_adapter_pin(self):
         self.assertEqual(history.ADAPTER_SHA, hashlib.sha256((HERE / 'model_adapters.py').read_bytes()).hexdigest())
 
+    def test_only_checkpoint_loader_changed(self):
+        """Checkpoint stream ownership is confined to load_model."""
+        old = functions(DATA / 'p2p_loader.py')
+        new = functions(HERE / 'p2p_loader.py')
+        self.assertEqual(set(old), set(new))
+        self.assertEqual({name for name in old if old[name] != new[name]}, {'load_model'})
+
     def test_final_loader_pin(self):
         self.assertEqual(split.LOADER_SHA, hashlib.sha256((HERE / 'p2p_loader.py').read_bytes()).hexdigest())
 
@@ -106,12 +120,31 @@ class PortCases(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(functions(DATA / name), functions(HERE / name))
 
-    def test_public_adapter_bodies_unchanged(self):
+    def test_changes_since_reviewed_adapter(self):
+        """Describe the exact changes covered by the whole-file pin."""
         old = functions(DATA / 'model_adapters.py')
         new = functions(HERE / 'model_adapters.py')
-        for name in old:
-            if name != 'OpenP2PAdapter.__init__':
-                self.assertEqual(old[name], new[name], name)
+        self.assertEqual(set(old) - set(new), set())
+        # Four additions for committing what the controller actually did.
+        self.assertEqual(set(new) - set(old), {
+            'OpenP2PAdapter._executed_forward',
+            'OpenP2PAdapter.executed_history_counters',
+            'OpenP2PAdapter.finish_executed_action',
+            'OpenP2PAdapter.prepare_executed_action',
+        })
+
+        # Loading the checkpoint, P2P history and GameScaling's optional reasoning
+        # mode changed. Unrelated changes require review, even after a pin update.
+        self.assertEqual({name for name in old if old[name] != new[name]}, {
+            'GameScalingAdapter.__init__',
+            'GameScalingAdapter.predict',
+            'OpenP2PAdapter.__init__',
+            'OpenP2PAdapter._begin_history_transaction',
+            'OpenP2PAdapter._prepare_graph',
+            'OpenP2PAdapter.finish_action',
+            'OpenP2PAdapter.reset',
+            'make_adapter',
+        })
 
     def test_source_location_is_caller_supplied(self):
         node = next(n for n in ast.parse((HERE / 'native_action_split.py').read_bytes()).body

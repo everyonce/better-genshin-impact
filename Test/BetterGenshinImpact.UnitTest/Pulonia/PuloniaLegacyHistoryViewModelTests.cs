@@ -267,7 +267,7 @@ public sealed class PuloniaLegacyHistoryViewModelTests : IDisposable
         using var store = new PuloniaTaskStore(_root);
         // This is the existing synthetic hold fixture: no definitions can run, and no game runtime is supplied.
         await using (var service = new PuloniaTaskService(store, new PuloniaTaskBuilder(store),
-            [new PuloniaCSharpTaskExecutor(new PuloniaCSharpTaskRegistry())],
+            [],
             new PuloniaGameTaskCoordinator(null!), new TaskStopService(NullLogger<TaskStopService>.Instance)))
         {
             Assert.Empty(await service.ListRunsAsync().WaitAsync(TimeSpan.FromSeconds(5)));
@@ -278,7 +278,8 @@ public sealed class PuloniaLegacyHistoryViewModelTests : IDisposable
             Assert.True(vm.SelectedRecord.HasUnresolvedFacts);
             Assert.False(vm.SelectedRecord.Record.CanResume);
             await Assert.ThrowsAsync<InvalidOperationException>(() => service.EnqueueAsync(new PuloniaTaskRequest { PlanId = "plan" }));
-            await Assert.ThrowsAsync<InvalidOperationException>(() => service.CheckTriggersAsync([]));
+            // The new scheduler reads this store before accepting submissions or reattaching jobs.
+            await Assert.ThrowsAsync<PuloniaTaskStateCompatibilityException>(() => store.LoadRunScheduleAsync());
             Assert.Contains("compatibility hold", service.RecoveryNotice);
         }
         Assert.Equal(stateBytes, await File.ReadAllBytesAsync(statePath));

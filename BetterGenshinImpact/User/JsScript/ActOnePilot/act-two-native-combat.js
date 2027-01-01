@@ -149,11 +149,12 @@
   const started=api.now(),timed=Number.isFinite(api.encounterDeadline);
   const deadline=timed?Math.min(started+35000,api.encounterDeadline):started+15000,turns=[];
   const limit=timed?6:3;
-  let current=initial,reason='rotation_limit',error=null,towerResult=null;
+  let current=initial,reason='rotation_limit',error=null,towerResult=null,guardHandoff=null;
   const scope={...api,pack:true,deadline,origin:initial.map,approachBudget:{turns:0,steps:0},reacquisition:{remaining:2,frames:[]},
    checkStop(){api.checkStop();if(api.now()>=deadline)throw new Error('Field sequence deadline reached');}};
   try{
-   for(let index=0;index<limit;index++){
+   while(turns.length<limit){
+    const index=turns.length;
     scope.checkStop();current=await reacquireFieldTarget(current,scope,turns.length>0);
     if(!api.eligible(current)){reason='encounter_or_health_guard';break;}
     if(deadline-api.now()<4500){reason='native_drain_headroom';break;}
@@ -174,9 +175,28 @@
      });
      const ranged=await api.runTower(current,index,deadline,followLabel);
      turns.push(...ranged.turns);current=ranged.current;
+     // A confirmed switch back with no shot leaves rotation 0 unused.
+     // Permit one such transition. Re-enter through the normal melee guards.
+     const joined=ranged.result.guardJoined;
+     if(joined&&!guardHandoff&&!ranged.result.error&&ranged.result.restored&&!turns.length&&
+      api.closeTargets&&api.closeTargets(current).length){
+      guardHandoff=joined;
+      continue;
+     }
      towerResult=ranged.result;error=towerResult.error||null;reason=error||'Gate tower shot: '+towerResult.assessment;break;
     }
+    let closeWitness;
+    if(close.length&&api.needsRepeat&&api.needsRepeat(close)){
+     const first=current,started=api.now();
+     await api.sleep(120);current=await api.observe();scope.checkStop();
+     if(!api.eligible(current)||current.hud.captureStamp.capturedAt<started){reason='encounter_or_health_guard';break;}
+     close=api.repeatedMelee(first,current);
+     if(!close.length){reason='Near ground target did not repeat';break;}
+     if(deadline-api.now()<4500){reason='native_drain_headroom';break;}
+     closeWitness=first.frameId;
+    }
     const before=current,turn={actionId:api.actionId(index),beforeFrameId:before.frameId,beforeHealth:before.hud.health,beforeBars:close.length?close:targets(before),startedAt:api.now(),nativeAttempted:true,nativeReturned:false};turns.push(turn);
+    if(closeWitness!==undefined)turn.closeWitnessFrameId=closeWitness;
     try{Object.assign(turn,await api.run(before,index));}catch(e){turn.error=String(e&&e.message||e);throw e;}finally{turn.finishedAt=api.now();}
     await api.sleep(150);current=await api.observe();
     if(!current||current.session!==before.session||!Number.isInteger(current.frameId)||current.frameId<=before.frameId)throw new Error('Field rotation needs a new observation');
@@ -188,7 +208,7 @@
     if(!api.fieldReady(current)){reason='encounter_or_health_guard';break;}
    }
   }catch(e){error=String(e&&e.message||e);reason=error;}
-  return {current,turns,reason,error,towerResult,startedAt:started,finishedAt:api.now(),deadline,reacquisition:scope.reacquisition,approachBudget:scope.approachBudget,
+  return {current,turns,reason,error,towerResult,guardHandoff,startedAt:started,finishedAt:api.now(),deadline,reacquisition:scope.reacquisition,approachBudget:scope.approachBudget,
    nativeReturned:turns.length>0&&turns.every(t=>t.nativeReturned===true)};
  }
  // Convert the one exact level label in a scaled local crop back to game coordinates.

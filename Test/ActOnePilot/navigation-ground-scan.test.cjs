@@ -31,6 +31,103 @@ async function run(first, next, extensions = {}, plan = request) {
     return {result, moves};
 }
 
+test('measured walking sensitivity avoids a second turn on a slow camera', async () => {
+    const uid = '000000001';
+    const plan = {...request, expectedUid:uid, groundHandoff:'world'};
+    async function firstAlignment(calibration, hostile=false) {
+        let error = 40, id = 2;
+        const events = [];
+        function capture(now) {
+            events.push('observe');
+            const next = frame(id++, now, target.y-20, 'clear');
+            next.ocr = [{text:uid, x:1700, y:1050}];
+            next.map.cameraAngle = (next.map.cameraAngle+error+360)%360;
+            if (hostile && events.length>1) {
+                next.hud.enemyBars = [{x:800}];
+                Object.assign(next.hud.enemyBarObservation, {state:'threat', candidateCount:1, acceptedCount:1});
+            }
+            return next;
+        }
+        const done = Error('end test at first forward');
+        try {
+            await run(capture(8000), capture, {
+                gpuAdviserUid:uid, gpuAdviserStopped(){}, setGpuAdviserWaypoint(){},
+                gpuAdvisedForwardMs:(_,__,ms)=>ms, cameraPixelsPerDegree:calibration,
+                // SIREN's median stationary camera turn was 9 degrees per 100 px.
+                rotate(dx){events.push(dx); error += dx*.09;},
+                forward(){events.push('walk'); throw done;}
+            }, plan);
+        } catch (e) { if (e!==done) throw e; }
+        return events;
+    }
+    const normal = await firstAlignment();
+    assert.deepEqual(normal, ['observe', -320, 'observe', -90, 'observe', 'walk']);
+    assert.deepEqual(await firstAlignment('10'), normal);
+    assert.deepEqual(await firstAlignment(10), ['observe', -400, 'observe', 'walk']);
+    assert.deepEqual(await firstAlignment(10, true), ['observe', -400, 'observe']);
+    assert.equal(mission.navigationTurnPixels(130, 10), -750);
+});
+
+test('a fresh moving frame may continue straight on the bridge, then needs a settled view',async()=>{
+    const mid={map:'Teyvat',x:-1025.95,y:2185.35};
+    const end={map:'Teyvat',x:-999.8,y:2198.8};
+    const uid='000000001', plan={...request,expectedUid:uid,waypoints:[end],groundHandoff:'world'};
+    const length=Math.hypot(end.x-mid.x,end.y-mid.y);
+    for(const scene of ['clear','off center','late','enemy','changed heading','disabled']){
+        let now=8000,id=2,up,along=0;
+        const walked=[],views=[];
+        function pose(time,meters){
+            const o=frame(id++,time,0,'clear');
+            for(const k of ['x','y'])o.map[k]=mid[k]+(end[k]-mid[k])*meters/length;
+            if(scene==='off center')o.map.y+=3;
+            o.map.cameraAngle=mission.bearing(o.map,end);
+            o.ocr=[{text:uid,x:1700,y:1050}];
+            return o;
+        }
+        const stop=Error('Stop after third step');
+        const api={now:()=>now,sleep:ms=>{now+=ms;},checkStop(){},setGpuAdviserWaypoint(){},gpuAdviserUid:uid,
+            gpuAdviserStopped(){},gpuAdvisedForwardMs:(_,__,ms)=>ms,overlapBridgeReads:scene!=='disabled',
+            rotate(){assert.fail('Turn without settling');},
+            forward(ms,stream,guard){
+                guard();
+                walked.push(stream.onOpenBridge);
+                if(walked.length===3)throw stop;
+                along+=3.6;up=now+=ms;
+                if(stream.onOpenBridge)stream.earlyRead={keyUpAt:up,duringMovement:true};
+                return ms;
+            }};
+        async function observe(stream){
+            views.push(stream?'moving':'settled');
+            if(!stream){
+                assert.ok(now-up>=150);
+                return pose(now,along);
+            }
+            const o=pose(up-200,along-.9);
+            o.timings={duringMovement:{capturedAt:up-200}};
+            now+=scene==='late'?250:50;
+            if(scene==='enemy')o.hud.enemyBars=[{x:800}];
+            if(scene==='changed heading')o.map.cameraAngle+=15;
+            return o;
+        }
+        const initial=pose(now,along);
+        api.runActTwoNavigationWithPause=(_,__,runField)=>runField(initial);
+        try{await mission.runNavigation(plan,initial,api,observe);}
+        catch(e){if(e!==stop)throw e;}
+
+        if(scene==='clear'){
+            assert.deepEqual(walked,[true,false,true]);
+            assert.deepEqual(views,['moving','settled']);
+        }else if(scene==='enemy'){
+            assert.deepEqual(walked,[true]);
+            assert.deepEqual(views,['moving']);
+        }else if(scene==='disabled'||scene==='off center'){
+            assert.deepEqual(views,['settled','settled']);
+        }else{
+            assert.deepEqual(views.slice(0,2),['moving','settled']);
+        }
+    }
+});
+
 test('only a clear straight advance can spend less time between steps',async()=>{
     const uid='1'.repeat(9);
     const plan={...request,expectedUid:uid,groundHandoff:'world',waypoints:[target]};
@@ -151,7 +248,8 @@ for(const [direction,enter] of [['enter',true],['leave',false]])test(direction+'
 
 // Recreate the blocked approach to the market tent. The world updates from the
 // actual camera and key commands, including a reversed or blocked step.
-async function byTent(scene, tent='right', road='tent'){
+async function byTent(scene, tent='right', road='tent', afterStep){
+    let source,readings;
     const banner=road==='banner';
     const goal=banner?{map:'Teyvat',x:-902.8,y:2206.3}:{map:'Teyvat',x:-908.2,y:2208};
     if(scene==='across block')Object.assign(goal,{x:-902,y:2244});
@@ -185,7 +283,8 @@ async function byTent(scene, tent='right', road='tent'){
             if(whileTurning===3&&scene.endsWith('moved'))x-=1.5;
         }
         const facesRidge=sunset && crossed && Math.abs(yaw-210)<20;
-        const f=frame(++id,now,y,facesRidge||crossed&&(!turned||canopy&&(!raises||scene==='canopy remains'))?'ambiguous':'clear');
+        const clearsNext = scene.startsWith('sunset flicker') && (scene.endsWith('continues') ? id%2===1 : id===3);
+        const f=frame(++id,now,y,clearsNext?'clear':facesRidge||crossed&&(!turned||canopy&&(!raises||scene==='canopy remains'))?'ambiguous':'clear');
         f.ocr.push({text:plan.expectedUid,x:1710,y:1050});
         Object.assign(f.map,{x,y,cameraAngle:yaw});
         if(f.hud.enemyBarObservation.state==='ambiguous'){
@@ -214,6 +313,7 @@ async function byTent(scene, tent='right', road='tent'){
             if(scene!=='guard overhead')f.ocr.push({text:'F',x:1096,y:522,height:35});
             if(scene==='guard fight')f.hud.enemyBars=[{x:800}];
         }
+        if(source&&afterStep&&readings<2)afterStep(f,source,++readings);
         return f;
     }
     function walk(angle,units){
@@ -243,7 +343,7 @@ async function byTent(scene, tent='right', road='tent'){
         },
         stepSideways(f,side,ms,guard){
             guard();assert.equal(f.frameId,id);
-            sideKeys.push(side);
+            source=f;readings=0;sideKeys.push(side);
             if(sunset){
                 if(sideKeys.length<recorded.length)[x,y,yaw]=recorded[sideKeys.length];
                 else if(scene!=='sunset blocked'){
@@ -258,6 +358,90 @@ async function byTent(scene, tent='right', road='tent'){
     },plan);
     return {result,sideKeys,turns,raises};
 }
+
+// Pose and fragment measured at the foot of Katheryne's counter. Looking at
+// the waypoint points the camera straight at the red roof. Keep generating
+// images from the *new* pose after each issued step.
+async function leaveCounter({label='Katheryne',interactOnApproach=true,hazard=false,waypoint,turnFault,seam}={}){
+    const goal=waypoint||{map:'Teyvat',x:-920,y:2237};
+    const plan={...request,groundHandoff:'world',waypoints:[goal],expectedUid:'000000001'};
+    let x=-914.08,y=2233.35,id=1,yaw=264.5;
+    const steps=[];
+    function see(now){
+        const roof=turnFault&&id>1||!steps.length&&(yaw>=305||yaw<30);
+        const f=frame(++id,now,y,roof?'ambiguous':'clear');
+        Object.assign(f.map,{x,y,cameraAngle:yaw});
+        f.ocr.push({text:plan.expectedUid,x:1710,y:1050});
+        if(!steps.length&&(interactOnApproach||!roof)){
+            f.hud.interact=true;
+            f.ocr.push({text:'F',x:1094,y:518,height:42},{text:label,x:1211,y:519,height:43});
+        }
+        if(roof){
+            f.hud.enemyBarObservation.reason='unanchored_bar_shaped_components';
+            f.hud.enemyBarDiagnostic={fieldCandidates:[
+                {x:1583.5,y:546.5,width:9,height:17,rectangularity:.3828125}
+            ]};
+        }
+        if(roof&&seam){
+            f.hud.enemyBarDiagnostic.fieldCandidates[0]={
+                x:1452,y:476,width:14,height:14,rectangularity:.1,
+                guildRoof:{session:f.session,frameId:f.frameId,capturedAt:f.hud.captureStamp.capturedAt,
+                    left:1424,top:452,width:57,height:49,orangePixels:seam==='pink'?2792:2793}
+            };
+        }
+        if(hazard&&steps.length)f.hud.enemyBars=[{x:800}];
+        return f;
+    }
+    const {result}=await run(see(8000),see,{
+        rotate(dx,guard){
+            guard();
+            if(turnFault==='slide')x-=2;
+            if(turnFault==='reversed')dx=-dx;
+            if(turnFault!=='no turn')yaw=(yaw+dx/10+360)%360;
+        },
+        forward(){assert.fail('no unmeasured forward step at the roof');},
+        stepSideways(f,side,ms,guard){
+            guard();assert.equal(f.frameId,id);assert.equal(side,'right');
+            steps.push(ms);
+            const angle=(yaw+90)*Math.PI/180;
+            x-=ms*.005*Math.cos(angle);
+            y-=ms*.005*Math.sin(angle);
+        }
+    },plan);
+    return {result,steps};
+}
+
+test('reobserve the seam on the way out, still requiring clear ground for every step',async()=>{
+    const trip=await leaveCounter({seam:'orange'});
+    assert.equal(trip.result.status,'arrived',trip.result.reason);
+    assert.equal(trip.steps.length,4);
+    for(const options of [{seam:'pink'},{interactOnApproach:false},{label:'Cyrus'}]){
+        const refused=await leaveCounter({seam:'orange',...options});
+        assert.notEqual(refused.result.status,'arrived');
+        assert.equal(refused.steps.length,0);
+    }
+});
+
+test('leave the counter when turning sideways brings Katheryne back into view',async()=>{
+    for(const interactOnApproach of [true,false]){
+        const {result,steps}=await leaveCounter({interactOnApproach});
+        assert.equal(result.status,'arrived',result.reason);
+        assert.equal(steps.length,4);
+        const changed=await leaveCounter({label:'Alfry',interactOnApproach});
+        assert.notEqual(changed.result.status,'arrived');
+        assert.deepEqual(changed.steps,[]);
+    }
+    const fight=await leaveCounter({hazard:true});
+    assert.notEqual(fight.result.status,'arrived');
+    assert.equal(fight.steps.length,1);
+    for(const turnFault of ['no turn','slide','reversed']){
+        const lost=await leaveCounter({turnFault,interactOnApproach:false});
+        assert.notEqual(lost.result.status,'arrived');
+        assert.deepEqual(lost.steps,[]);
+    }
+    const other=await leaveCounter({waypoint:{map:'Teyvat',x:-919,y:2236}});
+    assert.deepEqual(other.steps,[]);
+});
 
 test('look up once if the canopy is at the bottom of the sideways view',async()=>{
     const pass=await byTent('canopy','right');
@@ -295,6 +479,166 @@ test('pair two still views after the camera finishes its turn at the tower',asyn
         const stopped=await byTent('sunset settle '+change,'left','tower');
         assert.equal(stopped.result.status,'stopped');
         assert.deepEqual(stopped.sideKeys,[]);
+    }
+});
+
+test('still have a detour available if an earlier ambiguity cleared without input',async()=>{
+    const {result,sideKeys}=await byTent('sunset flicker','left','tower');
+    assert.equal(result.status,'arrived',result.reason);
+    assert.equal(result.sideSteps.length,2);
+    const [look,detour]=result.sideSteps;
+    assert.equal(look.clearedWhileStill,true);
+    assert.equal(look.turns,0);
+    assert.equal(look.inputMs,0);
+    assert.ok(look.pairedFrameId<detour.sourceFrameId);
+    assert.ok(look.steps.length===0&&detour.steps.length===sideKeys.length&&sideKeys.length>0);
+});
+
+test('persistent flicker gets only two still checks',async()=>{
+    const {result,sideKeys}=await byTent('sunset flicker continues','left','tower');
+    assert.equal(result.status,'stopped');
+    assert.equal(result.reason,'Ground enemy scan did not establish clear ground');
+    assert.equal(result.sideSteps.length,2);
+    assert.ok(result.sideSteps.every(p=>p.clearedWhileStill&&p.turns===0));
+    assert.deepEqual(sideKeys,[]);
+});
+
+// Measured poses, capture times, red fragments and controller inputs from
+// the tower stop. Use a synthetic identity in place of the recorded UID.
+const strafe = require('./fixtures/tower-strafe.json');
+
+async function delayedStep(change = () => {}) {
+    const uid = '000000001';
+    const plan = {...request, waypoints: strafe.waypoints, deadlineMs: 45000, createdAt: strafe.createdAt,
+        expectedFrameId: 39, expectedUid: uid, groundHandoff: 'world', fightOnContact: true};
+    let now = plan.createdAt, i = 0, current;
+    const inputs = [];
+    function observe() {
+        assert.ok(i < strafe.poses.length, 'read beyond the recording');
+        const [id, captured, published, x, y, cameraAngle] = strafe.poses[i++];
+        now = Math.max(now, published);
+        const fragments = strafe.fragments[id] ?? [];
+        current = frame(id, captured, y, fragments.length ? 'ambiguous' : 'clear');
+        current.timestamp = published;
+        Object.assign(current.map, {x, y, cameraAngle});
+        current.ocr = [{text: uid, x: 1700, y: 1050}];
+        Object.assign(current.hud.enemyBarObservation, {candidateCount: fragments.length,
+            reason: fragments.length ? 'unanchored_bar_shaped_components' : 'no_bar_shaped_components'});
+        current.hud.enemyBarDiagnostic = {fieldCandidates: fragments};
+        change(current);
+        now = Math.max(now, current.timestamp);
+        return current;
+    }
+    const endOfRecording = new Error('Next input after the recorded camera turn');
+    function record(action, value, guard) {
+        guard?.();
+        inputs.push([current.frameId, action, value]);
+        if (current.frameId >= 60) throw endOfRecording;
+    }
+    const api = {
+        now: () => now, checkStop() {}, sleep: ms => { now += ms; },
+        runActTwoNavigationWithPause: (_first, _observe, run) => run(observe()),
+        cameraPixelsPerDegree: 10, gpuAdviserUid: uid, setGpuAdviserWaypoint() {}, gpuAdviserStopped() {},
+        gpuAdvisedForwardMs: (_source, _target, nativeMs) => nativeMs,
+        rotate(dx, guard) { record('turn', dx, guard); },
+        forward(ms, _stream, guard) { record('VK_W', ms, guard); now += ms; return ms; },
+        stepSideways(_source, side, ms, guard) { record(side === 'left' ? 'VK_A' : 'VK_D', ms, guard); now += ms; }
+    };
+    let result;
+    try {
+        result = await mission.runNavigation(plan, observe(), api, observe);
+    } catch (error) {
+        if (error !== endOfRecording) throw error;
+    }
+    assert.deepEqual(inputs.slice(0, strafe.inputs.length), strafe.inputs);
+    return {result, frame: current.frameId, more: inputs.slice(strafe.inputs.length)};
+}
+
+test('wait for the last part of a tower strafe to settle before moving again', async () => {
+    const {result, more} = await delayedStep();
+    assert.deepEqual(more, [[61, 'VK_A', 250]], result?.reason);
+});
+
+test('ordinary tower realignment continues on its first clear frame', async () => {
+    const {result, frame, more} = await delayedStep(f => {
+        if (f.frameId === 60) {
+            const [, , , x, y] = strafe.poses.find(([id]) => id === 59);
+            Object.assign(f.map, {x, y});
+        }
+    });
+    assert.equal(frame, 60, result?.reason);
+    assert.equal(more[0]?.[1], 'VK_A');
+});
+
+test('a late tower strafe reading cannot override an unsafe frame', async () => {
+    // Fail on the bad frame, even with a clear next frame available.
+    async function stopOn(id, cases) {
+        for (const [label, mutate] of Object.entries(cases)) {
+            const {result, frame, more} = await delayedStep(f => { if (f.frameId === id) mutate(f); });
+            assert.deepEqual(more, [], label);
+            assert.equal(frame, id, label);
+            assert.equal(result?.status, 'stopped', label);
+        }
+    }
+    const hazards = {
+        enemy: f => { f.hud.enemyBars = [{x: 960}]; },
+        ambiguous: f => { f.hud.enemyBarObservation.state = 'ambiguous'; },
+        damage: f => { f.hud.health.current--; },
+        airborne: f => { f.hud.groundControls = false; },
+        menu: f => { f.hud.world = false; },
+        session: f => { f.session = 'another'; },
+        uid: f => { f.ocr = []; },
+        dialogue: f => { f.hud.interact = true; },
+        inherited: f => { f.mapPositionInherited = true; }
+    };
+    await stopOn(60, {...hazards,
+        overshoot: f => { f.map.x += 2.2; }, // Less than four from key-up, more than four from key-down.
+        backwards: f => { f.map.x -= 2.5; },
+        acrossRoad: f => { f.map.y -= 1; },
+        unseenTurn: f => { f.map.cameraAngle = 268; }
+    });
+    await stopOn(61, {...hazards,
+        stillMoving: f => { f.map.x += .4; },
+        stillTurning: f => { f.map.cameraAngle += 5; },
+        wrongHeading: f => { f.map.cameraAngle -= 2; },
+        tooSoon: f => {
+            f.hud.captureStamp.capturedAt -= 60;
+            f.hud.enemyBarObservation.capturedAt -= 60;
+        },
+        stalledController: f => { f.timestamp += 1100; }
+    });
+});
+
+test('give the minimap time to update after a step at the tower',async()=>{
+    function lag(f,from){Object.assign(f.map,{x:from.map.x,y:from.map.y});}
+
+    // The first image still looked stationary, 164 ms after key-up.
+    const pass=await byTent('sunset','left','tower',(f,source,reading)=>{
+        if(reading===1)lag(f,source);
+    });
+    assert.equal(pass.result.status,'arrived',pass.result.reason);
+    assert.equal(pass.sideKeys.length,5);
+    for(const step of pass.result.sideSteps[0].steps){
+        assert.equal(step.firstReading,step.from+1);
+        assert.equal(step.to,step.firstReading+1);
+        assert.ok(step.progress>=.5);
+    }
+
+    for(const change of [
+        lag, // still stuck, even on the second reading
+        f=>{f.hud.enemyBars=[{x:800}];},
+        f=>{f.hud.health.current--;},
+        f=>{f.map.cameraAngle+=30;},
+        f=>{f.map.x+=15;},
+        f=>{f.session='another';},
+        f=>{f.hud.world=false;},
+        (f,source)=>{f.hud.captureStamp.capturedAt=source.hud.captureStamp.capturedAt;}
+    ]){
+        const unsafe=await byTent('sunset','left','tower',(f,source,reading)=>{
+            (reading===1?lag:change)(f,source);
+        });
+        assert.notEqual(unsafe.result.status,'arrived');
+        assert.deepEqual(unsafe.sideKeys,['left']);
     }
 });
 
@@ -512,6 +856,60 @@ test('position can also disappear after a camera turn at the gate', async () => 
     assert.deepEqual(result.mapFixes,[{lost:2,located:3,confirmed:4}]);
     assert.equal(turns,1);
     assert.equal(moves.length,1);
+});
+
+test('when skill OCR and the minimap both disappear, E and Q only permit another look', async () => {
+    // Lose both readings after turning the camera. Record exactly when walking resumes.
+    async function replay(onLoss=()=>{},onReturn=()=>{}) {
+        let id=0,clock=8000;
+        const steps=[];
+        function next() {
+            clock+=350;
+            const f=frame(++id,clock,target.y-(id<5?6:1),'clear');
+            f.ocr=[{text:'314159265',x:1730,y:1050}];
+            if(id===1)f.map.cameraAngle+=12;
+            if(id===2) {
+                f.map=null;
+                f.hud.world=false;
+                f.hud.groundControls=false;
+                f.hud.enemyBarObservation.state='unavailable';
+                f.hud.skillLabelStamp={...f.hud.captureStamp};
+                onLoss(f);
+            } else if(id>2)onReturn(f);
+            return f;
+        }
+        const {result}=await run(next(),next,{now:()=>clock,rotate:()=>{},forward:()=>steps.push(id)},
+                                 {...request,groundHandoff:'world',expectedUid:'314159265'});
+        return {result,steps};
+    }
+
+    const resumed=await replay();
+    assert.equal(resumed.result.status,'arrived');
+    assert.deepEqual(resumed.result.mapFixes,[{lost:2,located:3,confirmed:4}]);
+    assert.deepEqual(resumed.steps,[4]);
+
+    async function mustStop(label,onLoss,onReturn) {
+        const {steps,result}=await replay(onLoss,onReturn);
+        assert.deepEqual(steps,[],label);
+        assert.equal(result.status,'stopped',label);
+        assert.equal(result.mapFixes,undefined,label);
+    }
+
+    await mustStop('missing labels',f=>delete f.hud.skillLabelStamp);
+    for(const key of ['source','session','frameId','capturedAt']) {
+        await mustStop('stale skill '+key,f=>f.hud.skillLabelStamp[key]='old');
+    }
+    await mustStop('one point of damage',f=>--f.hud.health.current);
+    await mustStop('climbing',f=>f.hud.climbing=true);
+    await mustStop('enemy in original view',f=>f.hud.enemyBars=[{x:900,y:450}]);
+    await mustStop('new enemy on second fix',undefined,f=>{
+        if(f.frameId===4)f.hud.enemyBars=[{x:900,y:450}];
+    });
+    await mustStop('too far from last position',undefined,f=>f.map.x+=20);
+    await mustStop('only skill labels on return',undefined,f=>{
+        f.hud.groundControls=false;
+        f.hud.skillLabelStamp={...f.hud.captureStamp};
+    });
 });
 
 test('a lost minimap requires two nearby fixes before walking resumes', async () => {

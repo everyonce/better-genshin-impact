@@ -50,7 +50,7 @@ class RootUpgradeTests(unittest.TestCase):
         self.stack.enter_context(patch.object(control.transport, 'WinPipeApi', side_effect=AssertionError('No pipe API')))
         self.stack.enter_context(patch.object(upgrade.subprocess, 'run', side_effect=AssertionError('No launcher process')))
         self.stack.enter_context(patch.object(control, 'exchange', side_effect=lambda *a: self.child.copy()))
-        self.stack.enter_context(patch.object(control, 'resolve_child_root', return_value=self.before.copy()))
+        self.stack.enter_context(patch.object(control, 'resolve_child_root', side_effect=lambda *a, **kw: self.before.copy()))
         self.stack.enter_context(patch.object(control, 'discover', return_value={'instances': [self.before, self.child], 'unavailable': []}))
         self.stack.enter_context(patch.object(control, 'refresh', side_effect=lambda value: value.copy()))
         self.stack.enter_context(patch.object(control, 'mutate', side_effect=self.mutate))
@@ -116,6 +116,62 @@ class RootUpgradeTests(unittest.TestCase):
     def run_upgrade(self):
         return upgrade.upgrade_root_child(control, self.args, process_factory=self.owner,
                                           verify_launcher=self.verify, launch=self.launch)
+
+    def set_named_account_target(self):
+        """Make the final target distinct from the signed-in host and v1 bootstrap."""
+        self.before['rootUpgradeVersion'] = 0
+        dll = self.target / 'BetterGI.dll'
+        dll.write_bytes(b'named-account fixture')
+        manifest = self.target.parent / 'build-manifest.json'
+        build = json.loads(manifest.read_text())
+        digest = build['dllSha256'] = control._sha256(dll)
+        manifest.write_text(json.dumps(build))
+        self.after['assemblySha256'] = self.final_child['assemblySha256'] = digest
+        self.args.account_transition = [control._sha256(directory / name)
+                                        for directory in (self.old, self.bootstrap, self.target)
+                                        for name in ('BetterGI.exe', 'BetterGI.dll')]
+
+    def test_v1_host_switches_directly_to_a_matching_named_pair(self):
+        """No named worker ever attempts to register with the v1 host."""
+        self.set_named_account_target()
+        self.args.rdp_process_handles = True
+        with patch('rdp_process_handles.acquire',
+                   side_effect=lambda *_: ([self.owner(20), self.owner(50)], 'runner.json')) as acquire:
+            result = self.run_upgrade()
+        acquire.assert_called_once()
+        self.assertTrue(result['success'], result)
+        self.assertTrue(result['accountTransition'])
+        self.assertTrue(result['schedulingHeld'])
+        self.assertFalse(result['workResumed'])
+        self.assertEqual('runner.json', result['processHandleReceipt'])
+        self.assertEqual(3, len(self.owners))
+        self.assertTrue(all(owner.closes == 1 for owner in self.owners))
+
+    def test_mismatched_version_or_missing_release_pins_prevent_retirement(self):
+        """A stale recording, omitted option or one changed hash cannot retire the host."""
+        self.set_named_account_target()
+        pins = self.args.account_transition
+        cases = [(None, 0), (pins[:-1], 0), (pins, None), (pins, 1)] + [
+            ([*pins[:i], '0' * 64, *pins[i+1:]], 0) for i in range(6)]
+        for i, (hashes, version) in enumerate(cases):
+            with self.subTest(case=i):
+                self.args.job_dir = str(self.root / f'refused-{i}')
+                self.args.account_transition = hashes
+                self.before['rootUpgradeVersion'] = version
+                result = self.run_upgrade()
+                self.assertFalse(result['success'])
+                self.assertFalse(result['retirementAttempted'])
+                self.assertEqual([], self.events)
+                self.assertEqual([], self.owners)
+
+    def test_handle_transfer_failure_leaves_old_host_running(self):
+        """Releasing the local handle is the only cleanup required before retirement."""
+        self.args.rdp_process_handles = True
+        with patch('rdp_process_handles.acquire', side_effect=OSError('RDP disconnected')):
+            result = self.run_upgrade()
+        self.assertFalse(result['retirementAttempted'])
+        self.assertIn('RDP disconnected', result['error'])
+        self.assertEqual([1], [owner.closes for owner in self.owners])
 
     def test_complete_handoff_preserves_defaults_and_root_store_but_never_resumes(self):
         result = self.run_upgrade()

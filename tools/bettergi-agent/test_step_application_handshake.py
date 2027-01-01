@@ -100,9 +100,10 @@ class MemoryPipe:
         return result
 
 
-def bridge(reply=None, *, greeting=None, extra=b''):
+def bridge(reply=None, *, greeting=None, extra=b'', h01=False):
     """Execute only the actual isolated Bridge class against fake constructor dependencies."""
-    tree=ast.parse(SOURCE.read_text(encoding='utf-8'))
+    source=HERE/'preimages/stream_client.py' if h01 else SOURCE
+    tree=ast.parse(source.read_text(encoding='utf-8'))
     node=next(node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=='Bridge')
     pipe=MemoryPipe(packet(hello() if greeting is None else greeting)+packet(enabled() if reply is None else reply)+extra)
     gate=Gate()
@@ -114,8 +115,12 @@ def bridge(reply=None, *, greeting=None, extra=b''):
         return 3000
     namespace=dict(os=types.SimpleNamespace(name='nt'),open=opened,re=re,struct=struct,json=json,
         threading=types.SimpleNamespace(Lock=lambda:gate),time=types.SimpleNamespace(perf_counter_ns=clock))
-    exec(compile(ast.Module(body=[node],type_ignores=[]),str(SOURCE),'exec'),namespace)
-    instance=namespace['Bridge']('BetterGI.Agent.inert', transport_factory=lambda name: opened('\\\\.\\pipe\\'+name, 'r+b', buffering=0))
+    exec(compile(ast.Module(body=[node],type_ignores=[]),str(source),'exec'),namespace)
+    if h01:
+        # H01 called open() directly. Its namespace above can only open the memory pipe.
+        instance=namespace['Bridge']('BetterGI.Agent.inert')
+    else:
+        instance=namespace['Bridge']('BetterGI.Agent.inert', transport_factory=lambda name: opened('\\\\.\\pipe\\'+name, 'r+b', buffering=0))
     return instance,pipe,gate,namespace
 
 

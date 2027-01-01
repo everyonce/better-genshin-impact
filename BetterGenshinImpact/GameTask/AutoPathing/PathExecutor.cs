@@ -27,6 +27,7 @@ using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.GameTask.AutoPathing.Suspend;
+using BetterGenshinImpact.GameTask.AutoPathing.Unstuck;
 using BetterGenshinImpact.GameTask.Common;
 using Vanara.PInvoke;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
@@ -61,7 +62,6 @@ public partial class PathExecutor
     private readonly ActionFactory _actionFactory;
 
     private readonly CameraRotateTask _rotateTask;
-    private readonly TrapEscaper _trapEscaper;
     private readonly BlessingOfTheWelkinMoonTask _blessingOfTheWelkinMoonTask;
     private AutoSkipTrigger? _autoSkipTrigger;
     /// <summary>当前一次路线已确认成功的战斗次数，开始执行时清零并复制到返回结果。</summary>
@@ -95,7 +95,6 @@ public partial class PathExecutor
         _config = config;
         _actionFactory = new ActionFactory(runtime, config);
         _blessingOfTheWelkinMoonTask = new BlessingOfTheWelkinMoonTask(runtime);
-        _trapEscaper = new(runtime, ct);
         _rotateTask = new(runtime, ct);
         this.ct = ct;
         pathExecutorSuspend = new PathExecutorSuspend(this);
@@ -119,7 +118,6 @@ public partial class PathExecutor
     private DateTime _useGadgetLastUseTime = DateTime.MinValue;
 
     private const int RetryTimes = 2;
-    private int _inTrap = 0;
 
 
     //记录当前相关点位数组
@@ -191,7 +189,7 @@ public partial class PathExecutor
 
         if (!task.Positions.Any())
         {
-            Logger.LogWarning("没有路径点，寻路结束");
+            Logger.LogWarning("The route has no waypoints.");
             return new PathingResult(false, _successFightCount, "路线没有路径点，未执行。");
         }
 
@@ -199,13 +197,17 @@ public partial class PathExecutor
         // 切换队伍
         if (!await SwitchPartyBefore(task))
         {
-            return new PathingResult(false, _successFightCount, "切换队伍失败，无法执行路线。");
+            return new PathingResult(false, _successFightCount, "切换队伍失败，无法执行路线。",
+                reasonCode: PathingResult.ReasonPartySwitchFailed);
         }
 
         // 校验路径是否可以执行
         if (!await ValidateGameWithTask(task))
         {
-            return new PathingResult(false, _successFightCount, "游戏环境或路线所需队伍校验失败。");
+            return _missingCharacter is { } missing
+                ? new PathingResult(false, _successFightCount, $"队伍里没有{missing}，没有执行这条路线。",
+                    reasonCode: PathingResult.ReasonCharacterMissing)
+                : new PathingResult(false, _successFightCount, "游戏环境或路线所需队伍校验失败。");
         }
 
         InitializePathing(task);
@@ -225,6 +227,7 @@ public partial class PathExecutor
                 try
                 {
                     await ResolveAnomalies(); // 异常场景处理
+                    _trail.Clear(); // 重新从起点出发，之前的轨迹不再相连
 
                     // 如果首个点是非TP点位，强制设置在这个点位附近优先做局部匹配
                     if (waypoints[0].Type != WaypointType.Teleport.Code)
@@ -394,7 +397,7 @@ public partial class PathExecutor
         if (Bv.ClickIfInReviveModal(ra))
         {
             await Bv.WaitForMainUi(_runtime, ct); // 等待主界面加载完成
-            Logger.LogInformation("复苏完成");
+            Logger.LogInformation("The character has been revived.");
             await _runtime.Delay(4000, ct);
             // 血量肯定不满，直接去七天神像回血
             await TpStatueOfTheSeven();
@@ -412,9 +415,9 @@ public partial class PathExecutor
         }
         else
         {
-            if (PartyConfig is { Enabled: false })
+            if (PartyConfig is { Enabled: false } || PartyConfig.PartyByCondition)
             {
-                // 调度器未配置的情况下，根据地图追踪条件配置切换队伍
+                // 调度器未配置或共享设置选择按条件选队时，根据地图追踪条件配置切换队伍
                 var partyName = FilterPartyNameByConditionConfig(task);
                 if (!await SwitchParty(partyName, false))
                 {
@@ -439,13 +442,14 @@ public partial class PathExecutor
     {
         LogScreenResolution();
         InitHurryOnConfig();
+        _stuckRecords.Clear();
         WeakReferenceMessenger.Default.Send(new PropertyChangedMessage<object>(this,
             "UpdateCurrentPathing", new object(), task));
     }
 
     private void LogScreenResolution()
     {
-        var gameScreenSize = SystemControl.GetGameScreenRect(_runtime.Window.Handle);
+        var gameScreenSize = _runtime.Window.Viewport;
         if (gameScreenSize.Width * 9 != gameScreenSize.Height * 16)
         {
             Logger.LogError("The game window resolution is not 16:9. Current resolution: {Width}x{Height}. Map tracking may not work correctly at other aspect ratios.",
@@ -479,7 +483,7 @@ public partial class PathExecutor
 
             if (forceTp) // 强制传送模式
             {
-                await new TpTask(_runtime, _config, ct).TpToStatueOfTheSeven(); // fix typos
+                await Pluggable.Get<ITpTaskFactory>().Create(_runtime, _config, ct).TpToStatueOfTheSeven(); // fix typos
                 success = await new SwitchPartyTask(_runtime).Start(partyName, ct);
             }
             else // 优先原地切换模式
@@ -490,7 +494,7 @@ public partial class PathExecutor
                 }
                 catch (PartySetupFailedException)
                 {
-                    await new TpTask(_runtime, _config, ct).TpToStatueOfTheSeven();
+                    await Pluggable.Get<ITpTaskFactory>().Create(_runtime, _config, ct).TpToStatueOfTheSeven();
                     success = await new SwitchPartyTask(_runtime).Start(partyName, ct);
                 }
             }
@@ -520,12 +524,18 @@ public partial class PathExecutor
     }
 
     /// <summary>
+    /// 最近一次校验发现队伍中缺少的角色，例如“纳西妲”“能挖矿的角色”；没有缺少时为空
+    /// </summary>
+    private string? _missingCharacter;
+
+    /// <summary>
     /// 校验
     /// </summary>
     /// <param name="task"></param>
     /// <returns></returns>
     private async Task<bool> ValidateGameWithTask(PathingTask task)
     {
+        _missingCharacter = null;
         _combatScenes = await RunnerContext.Instance.GetCombatScenes(_runtime, _config, ct);
         if (_combatScenes == null)
         {
@@ -540,6 +550,15 @@ public partial class PathExecutor
         {
             PartyConfig = pathingConditionConfig.BuildPartyConfigByCondition(_combatScenes);
             PartyConfig.SkipPartySwitch = skipPartySwitch;
+        }
+        else if (PartyConfig.PartyByCondition)
+        {
+            // 共享设置的条件选队只替换行走位与生存位，战斗、赶路、拾取等设置保持不变；四项每条路线都重新计算。
+            var byCondition = pathingConditionConfig.BuildPartyConfigByCondition(_combatScenes);
+            PartyConfig.MainAvatarIndex = byCondition.MainAvatarIndex;
+            PartyConfig.GuardianAvatarIndex = byCondition.GuardianAvatarIndex;
+            PartyConfig.GuardianElementalSkillSecondInterval = byCondition.GuardianElementalSkillSecondInterval;
+            PartyConfig.GuardianElementalSkillLongPress = byCondition.GuardianElementalSkillLongPress;
         }
 
         // Quest scripts retain conditional party/combat selection, but the replacement config
@@ -557,10 +576,27 @@ public partial class PathExecutor
             if (avatar == null)
             {
                 Logger.LogError("This path includes a Nahida collection action, but Nahida is not in the party. The path cannot run");
+                _missingCharacter = "纳西妲";
                 return false;
             }
 
             // _actionAvatarIndexMap.Add("nahida_collect", avatar.Index.ToString());
+        }
+
+        // 没有能挖矿的角色时挖矿动作什么都不做，走完也是白跑，因此和缺少纳西妲一样不执行
+        if (task.HasAction(ActionEnum.Mining.Code)
+            && MiningHandler.AvatarNames.All(name => _combatScenes.SelectAvatar(name) == null))
+        {
+            Logger.LogError("This route includes mining. Add a character who can mine ({Names}) to the party before starting.", string.Join(",", MiningHandler.AvatarNames));
+            _missingCharacter = "能挖矿的角色";
+            return false;
+        }
+
+        if (task.HasAction(ActionEnum.LinneaMining.Code) && _combatScenes.SelectAvatar("莉奈娅") == null)
+        {
+            Logger.LogError("Add Linnea to the party to use her mining action on this route.");
+            _missingCharacter = "莉奈娅";
+            return false;
         }
 
         // 把所有需要切换的角色编号记录下来
@@ -598,6 +634,7 @@ public partial class PathExecutor
 
             Logger.LogError("This path includes an {El} collection action, but no matching elemental character is in the party: {Names}. The path cannot run", el.ToChinese(),
                 string.Join(",", ElementalCollectAvatarConfigs.GetAvatarNameList(el)));
+            _missingCharacter = $"能进行{el.ToChinese()}元素采集的角色";
             return false;
         }
         else
@@ -613,8 +650,6 @@ public partial class PathExecutor
         {
             WaypointForTrack wft = new WaypointForTrack(waypoint, task.Info.MapName, task.Info.MapMatchMethod);
             wft.Misidentification=waypoint.PointExtParams.Misidentification;
-            wft.MonsterTag = waypoint.PointExtParams.MonsterTag;
-            wft.EnableMonsterLootSplit = waypoint.PointExtParams.EnableMonsterLootSplit;
             return wft;
         }).ToList();
 
@@ -718,7 +753,7 @@ public partial class PathExecutor
         else if (Bv.ClickIfInReviveModal(region))
         {
             await Bv.WaitForMainUi(_runtime, ct); // 等待主界面加载完成
-            Logger.LogInformation("复苏完成");
+            Logger.LogInformation("The character has been revived.");
             await _runtime.Delay(4000, ct);
             // 血量肯定不满，直接去七天神像回血
             await TpStatueOfTheSeven();
@@ -729,20 +764,20 @@ public partial class PathExecutor
     private async Task TpStatueOfTheSeven()
     {
         // tp 到七天神像回血
-        var tpTask = new TpTask(_runtime, _config, ct);
+        var tpTask = Pluggable.Get<ITpTaskFactory>().Create(_runtime, _config, ct);
         await RunnerContext.Instance.StopAutoPickRunTask(async () => await tpTask.TpToStatueOfTheSeven(), 5);
-        Logger.LogInformation(I18nService.Instance.Translate("HP recovery complete. Change recovery options under 【设置】-【七天神像设置】."));
+        Logger.LogInformation(I18nService.Instance.Translate("HP recovery is complete. Change the recovery options under Settings > Statue of The Seven Settings."));
     }
 
     /// <summary>
     /// 尝试自动领取派遣奖励，
     /// </summary>
     /// <returns>是否可以领取派遣奖励</returns>
-    private async Task<bool> TryGetExpeditionRewardsDispatch(TpTask? tpTask = null)
+    private async Task<bool> TryGetExpeditionRewardsDispatch(ITpTask? tpTask = null)
     {
         if (tpTask == null)
         {
-            tpTask = new TpTask(_runtime, _config, ct);
+            tpTask = Pluggable.Get<ITpTaskFactory>().Create(_runtime, _config, ct);
         }
         
         // 最小5分钟间隔
@@ -755,7 +790,7 @@ public partial class PathExecutor
         await tpTask.OpenBigMapUi();
         bool changeBigMap = false;
         string adventurersGuildCountry =
-            _config.OtherConfig.AutoFetchDispatchAdventurersGuildCountry;
+            _config.AccountGeneralConfig.AutoFetchDispatchAdventurersGuildCountry;
         if (!RunnerContext.Instance.isAutoFetchDispatch && adventurersGuildCountry != "无" && !string.IsNullOrEmpty(adventurersGuildCountry))
         {
             using var ra1 = _runtime.CaptureToRectArea();
@@ -792,7 +827,7 @@ public partial class PathExecutor
     private async Task HandleTeleportWaypoint(WaypointForTrack waypoint)
     {
         var forceTp = waypoint.Action == ActionEnum.ForceTp.Code;
-        TpTask tpTask = new TpTask(_runtime, _config, ct);
+        var tpTask = Pluggable.Get<ITpTaskFactory>().Create(_runtime, _config, ct);
         await TryGetExpeditionRewardsDispatch(tpTask);
         var (tpX, tpY) = await tpTask.Tp(waypoint.GameX, waypoint.GameY, waypoint.MapName, forceTp);
         var (tprX, tprY) = MapManager.GetMap(waypoint.MapName, waypoint.MapMatchMethod)
@@ -816,7 +851,14 @@ public partial class PathExecutor
 
     public DateTime moveToStartTime;
 
-    public async Task MoveTo(WaypointForTrack waypoint)
+    /// <summary>粗略接近路径点，卡住时自动脱困</summary>
+    /// <param name="waypoint">路径点</param>
+    public Task MoveTo(WaypointForTrack waypoint) => MoveTo(waypoint, true);
+
+    /// <summary>粗略接近路径点</summary>
+    /// <param name="waypoint">路径点</param>
+    /// <param name="enableUnstuck">是否监测卡死并自动脱困。调用方自己处理移动失败时关闭</param>
+    public async Task MoveTo(WaypointForTrack waypoint, bool enableUnstuck)
     {
         // 切人
         await SwitchAvatar(PartyConfig.MainAvatarIndex);
@@ -824,18 +866,15 @@ public partial class PathExecutor
         var switchAvatarTime = DateTime.UtcNow;
 
         Point2f position;
-        int additionalTimeInMs;
         using (var initialScreen = _runtime.CaptureToRectArea())
         {
-            (position, additionalTimeInMs) = await GetPositionAndTime(initialScreen, waypoint);
+            position = await GetPosition(initialScreen, waypoint);
         }
         var targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
         Logger.LogDebug("Roughly approaching waypoint at ({x2},{y2})", $"{waypoint.GameX:F1}", $"{waypoint.GameY:F1}");
         await WaitUntilRotatedTo(targetOrientation, 5);
         moveToStartTime = DateTime.UtcNow;
-        var lastPositionRecord = DateTime.UtcNow;
         var fastMode = false;
-        var prevPositions = new List<Point2f>();
         var fastModeColdTime = DateTime.MinValue;
         var prevNotTooFarPosition = position;
         int num = 0, distanceTooFarRetryCount = 0, consecutiveRotationCountBeyondAngle = 0;
@@ -843,10 +882,21 @@ public partial class PathExecutor
         DateTime beyondAngleStartTime = DateTime.MinValue;
         var hurryOnState = new HurryOnState();
 
+        // 卡死监测。运动状态需要识图，降低频率避免影响赶路的帧率
+        var monitor = enableUnstuck ? new MovementMonitor(waypoint.MoveMode == MoveModeEnum.Climb.Code) : null;
+        _movementMonitor = monitor;
+        var unstuckCounter = new UnstuckCounter();
+        var motion = MotionStatus.Normal;
+        var motionTime = DateTime.MinValue;
+        Point2f? lastTrackPosition = null;
+        double lastDiff = 0;
+
         // 按下w，一直走
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
         // 赶路帧间隔：始终使用配置值（5-150 钳制），不依赖是否配置赶路角色（空选也可用）
-        var hurryFrameInterval = Math.Clamp(PartyConfig.HurryOnFrameInterval, 5, 150);
+        // 选瓦雷莎时钳制上限 50ms：夜魂疾冲的 E 窗口检测依赖高频帧，间隔再大也不生效
+        var hurryFrameIntervalUpper = _hurryOnAvatar == "瓦雷莎" ? 50 : 150;
+        var hurryFrameInterval = Math.Clamp(PartyConfig.HurryOnFrameInterval, 5, hurryFrameIntervalUpper);
         while (!ct.IsCancellationRequested)
         {
             if (!InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
@@ -865,20 +915,33 @@ public partial class PathExecutor
 
             EndJudgment(screen);
 
-            // position = await GetPosition(screen, waypoint);
-             (position, additionalTimeInMs) = await GetPositionAndTime(screen, waypoint);
-             if (additionalTimeInMs>0)
-             {
-                 if (!InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
-                 {
-                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
-                 }
-
-                 additionalTimeInMs = additionalTimeInMs + 1000;//当做起步补偿
-             }
+            (position, var isLocated) = await LocateAsync(screen, waypoint);
             var distance = Navigation.GetDistance(waypoint, position);
             Debug.WriteLine($"Approaching target waypoint; distance: {distance}");
-            if (distance < 4)
+
+            // 提交监测样本。沿用旧坐标时不算识别到新坐标，避免定位失败被当成没动
+            var locatedPosition = isLocated ? ToTrackPoint(waypoint, position) : null;
+            var movementState = MovementState.Normal;
+            if (monitor != null)
+            {
+                if ((DateTime.UtcNow - motionTime).TotalMilliseconds > 300)
+                {
+                    motion = Bv.GetMotionStatus(screen);
+                    motionTime = DateTime.UtcNow;
+                }
+
+                movementState = monitor.Observe(new MovementSample(_activeClock.Elapsed, locatedPosition,
+                    locatedPosition?.DistanceTo(ToTrackPoint(waypoint)) ?? 0, motion, Math.Abs(lastDiff) > UnstuckOptions.TurningAngle));
+                if (movementState == MovementState.PositionLost)
+                {
+                    await RecoverLostPositionAsync(waypoint);
+                    // 恢复定位时已松开冲刺键
+                    fastMode = false;
+                    continue;
+                }
+            }
+
+            if (distance < ArriveDistance)
             {
                 Logger.LogDebug("Reached the vicinity of the waypoint");
                 break;
@@ -930,34 +993,30 @@ public partial class PathExecutor
                 prevNotTooFarPosition = position;
             }
 
-            // 非攀爬状态下，检测是否卡死（脱困触发器）
-            if (waypoint.MoveMode != MoveModeEnum.Climb.Code)
+            // 卡住时脱困；上次卡过且有有效绕行方式的位置提前绕行
+            if (monitor != null)
             {
-                if ((DateTime.UtcNow - lastPositionRecord).TotalMilliseconds > 1000 + additionalTimeInMs)
+                if (locatedPosition is { } trackPosition)
                 {
-                    lastPositionRecord = DateTime.UtcNow;
-                    prevPositions.Add(position);
-                    if (prevPositions.Count > 8)
+                    _trail.Add(trackPosition);
+                    lastTrackPosition = trackPosition;
+                }
+
+                if (lastTrackPosition is { } stuckPosition &&
+                    (movementState != MovementState.Normal || ShouldDetourProactively(unstuckCounter, stuckPosition)))
+                {
+                    if (await HandleStuckAsync(waypoint, movementState, stuckPosition, unstuckCounter))
                     {
-                        var delta = prevPositions[^1] - prevPositions[^8];
-                        if (Math.Abs(delta.X) + Math.Abs(delta.Y) < 3)
-                        {
-                            _inTrap++;
-                            if (_inTrap > 2)
-                            {
-                                throw new RetryException("This route has become stuck three times. Retrying it once or abandoning it");
-                            }
-
-                            Logger.LogWarning("Possibly stuck; attempting to get free...");
-
-                            //调用脱困代码，由TrapEscaper接管移动
-                            await _trapEscaper.RotateAndMove();
-                            await _trapEscaper.MoveTo(waypoint);
-                            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
-                            Logger.LogInformation("Finished attempting to get unstuck");
-                            continue;
-                        }
+                        break;
                     }
+
+                    // 脱困时已松开前进和冲刺键，移动相关的状态需要重新开始
+                    fastMode = false;
+                    hurryOnState = new HurryOnState();
+                    consecutiveRotationCountBeyondAngle = 0;
+                    beyondAngleStartTime = DateTime.MinValue;
+                    lastDiff = 0;
+                    continue;
                 }
             }
 
@@ -965,6 +1024,7 @@ public partial class PathExecutor
             targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
             //执行旋转
             var diff = _rotateTask.RotateToApproach(targetOrientation, screen);
+            lastDiff = diff;
             // 进入MoveTo超过2秒且至少5帧后才启用旋转纠正（绕过起步阶段的抖动）
             if ((DateTime.UtcNow - moveToStartTime).TotalSeconds > 2 && num >= 5)
             {
@@ -1331,15 +1391,22 @@ public partial class PathExecutor
 
     private async Task<Point2f> GetPosition(ImageRegion imageRegion, WaypointForTrack waypoint)
     {
-        return (await GetPositionAndTime(imageRegion, waypoint)).point;
+        return (await LocateAsync(imageRegion, waypoint)).Position;
     }
-    //
+
+    /// <summary>小地图持续识别失败时，已连续打开大地图识别的次数</summary>
+    private int _bigMapRecognitionTimes;
+
     public bool GetPositionAndTimeSuspendFlag = false;
-    private async Task<(Point2f point,int additionalTimeInMs)> GetPositionAndTime(ImageRegion imageRegion, WaypointForTrack waypoint)
+
+    /// <summary>识别当前坐标，识别失败时按路径点的异常识别设置处理</summary>
+    /// <param name="imageRegion">当前截图</param>
+    /// <param name="waypoint">当前路径点</param>
+    /// <returns>坐标，以及它是否为本次识别所得（沿用旧坐标或识别失败时为 false）</returns>
+    private async Task<(Point2f Position, bool IsLocated)> LocateAsync(ImageRegion imageRegion, WaypointForTrack waypoint)
     {
-        
         var position = Navigation.GetPosition(imageRegion, waypoint.MapName, waypoint.MapMatchMethod);
-        int time = 0;
+        var isLocated = position != new Point2f();
         if (position == new Point2f())
         {
             if (!Bv.IsInMainUi(imageRegion))
@@ -1364,28 +1431,32 @@ public partial class PathExecutor
                 if (prePosition != default)
                 {
                     position = prePosition;
+                    isLocated = false;
                     Logger.LogInformation(@$"No specific path recognized; using the previous waypoint");
                 }
             }else if (waypoint.Misidentification.HandlingMode == "mapRecognition"){
-                //大地图识别坐标
-                DateTime start = DateTime.Now;
-                TpTask tpTask = new TpTask(_runtime, _config, ct);
-                await tpTask.OpenBigMapUi(mapName: waypoint.MapName);
-                try
+                // 小地图一直认不出来时不无限次开地图，超过次数后沿用上次坐标，由卡死监测按定位丢失处理
+                if (_bigMapRecognitionTimes >= UnstuckOptions.MaxBigMapRecognitions)
                 {
-                    position =MapManager.GetMap(waypoint.MapName, waypoint.MapMatchMethod).ConvertGenshinMapCoordinatesToImageCoordinates(tpTask.GetPositionFromBigMap(waypoint.MapName));
+                    position = prePosition;
+                    isLocated = false;
                 }
-                catch (Exception e)
+                else
                 {
-                    Logger.LogInformation(@$"Failed to recognize the map center");
+                    _bigMapRecognitionTimes++;
+                    var bigMapPosition = await LocateByBigMapAsync(waypoint);
+                    isLocated = bigMapPosition != default;
+                    if (isLocated)
+                    {
+                        position = bigMapPosition;
+                        prePosition = position;
+                    }
+                    else
+                    {
+                        // 大地图也识别失败时沿用上次坐标，避免用无效坐标计算方向
+                        position = prePosition;
+                    }
                 }
-               
-                InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
-                //Bv.IsInMainUi(imageRegion);
-                await WaitForCloseMap(10,200);
-                DateTime end = DateTime.Now;
-                time=(int)(end - start).TotalMilliseconds;
-                Logger.LogInformation(@$"No specific path recognized; opening the map to calculate the center point ({position.X},{position.Y})");
             }
             
             /*if (prePosition!=default)
@@ -1403,10 +1474,40 @@ public partial class PathExecutor
         {
             prePosition = position;
             preTime = DateTime.Now;
+            if (isLocated)
+            {
+                _bigMapRecognitionTimes = 0;
+            }
         }
 
         //Logger.LogDebug("识别到路径："+position.X+","+position.Y);
-        return (position,time);
+        return (position, isLocated);
+    }
+
+    /// <summary>打开大地图，用地图中心点识别当前坐标，完成后关闭地图</summary>
+    /// <param name="waypoint">当前路径点，提供地图信息</param>
+    /// <returns>地图图像坐标，识别失败时为默认值</returns>
+    private async Task<Point2f> LocateByBigMapAsync(WaypointForTrack waypoint)
+    {
+        //大地图识别坐标
+        Point2f position = default;
+        var tpTask = Pluggable.Get<ITpTaskFactory>().Create(_runtime, _config, ct);
+        await tpTask.OpenBigMapUi(mapName: waypoint.MapName);
+        try
+        {
+            position = MapManager.GetMap(waypoint.MapName, waypoint.MapMatchMethod).ConvertGenshinMapCoordinatesToImageCoordinates(tpTask.GetPositionFromBigMap(waypoint.MapName));
+        }
+        catch (Exception e)
+        {
+            Logger.LogInformation(@$"Failed to recognize the map center");
+            Logger.LogDebug(e, "Could not locate the center of the map.");
+        }
+
+        InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
+        //Bv.IsInMainUi(imageRegion);
+        await WaitForCloseMap(10,200);
+        Logger.LogInformation(@$"No specific path recognized; opening the map to calculate the center point ({position.X},{position.Y})");
+        return position;
     }
 
     private async Task WaitUntilRotatedTo(int targetOrientation, int maxDiff)

@@ -1,4 +1,6 @@
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Llm;
+using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild.FishRelief;
 using BetterGenshinImpact.GameTask.AutoCombo.ComboRun;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.Common;
@@ -8,19 +10,14 @@ using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.Service;
 using BetterGenshinImpact.ViewModel.Windows;
-using Anthropic;
 using CsTrees.Blackboard;
 using CsTrees.Composites;
 using CsTrees.MEAI;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
-using OpenAI;
 using System;
-using System.ClientModel;
 using System.Collections.Generic;
 using System.Linq;
-using System.Net;
-using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
@@ -45,13 +42,6 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
 
     /// <summary>FunctionInvokingChatClient 单次 GetResponseAsync 允许的最大工具调用循环轮数</summary>
     private const int MaxToolCallIterations = 128;
-
-    /// <summary>
-    /// Anthropic 请求的默认最大输出 token 数。
-    /// Anthropic SDK 自身的默认值是 1024，对逐节点建树的多轮工具调用偏小；
-    /// 且开启思考（thinking）时思考内容同样计入 max_tokens，过小会直接把这一轮截断。
-    /// </summary>
-    private const int AnthropicDefaultMaxOutputTokens = 8192;
 
     /// <summary>
     /// 识别队伍所用的运行环境
@@ -85,7 +75,7 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
     {
         try
         {
-            Logger.LogInformation("{Name}任务启动", TaskName);
+            Logger.LogInformation("Starting {Name}", TaskName);
 
             var avatars = await EnsureMainUiAndRecognizeTeamAsync(_runtime, _config, Logger, ct);
             var avatarNames = avatars.Select(a => a.Name).ToList();
@@ -106,7 +96,7 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
         }
         finally
         {
-            Logger.LogInformation("{Name}任务结束", TaskName);
+            Logger.LogInformation("Finished {Name}", TaskName);
         }
     }
 
@@ -180,7 +170,7 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
 
             var messages = new List<ChatMessage>
             {
-                new(ChatRole.System, AutoComboBuildPrompts.BuildMain(avatarNames, config, logger)),
+                new(ChatRole.System, BuildSystemMessage(config, avatarNames, logger, isFallback: false)),
                 new(ChatRole.User, $"请为当前队伍构建战斗策略行为树"),
             };
             var options = new ChatOptions { Tools = aiFunctions };
@@ -286,7 +276,7 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
 
         var messages = new List<ChatMessage>
         {
-            new(ChatRole.System, AutoComboBuildPrompts.BuildFallback(avatarNames, config, logger)),
+            new(ChatRole.System, BuildSystemMessage(config, avatarNames, logger, isFallback: true)),
             new(ChatRole.User, $"请为当前队伍构建兜底攻击行为树"),
         };
         var options = new ChatOptions { Tools = aiFunctions };
@@ -314,29 +304,33 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
     }
 
     /// <summary>
+    /// 系统消息：走发鱼站时发送渲染信封（提示词与工具由网关按清单重建），其余服务商发送内置/自定义提示词
+    /// </summary>
+    private static string BuildSystemMessage(AutoComboBuildConfig config, List<string> avatarNames, ILogger logger, bool isFallback)
+    {
+        if (AutoComboLlmProvider.Normalize(config.Provider) == AutoComboLlmProvider.FishRelief)
+        {
+            return FishReliefEnvelope.Build(
+                isFallback ? FishReliefEnvelope.TaskFallback : FishReliefEnvelope.TaskMain,
+                avatarNames);
+        }
+
+        return isFallback
+            ? AutoComboBuildPrompts.BuildFallback(avatarNames, config, logger)
+            : AutoComboBuildPrompts.BuildMain(avatarNames, config, logger);
+    }
+
+    /// <summary>
     /// 根据 LLM 配置创建带工具调用循环的 IChatClient
     /// </summary>
     private static IChatClient CreateChatClient(AutoComboBuildConfig config, ILogger logger, IBuildToolsState buildTools, AutoComboBuildBuilder? mainBuilder, AutoComboBuildFallbackBuilder? fallbackBuilder = null)
     {
-        var provider = AutoComboLlmProvider.Normalize(config.Provider);
-
-        if (string.IsNullOrWhiteSpace(config.ModelName))
-        {
-            throw new Exception("请先在任务设置页的“自动连招”卡片中配置 LLM 模型名");
-        }
-
-        // OpenAI 兼容端点必须由用户提供；Anthropic 允许留空，由 SDK 使用官方地址
-        var endpoint = AutoComboLlmEndpoint.Resolve(config.PlanningLlmEndpoint, provider, out var isLoopback);
-
-        // 密钥随每个请求发送，非 HTTPS 传输时会在网络中明文暴露；仅豁免本机回环地址（本地中转/本地模型）
-        if (string.IsNullOrWhiteSpace(config.ApiKey) && !isLoopback)
-        {
-            throw new Exception("Configure the LLM API key in the Auto Combo card on the task settings page first (loopback and private LAN addresses are exempt)");
-        }
-
-        IChatClient client = provider == AutoComboLlmProvider.Anthropic
-            ? CreateAnthropicChatClient(config, endpoint)
-            : CreateOpenAiCompatibleChatClient(config, endpoint!);
+        // OpenAI 兼容端点必须由用户提供（发鱼站使用内置网关地址）；Anthropic 允许留空，由 SDK 使用官方地址
+        var (provider, endpoint, apiKey) = AutoComboLlmEndpoint.ForRequest(
+            config.Provider, config.PlanningLlmEndpoint, config.ApiKey);
+        var modelName = ResolveModelName(config.ModelName);
+        // 发鱼站也是 OpenAI 兼容接口
+        var client = LlmClientFactory.Create(LlmProvider.Normalize(provider), endpoint, apiKey, modelName);
 
         // CsTrees.MEAI 自带 tree 字段裁剪装饰：每次请求前移除历史中旧的树预览（只保留最后一个），降低多轮 token 消耗
         client = new CompactResultChatClient(client);
@@ -366,138 +360,15 @@ public class AutoComboBuildTask : ISoloTask<NoParam, NoData>
     }
 
     /// <summary>
-    /// 创建 OpenAI 兼容端点的 IChatClient。
+    /// 取实际请求的模型名：必须由用户明确选择，不做任何内置兜底
     /// </summary>
-    private static IChatClient CreateOpenAiCompatibleChatClient(AutoComboBuildConfig config, Uri endpoint)
+    private static string ResolveModelName(string modelName)
     {
-        // 在 HTTP 传输层前注入原生 JSON 请求/响应日志，用于查验最终发送给 API 及 API 返回的原始内容
-        var openAiOptions = new OpenAIClientOptions
+        if (string.IsNullOrWhiteSpace(modelName))
         {
-            Endpoint = endpoint,
-            NetworkTimeout = TimeSpan.FromMinutes(10),
-        };
-
-        // 密钥为空时传占位符：OpenAI 客户端拒绝空密钥，而本地服务不校验该头的值
-        var apiKey = string.IsNullOrWhiteSpace(config.ApiKey) ? "missing-api-key" : config.ApiKey;
-        var openAiClient = new OpenAIClient(new ApiKeyCredential(apiKey), openAiOptions);
-        return openAiClient.GetChatClient(config.ModelName).AsIChatClient();
-    }
-
-    /// <summary>
-    /// 创建 Anthropic 官方 Messages API 的 IChatClient。
-    /// 返回的客户端会把 stop_reason 映射到 ChatFinishReason（max_tokens → Length），
-    /// 因此外层的截断检查装饰对两个服务商同样生效。
-    /// </summary>
-    private static IChatClient CreateAnthropicChatClient(AutoComboBuildConfig config, Uri? endpoint)
-    {
-        var anthropicClient = new AnthropicClient
-        {
-            ApiKey = config.ApiKey,
-
-            // 地址留空时回落到官方地址；填写时去掉结尾斜杠，避免与 SDK 自行拼接的 /v1/messages 组成双斜杠
-            // （此处应填服务根地址，不含 /v1）
-            BaseUrl = AutoComboLlmEndpoint.ResolveAnthropicBaseUrl(endpoint),
-        };
-
-        return anthropicClient.AsIChatClient(config.ModelName, AnthropicDefaultMaxOutputTokens);
-    }
-}
-
-/// <summary>Validates Auto Combo's OpenAI-compatible endpoint transport boundary.</summary>
-public static class AutoComboEndpointValidator
-{
-    /// <summary>
-    /// Returns a user-facing validation error, or null when allowed. The resolver overload keeps DNS policy
-    /// deterministic in tests and requires every resolved address to be private or loopback.
-    /// </summary>
-    public static string? GetValidationError(
-        Uri endpoint,
-        out bool isPrivateOrLoopback,
-        Func<string, IPAddress[]>? resolveHost = null)
-    {
-        isPrivateOrLoopback = false;
-        if (!endpoint.IsAbsoluteUri)
-        {
-            return "an absolute HTTP or HTTPS URL is required";
-        }
-        if (!string.IsNullOrEmpty(endpoint.UserInfo))
-        {
-            return "URL user information is not allowed; enter credentials in the API key field";
+            throw new Exception("Choose a model in Task Settings under Auto Combo.");
         }
 
-        if (endpoint.Scheme == Uri.UriSchemeHttps)
-        {
-            // HTTPS is accepted without DNS lookups so public endpoints remain usable offline at validation time.
-            if (IPAddress.TryParse(endpoint.DnsSafeHost.Trim('[', ']'), out var httpsLiteral))
-            {
-                isPrivateOrLoopback = IsPrivateOrLoopback(httpsLiteral);
-            }
-            else
-            {
-                isPrivateOrLoopback = string.Equals(endpoint.Host, "localhost", StringComparison.OrdinalIgnoreCase);
-            }
-            return null;
-        }
-
-        if (endpoint.Scheme != Uri.UriSchemeHttp)
-        {
-            return "only HTTPS or private-network HTTP URLs are supported";
-        }
-
-        if (IPAddress.TryParse(endpoint.DnsSafeHost.Trim('[', ']'), out var literal))
-        {
-            isPrivateOrLoopback = IsPrivateOrLoopback(literal);
-            return isPrivateOrLoopback ? null : "HTTP is allowed only for loopback or private LAN addresses";
-        }
-
-        if (string.Equals(endpoint.Host, "localhost", StringComparison.OrdinalIgnoreCase))
-        {
-            isPrivateOrLoopback = true;
-            return null;
-        }
-
-        IPAddress[] addresses;
-        try
-        {
-            addresses = (resolveHost ?? Dns.GetHostAddresses)(endpoint.DnsSafeHost);
-        }
-        catch (Exception ex) when (ex is SocketException or ArgumentException)
-        {
-            return $"could not resolve host '{endpoint.DnsSafeHost}' to verify that HTTP stays on a private LAN ({ex.Message})";
-        }
-
-        if (addresses.Length == 0)
-        {
-            return $"host '{endpoint.DnsSafeHost}' resolved to no addresses; HTTP requires a private LAN host";
-        }
-
-        isPrivateOrLoopback = addresses.All(IsPrivateOrLoopback);
-        return isPrivateOrLoopback
-            ? null
-            : $"host '{endpoint.DnsSafeHost}' resolves to a non-private address; HTTP is allowed only for loopback or private LAN addresses";
-    }
-
-    private static bool IsPrivateOrLoopback(IPAddress address)
-    {
-        if (address.IsIPv4MappedToIPv6)
-        {
-            address = address.MapToIPv4();
-        }
-
-        if (IPAddress.IsLoopback(address))
-        {
-            return true;
-        }
-
-        var bytes = address.GetAddressBytes();
-        if (address.AddressFamily == AddressFamily.InterNetwork)
-        {
-            return bytes[0] == 10 ||
-                   (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
-                   (bytes[0] == 192 && bytes[1] == 168);
-        }
-
-        return address.AddressFamily == AddressFamily.InterNetworkV6 &&
-               (bytes[0] & 0xFE) == 0xFC; // Unique Local Address fc00::/7
+        return modelName;
     }
 }

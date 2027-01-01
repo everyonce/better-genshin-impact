@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Linq;
 using System;
 using System.ComponentModel;
 using System.Globalization;
@@ -29,12 +31,18 @@ public static class OptionDisplay
         comboBox.ItemTemplate = new DataTemplate { VisualTree = text };
     }
 
-    public static MultiBinding CreateBinding(Binding valueBinding)
+    /// <summary>Use a one-way display binding, optionally limiting translation to built-in names.</summary>
+    public static MultiBinding CreateBinding(Binding valueBinding, IReadOnlyCollection<string>? translatableNames = null)
     {
         valueBinding.Mode = BindingMode.OneWay;
-        var binding = new MultiBinding { Mode = BindingMode.OneWay, Converter = OptionTextConverter.Instance };
+        var binding = new MultiBinding
+        {
+            Mode = BindingMode.OneWay,
+            Converter = OptionTextConverter.Instance,
+            ConverterParameter = translatableNames
+        };
         binding.Bindings.Add(valueBinding);
-        binding.Bindings.Add(new Binding(nameof(I18nService.Revision)) { Source = I18nService.Instance });
+        binding.Bindings.Add(new Binding(nameof(I18nService.Revision)) { Mode = BindingMode.OneWay, Source = I18nService.Instance });
         return binding;
     }
 
@@ -52,8 +60,17 @@ public static class OptionDisplay
 public sealed class OptionTextConverter : IMultiValueConverter
 {
     public static OptionTextConverter Instance { get; } = new();
-    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture) =>
-        OptionDisplay.Translate(values.Length > 0 ? values[0] : null);
+    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
+    {
+        var value = values.Length > 0 ? values[0] : null;
+        if (value is string name && parameter is IReadOnlyCollection<string> names && !names.Contains(name, StringComparer.Ordinal))
+        {
+            return name;
+        }
+
+        return OptionDisplay.Translate(value);
+    }
+
     public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>
         Array.ConvertAll(targetTypes, _ => Binding.DoNothing);
 }
@@ -67,6 +84,10 @@ public sealed class TBExtension : MarkupExtension
     [ConstructorArgument("path")]
     public string Path { get; set; } = string.Empty;
     public object TargetNullValue { get; set; } = DependencyProperty.UnsetValue;
+
+    /// <summary>Limit translation to these names so user-defined labels remain exactly as entered.</summary>
+    public IReadOnlyCollection<string>? TranslatableNames { get; set; }
+
     public override object ProvideValue(IServiceProvider serviceProvider) =>
-        OptionDisplay.CreateBinding(new Binding(Path) { TargetNullValue = TargetNullValue }).ProvideValue(serviceProvider);
+        OptionDisplay.CreateBinding(new Binding(Path) { TargetNullValue = TargetNullValue }, TranslatableNames).ProvideValue(serviceProvider);
 }

@@ -53,8 +53,8 @@ function prepare(options={}){
     f.context.captureGameRegion=function(){const img=capture();if(f.getScreen()==='journal')img.findMulti=function(ro){
       const rows=options.journalRows.filter(r=>r.x>=ro.x&&r.x<ro.x+ro.w&&r.y>=ro.y&&r.y<ro.y+ro.h).map(r=>({...r}));rows.count=rows.length;return rows;};return img;};}
   const initialPromise=f.adapter.observe('lion-adapter-test',1);
-  async function observe(){
-    return f.observe();
+  async function observe(mode){
+    return f.observe(mode);
   }
   async function run(){
     const initial=await initialPromise;
@@ -461,16 +461,53 @@ for(const delay of [0,1,Infinity])test('gate arrival with overlapping footer and
   return ++reads<=delay?{x:-1134.32,y:2199.27}:{x:-1120.64,y:2190.83};
  };
  const initial=await f.adapter.observe('lion-adapter-test',2);
- const result=await f.adapter.runLisaWindriseTeleport(initial,async()=>{
-  const o=await f.observe();
+ let menuFrames=0;
+ const result=await f.adapter.runLisaWindriseTeleport(initial,async mode=>{
+  const before=reads,o=await f.observe(mode);
+  if(mode&&mode.pauseAfterLanding){
+   assert.equal(reads,before,'no coordinate lookup while waiting for the menu');
+   assert.equal(o.map,null);
+   assert.equal(o.timings.mapDiagnostic.mode,'pause-after-landing');
+   ++menuFrames;
+  }
   if(f.getScreen()==='field')o.ocr.push(rows.find(r=>r.text.includes('UID')));
   return o;
  });
  assert.equal(result.destinationReached,delay!==Infinity,JSON.stringify(result));
  if(delay===Infinity)assert.equal(result.fieldPosition,null);
- else assert.equal(result.fieldPosition.x,-1120.64);
+ else {
+  assert.equal(result.fieldPosition.x,-1120.64);
+  assert.ok(reads>delay,'landing must be measured');
+ }
+ assert.equal(menuFrames>0,delay!==Infinity);
+ assert.equal(result.pauseVerified,true);
  assert.deepEqual(JSON.parse(JSON.stringify(f.nativeCalls.filter(x=>x.kind==='tp'))),
                   [{kind:'tp',x:-1122.173,y:2197.455,flag:false}]);
+});
+test('gate pause sends no key-down on a view that expired after readiness',async()=>{
+ const rows=gateCityMapRows(),f=prepare({step:'actTwoGateTeleport',initialScreen:'map',mapRows:rows});
+ f.context.genshin.getPositionFromMap=()=>{
+  if(f.getScreen()!=='field')throw Error('no minimap');
+  return {x:-1120.64,y:2190.83};
+ };
+ // Make the last readiness check before B take longer than the exposure budget.
+ let insideKey=false,late=false;
+ const key=f.adapter.pauseKey,ready=f.adapter.pauseInputReady,clock=f.context.Date.now;
+ f.adapter.pauseKey=function(...args){insideKey=true;try{return key.apply(this,args);}finally{insideKey=false;}};
+ f.adapter.pauseInputReady=function(o){
+  const ok=ready.call(this,o);
+  if(ok&&insideKey&&!late){late=true;f.context.Date.now=()=>clock()+1500;}
+  return ok;
+ };
+ const initial=await f.adapter.observe('lion-adapter-test',2);
+ const result=await f.adapter.runLisaWindriseTeleport(initial,async mode=>{
+  const o=await f.observe(mode);
+  if(f.getScreen()==='field')o.ocr.push(rows.find(r=>r.text.includes('UID')));
+  return o;
+ });
+ assert.ok(late);
+ assert.equal(result.pauseProof.kind,'journal');
+ assert.deepEqual(Array.from(f.inputs.filter(x=>x.kind==='down'),x=>x.key),['VK_J']);
 });
 test('a wider map needs regional proof when the detailed gate landmarks are absent',async()=>{
  const woods=r=>r.text==='Whispering Woods';

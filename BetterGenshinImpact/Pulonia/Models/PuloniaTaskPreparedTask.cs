@@ -65,25 +65,18 @@ public sealed class PuloniaTaskPreparedTask
     public bool IsEnabled { get; }
 
     /// <summary>
-    /// 本地资源解析后的绝对路径；仓库资源为空，执行器按 <see cref="Resource"/> 从已保留归档读取，
-    /// 运行快照不记录本机缓存位置。
+    /// 本地资源解析后的绝对路径；仓库资源为空，执行器按 <see cref="Resource"/> 读取本机仓库的当前内容。
     /// </summary>
     [JsonProperty("path")]
     public string? Path { get; }
 
-    /// <summary>本次固定的来源版本，JS 内部资源读取继承同一定位。</summary>
+    /// <summary>仓库资源定位，JS 内部的路线查询使用同一仓库。</summary>
     [JsonProperty("resource", NullValueHandling = NullValueHandling.Ignore)]
     public ScriptResourceReference? Resource { get; }
 
-    /// <summary>
-    /// 资源内容 SHA-256 或目录清单指纹；不代表资源已经缓存。
-    /// </summary>
-    [JsonProperty("resource_version")]
-    public string? ResourceVersion { get; }
-
-    /// <summary>准备时固定的文件级采集规则；旧快照缺省时由原始资源定位恢复。</summary>
-    [JsonProperty("collection_cooldown", NullValueHandling = NullValueHandling.Ignore)]
-    public PuloniaCollectionCooldownPolicy? CollectionCooldown { get; }
+    /// <summary>准备时固定的路线刷新规则（只用于地图追踪节点）；快照缺省时由原始资源定位恢复。</summary>
+    [JsonProperty("refresh_rule", NullValueHandling = NullValueHandling.Ignore)]
+    public PuloniaRouteRefreshRule? RefreshRule { get; }
 
     /// <summary>
     /// 有效参数的防御性副本；修改返回值不影响运行树。
@@ -92,10 +85,19 @@ public sealed class PuloniaTaskPreparedTask
     public JObject Parameters => (JObject)_parameters.DeepClone();
 
     /// <summary>
-    /// 每个顶层参数的最终来源。
+    /// 每个顶层参数的最终来源；由共享设置写入的顶层参数记为 settings，明细见 <see cref="SettingSources"/>。
     /// </summary>
     [JsonProperty("parameter_sources")]
     public IReadOnlyDictionary<string, string> ParameterSources { get; }
+
+    /// <summary>
+    /// 本任务使用的每个共享设置项的来源：default 或 node/&lt;地址&gt;；旧快照为空。
+    /// </summary>
+    [JsonProperty("setting_sources")]
+    public IReadOnlyDictionary<string, string> SettingSources { get; }
+
+    /// <summary>没有共享设置来源时不写出，旧快照读入后再写出保持逐字一致。</summary>
+    public bool ShouldSerializeSettingSources() => SettingSources.Count > 0;
 
     /// <summary>
     /// 有效策略的防御性副本；修改返回值不影响运行树。
@@ -114,10 +116,10 @@ public sealed class PuloniaTaskPreparedTask
     /// </summary>
     [JsonConstructor]
     internal PuloniaTaskPreparedTask(string planId, string taskId, string sourceTaskId, string taskAddress,
-        string name, string taskType, bool isEnabled, string? path, string? resourceVersion, JObject parameters,
+        string name, string taskType, bool isEnabled, string? path, JObject parameters,
         IDictionary<string, string> parameterSources, PuloniaTaskPolicy policy,
         IEnumerable<PuloniaTaskPreparedTask> children, ScriptResourceReference? resource = null,
-        PuloniaCollectionCooldownPolicy? collectionCooldown = null)
+        PuloniaRouteRefreshRule? refreshRule = null, IDictionary<string, string>? settingSources = null)
     {
         PlanId = planId;
         TaskId = taskId;
@@ -128,11 +130,13 @@ public sealed class PuloniaTaskPreparedTask
         IsEnabled = isEnabled;
         Path = path;
         Resource = resource;
-        ResourceVersion = resourceVersion;
-        CollectionCooldown = collectionCooldown;
+        RefreshRule = refreshRule;
         _parameters = (JObject)parameters.DeepClone();
         _policy = policy.Clone();
         ParameterSources = new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(parameterSources));
+        SettingSources = new ReadOnlyDictionary<string, string>(settingSources is null
+            ? new Dictionary<string, string>()
+            : new Dictionary<string, string>(settingSources));
         Children = System.Array.AsReadOnly(children.ToArray());
     }
 }

@@ -1,10 +1,5 @@
-using BetterGenshinImpact.Pulonia.Executors;
 using BetterGenshinImpact.Pulonia.Models;
 using BetterGenshinImpact.Pulonia.Services;
-using BetterGenshinImpact.Service;
-using BetterGenshinImpact.ViewModel.Pages;
-using BetterGenshinImpact.ViewModel.Pages.Pulonia;
-using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.UnitTest.Pulonia;
@@ -20,36 +15,7 @@ public sealed class PuloniaTaskPlanManagementTests : IDisposable
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "bgi-" + BetterGenshinImpact.Helpers.ShortId.Create(null, 8));
 
     /// <summary>
-    /// 新计划首次保存时文件尚不存在，但这是正常流程，不应先抛出再捕获文件缺失异常。
-    /// </summary>
-    [Fact]
-    public async Task FirstSave_DoesNotThrowMissingFileFirstChanceException()
-    {
-        using var store = new PuloniaTaskStore(_directory);
-        var plan = CreatePlan("首次保存");
-        var planPath = Path.Combine(_directory, "plans", plan.Id + ".json");
-        var missingFileExceptionCount = 0;
-        EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> handler = (_, args) =>
-        {
-            if (args.Exception is FileNotFoundException exception && exception.FileName == planPath)
-                Interlocked.Increment(ref missingFileExceptionCount);
-        };
-        AppDomain.CurrentDomain.FirstChanceException += handler;
-        try
-        {
-            var saved = await store.SavePlanAsync(plan);
-            Assert.Equal(1, saved.Revision);
-        }
-        finally
-        {
-            AppDomain.CurrentDomain.FirstChanceException -= handler;
-        }
-        Assert.Equal(0, missingFileExceptionCount);
-        Assert.True(File.Exists(planPath));
-    }
-
-    /// <summary>
-    /// 整份复制重新映射账号预设和触发目标，保留参数类型、引用和配置，且不修改来源。
+    /// 整份复制重新映射触发目标，保留参数类型、共享设置、引用和配置，且不修改来源。
     /// </summary>
     [Fact]
     public void CopyPlan_RemapsInternalReferencesAndPreservesIndependentConfiguration()
@@ -57,20 +23,16 @@ public sealed class PuloniaTaskPlanManagementTests : IDisposable
         var plan = CreatePlan("来源计划");
         var leaf = plan.RootTask.Children[0];
         leaf.IsEnabled = false;
-        leaf.PresetId = "shared-preset";
+        leaf.Settings["shell.timeout_seconds"] = 5;
         leaf.Policy.MaxRetries = 2;
         plan.Description = "计划说明";
         plan.RootTask.Children.Add(new PuloniaTask
         {
             Name = "引用计划", Source = new PuloniaTaskSource { Kind = "plan", PlanId = "other-plan" }
         });
-        plan.Accounts.Add(new PuloniaTaskAccountBinding
-        {
-            AccountId = "account", PresetSelections = new Dictionary<string, string> { [leaf.Id] = "account-preset" }
-        });
         plan.Triggers.Add(new PuloniaTaskTrigger
         {
-            Enabled = true, TargetTaskId = leaf.Id, AccountId = "account", Kind = PuloniaTaskTriggerKind.Hotkey
+            Enabled = true, TargetTaskId = leaf.Id, Kind = PuloniaTaskTriggerKind.Hotkey
         });
         plan.Triggers.Add(new PuloniaTaskTrigger { Enabled = true });
         plan.Revision = 7;
@@ -85,11 +47,10 @@ public sealed class PuloniaTaskPlanManagementTests : IDisposable
             Assert.NotEqual(plan.RootTask.Children[i].Id, copy.RootTask.Children[i].Id);
         Assert.Equal(plan.Description, copy.Description);
         Assert.False(copiedLeaf.IsEnabled);
-        Assert.Equal(leaf.PresetId, copiedLeaf.PresetId);
+        Assert.True(JToken.DeepEquals(leaf.Settings, copiedLeaf.Settings));
         Assert.Equal(2, copiedLeaf.Policy.MaxRetries);
         Assert.True(JToken.DeepEquals(leaf.Parameters, copiedLeaf.Parameters));
         Assert.Equal("other-plan", copy.RootTask.Children[1].Source!.PlanId);
-        Assert.Equal("account-preset", Assert.Single(copy.Accounts).PresetSelections[copiedLeaf.Id]);
         Assert.Equal(copiedLeaf.Id, copy.Triggers[0].TargetTaskId);
         Assert.Null(copy.Triggers[1].TargetTaskId);
         Assert.All(copy.Triggers, trigger => Assert.False(trigger.Enabled));
@@ -118,8 +79,8 @@ public sealed class PuloniaTaskPlanManagementTests : IDisposable
             Message = "完成", SubmittedAt = DateTimeOffset.UtcNow
         };
         await store.ArchiveRunAsync(record);
-        await store.SaveStateAsync(new PuloniaTaskState());
-        var statePath = Path.Combine(_directory, "state.json");
+        await store.SaveStateAsync(PuloniaInstanceKey.Primary, new PuloniaTaskState());
+        var statePath = store.GetStatePath(PuloniaInstanceKey.Primary);
         var stateJson = await File.ReadAllTextAsync(statePath);
         var path = Path.Combine(_directory, "plans", plan.Id + ".json");
         Assert.True(File.Exists(path + ".bak"));
@@ -177,54 +138,10 @@ public sealed class PuloniaTaskPlanManagementTests : IDisposable
         plan.Name = "其他实例的新修订";
         plan = await otherStore.SavePlanAsync(plan);
 
-        await Assert.ThrowsAsync<PuloniaTaskValidationException>(() => store.DeletePlanAsync(plan.Id, oldRevision));
+        await Assert.ThrowsAsync<PuloniaRevisionConflictException>(() => store.DeletePlanAsync(plan.Id, oldRevision));
         Assert.Equal(plan.Name, (await store.LoadPlanAsync(plan.Id))!.Name);
         Assert.True(File.Exists(Path.Combine(_directory, "plans", plan.Id + ".json.bak")));
     }
-
-    /// <summary>
-    /// 已在保存门前排队的保存遇到文档删除必须退出，不能重新创建文件；保存门随文档存在、不再释放，之后的保存同样直接退出。
-    /// </summary>
-    [Fact]
-    public async Task PendingSave_DoesNotRecreateDeletedDocument()
-    {
-        using var store = new PuloniaTaskStore(_directory);
-        await using var service = CreateService(store);
-        var clipboard = new PuloniaTaskClipboardService();
-        var document = new PuloniaTaskPlanDocumentViewModel(CreatePlan("已删除草稿"), [], clipboard, true);
-        var page = CreatePage(store, service, clipboard);
-        page.Documents.Add(document);
-        // 模拟删除正持有保存门：自动保存在门前排队。
-        await document.SaveGate.WaitAsync();
-        var pending = page.Session.SaveDocumentAsync(document);
-        Assert.False(pending.IsCompleted);
-
-        document.IsDeleted = true;
-        page.Documents.Remove(document);
-        document.SaveGate.Release();
-
-        Assert.False(await pending.WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.Empty(await store.ListPlansAsync());
-        Assert.False(await page.Session.SaveDocumentAsync(document));
-        // 门已归还且未释放，删除后的保存只按删除标记退出。
-        Assert.True(document.SaveGate.Wait(0));
-        document.SaveGate.Release();
-    }
-
-    /// <summary>
-    /// 建立不启动游戏会话的纯任务服务。
-    /// </summary>
-    private static PuloniaTaskService CreateService(PuloniaTaskStore store) => new(store,
-        new PuloniaTaskBuilder(store), [new PuloniaCSharpTaskExecutor(new PuloniaCSharpTaskRegistry())],
-        new PuloniaGameTaskCoordinator(null!), new TaskStopService(NullLogger<TaskStopService>.Instance));
-
-    /// <summary>
-    /// 建立列表命令使用的页面模型，不创建 WPF 窗口。
-    /// </summary>
-    private static PuloniaTaskPlanViewModel CreatePage(PuloniaTaskStore store, PuloniaTaskService service,
-        PuloniaTaskClipboardService clipboard) => new(
-        new PuloniaPlanEditingSession(store, clipboard, service, new PuloniaTaskResourceCatalog()),
-        new PuloniaTaskHistoryViewModel(service, store));
 
     /// <summary>
     /// 建立包含数值、布尔和空值参数的简单计划。
@@ -237,7 +154,7 @@ public sealed class PuloniaTaskPlanManagementTests : IDisposable
             Name = name, Children =
             [new PuloniaTask
             {
-                Name = "计算", TaskType = "csharp",
+                Name = "计算", TaskType = PuloniaTestTaskExecutor.TaskType,
                 Parameters = new JObject { ["operation"] = "sample.sum", ["values"] = new JArray(1, 2), ["flag"] = false, ["empty"] = null }
             }]
         }

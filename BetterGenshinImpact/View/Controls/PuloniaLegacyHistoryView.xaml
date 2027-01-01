@@ -20,7 +20,7 @@
     <Grid Margin="0,8,0,0">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <StackPanel>
-            <TextBlock Text="{i18n:T 旧版记录仅供查看；不会解除调度保护或解决未知结果。}" TextWrapping="Wrap" />
+            <TextBlock Text="{i18n:T 这里包含所有计划的旧版记录，仅供查看；不会解除调度保护或解决未知结果。}" TextWrapping="Wrap" />
             <TextBlock Margin="0,3,0,6" Text="{i18n:T 缺失字段显示为 [absent]；显式空值显示为 null。}" TextWrapping="Wrap" />
             <WrapPanel>
                 <Button Command="{Binding RefreshCommand, Mode=OneWay}" Content="{i18n:T 刷新}" Margin="0,0,10,4" />

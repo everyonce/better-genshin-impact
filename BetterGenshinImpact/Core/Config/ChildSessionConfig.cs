@@ -77,6 +77,16 @@ public partial class ChildSessionConfig : ObservableObject
     /// <summary>Opt in to the separately provisioned and verified unattended login.</summary>
     [ObservableProperty]
     private bool _useVerifiedWindowsSignIn;
+
+    /// <summary>
+    /// 上次打开桌面分身时是否要用户输入 Windows 密码；还没有打开过时为 null。
+    /// </summary>
+    [ObservableProperty]
+    private bool? _requiresPassword;
+
+    /// <summary>Use the original DesktopClone entry for installations migrated from this fork.</summary>
+    [ObservableProperty]
+    private bool _useDesktopCloneCredential;
 }
 
 public enum ChildSessionResolution

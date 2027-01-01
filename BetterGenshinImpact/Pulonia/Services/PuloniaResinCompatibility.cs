@@ -31,6 +31,19 @@ public static class PuloniaResinCompatibility
     /// <summary>Allow legacy public fields only for their exact task family, never arbitrary JSON aliases.</summary>
     public static bool IsLegacyField(string taskType, string name) => Fields(taskType).Contains(name, StringComparer.Ordinal);
 
+    /// <summary>Check for old fields before copying an already-current parameter bag.</summary>
+    internal static bool NeedsResolution(string taskType, JObject values)
+    {
+        var fields = Fields(taskType);
+        if (fields.Length == 0) return false;
+        if (fields.Any(values.ContainsKey)) return true;
+
+        return !IsFalse(values["weekday_overrides_enabled"])
+               && values["weekday_overrides"] is JObject days
+               && days.Properties().Any(day => day.Value is JObject rule
+                   && !IsFalse(rule["enabled"]) && fields.Any(rule.ContainsKey));
+    }
+
     /// <summary>
     /// Normalize the folded base and active weekday bags. Each sparse day is overlaid on the original folded fields,
     /// then mapped once; converting the base first would erase the sibling legacy fields the day inherits.

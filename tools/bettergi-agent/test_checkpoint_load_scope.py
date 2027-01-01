@@ -252,19 +252,6 @@ class SourceCases(unittest.TestCase):
         self.assertEqual(len(call.keywords),0)
         self.assertNotIn('ctypes',ast.unparse(cls))
 
-    def test_non_target_adapter_and_loader_functions_unchanged(self):
-        for name,changed in [('p2p_loader.py',{'load_model'}),('model_adapters.py',{'OpenP2PAdapter.__init__'})]:
-            def methods(path):
-                rows={};tree=ast.parse(path.read_text(encoding='utf-8'))
-                for node in tree.body:
-                    if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):rows[node.name]=ast.dump(node)
-                    elif isinstance(node,ast.ClassDef):
-                        for fn in node.body:
-                            if isinstance(fn,(ast.FunctionDef,ast.AsyncFunctionDef)):rows[node.name+'.'+fn.name]=ast.dump(fn)
-                return rows
-            old,new=methods(HERE/'step_application_testdata/preimages'/name),methods(HERE/name)
-            self.assertEqual(set(old),set(new))
-            for key in old.keys()-changed:self.assertEqual(old[key],new[key],key)
 
     def test_bounded_receipt_and_error_metadata_witness(self):
         api=Api();s=scope(api,size=4*1024**3)

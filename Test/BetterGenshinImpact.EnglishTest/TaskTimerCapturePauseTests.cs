@@ -223,7 +223,8 @@ public sealed class TaskTimerCapturePauseTests
         using var runtime = new GameRuntime(template.Kind, template.Window, capture, template.Input, info,
             template.MaskWindowDrawingBoard, template.MaskWindowMapState);
         var mask = new RecordingMaskHost(); var config = new AllConfig(); config.AutoSkipConfig.Enabled = false;
-        var dispatcher = new TaskTriggerDispatcher(NullLogger<TaskTriggerDispatcher>.Instance, null!, mask, config);
+        using var recorder = DispatcherTestRecorder.Create(config);
+        var dispatcher = new TaskTriggerDispatcher(NullLogger<TaskTriggerDispatcher>.Instance, null!, mask, config, recorder);
         using var timer = GetUnstartedTimer(dispatcher);
         SetField(dispatcher, "_runtime", runtime);
         var trigger = new RecordingTrigger(); InstallActiveTrigger(dispatcher, trigger);
@@ -251,7 +252,9 @@ public sealed class TaskTimerCapturePauseTests
     public async Task DispatcherRejectsMissingOrConflictingTaskOwnership(bool hasTriggerLease)
     {
         using var runtime = TestGameRuntime.Create(new FakeSystemInfo(new RECT(0, 0, 1920, 1080), 1));
-        var dispatcher = new TaskTriggerDispatcher(NullLogger<TaskTriggerDispatcher>.Instance, null!, new RecordingMaskHost(), new AllConfig());
+        var config = new AllConfig();
+        using var recorder = DispatcherTestRecorder.Create(config);
+        var dispatcher = new TaskTriggerDispatcher(NullLogger<TaskTriggerDispatcher>.Instance, null!, new RecordingMaskHost(), config, recorder);
         using var timer = GetUnstartedTimer(dispatcher);
         SetField(dispatcher, "_runtime", runtime);
         if (hasTriggerLease) dispatcher.BeginTask();
@@ -268,7 +271,8 @@ public sealed class TaskTimerCapturePauseTests
     {
         using var runtime = TestGameRuntime.Create(new FakeSystemInfo(new RECT(0, 0, 1920, 1080), 1));
         var config = new AllConfig(); config.AutoSkipConfig.Enabled = false;
-        var dispatcher = new TaskTriggerDispatcher(NullLogger<TaskTriggerDispatcher>.Instance, null!, new RecordingMaskHost(), config);
+        using var recorder = DispatcherTestRecorder.Create(config);
+        var dispatcher = new TaskTriggerDispatcher(NullLogger<TaskTriggerDispatcher>.Instance, null!, new RecordingMaskHost(), config, recorder);
         using var timer = GetUnstartedTimer(dispatcher);
         SetField(dispatcher, "_runtime", runtime);
         var failing = new RecordingTrigger(failDisable: true); var other = new RecordingTrigger();
@@ -296,7 +300,8 @@ public sealed class TaskTimerCapturePauseTests
     {
         using var runtime = TestGameRuntime.Create(new FakeSystemInfo(new RECT(0, 0, 1920, 1080), 1));
         var config = new AllConfig(); config.AutoSkipConfig.Enabled = false;
-        var dispatcher = new TaskTriggerDispatcher(NullLogger<TaskTriggerDispatcher>.Instance, null!, new RecordingMaskHost(), config);
+        using var recorder = DispatcherTestRecorder.Create(config);
+        var dispatcher = new TaskTriggerDispatcher(NullLogger<TaskTriggerDispatcher>.Instance, null!, new RecordingMaskHost(), config, recorder);
         using var timer = GetUnstartedTimer(dispatcher);
         SetField(dispatcher, "_runtime", runtime);
         var failing = new RecordingTrigger(failDisable: true); InstallActiveTrigger(dispatcher, failing);
@@ -395,7 +400,7 @@ public sealed class TaskTimerCapturePauseTests
         /// <summary>No UI event source is installed.</summary>
         public event EventHandler<MaskWindowState>? StateChanged { add { } remove { } }
         /// <summary>No native attachment.</summary>
-        public void Attach(nint handle) { }
+        public void Attach(RECT gameBounds) { }
         /// <summary>No native attachment.</summary>
         public void Detach() { }
         /// <summary>No window is owned.</summary>

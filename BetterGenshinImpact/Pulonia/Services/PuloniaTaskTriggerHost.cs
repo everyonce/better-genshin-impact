@@ -8,6 +8,7 @@ using System.Windows.Threading;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Model;
 using BetterGenshinImpact.Pulonia.Models;
+using BetterGenshinImpact.Service.GameHosting;
 using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.Service.Interface;
 using Microsoft.Extensions.Hosting;
@@ -15,10 +16,22 @@ using Microsoft.Extensions.Logging;
 
 namespace BetterGenshinImpact.Pulonia.Services;
 
-/// <summary>主实例的唯一异步调度循环，负责程序内定时、两种快捷键与手动命令行入口。</summary>
-public sealed class PuloniaTaskTriggerHost(PuloniaTaskStore store, IPuloniaTaskService tasks,
-    InstanceService instances,
-    ILogger<PuloniaTaskTriggerHost> logger, TimeProvider clock, IConfigService? configService = null,
+/// <summary>
+/// 计划的触发入口：主程序检查定时触发器、注册计划热键，并处理命令行 <c>--pulonia-run</c>（含再次启动转交来的参数）；
+/// 桌面分身是独立的 Windows 会话，主程序收不到其中的按键，由分身里的后台进程注册计划热键，按下后交给主程序。
+/// </summary>
+/// <param name="store">计划</param>
+/// <param name="instance">当前进程的角色</param>
+/// <param name="triggers">检查定时、处理热键；只在主程序中使用</param>
+/// <param name="scheduler">命令行发起的运行；只在主程序中使用</param>
+/// <param name="games">判断按下热键时眼前是哪个账号的游戏；只在主程序中使用</param>
+/// <param name="root">把热键交给主程序；只在桌面分身中使用</param>
+/// <param name="logger">日志</param>
+/// <param name="clock">时钟</param>
+/// <param name="configs">软件快捷键与当前账号</param>
+public sealed class PuloniaTaskTriggerHost(PuloniaTaskStore store, InstanceBootstrap instance, Lazy<PlanTriggerService> triggers,
+    Lazy<AccountRunScheduler> scheduler, Lazy<AccountGameService> games, RootProcessClient root,
+    ILogger<PuloniaTaskTriggerHost> logger, TimeProvider clock, IConfigService configService, IAccountConfigService configs,
     PuloniaStartupHold? startupHold = null) : BackgroundService
 {
     /// <summary>检查计划文件修改标记、重试失败热键注册的周期。</summary>
@@ -40,24 +53,24 @@ public sealed class PuloniaTaskTriggerHost(PuloniaTaskStore store, IPuloniaTaskS
     public IReadOnlyList<PuloniaTaskTriggerStatus> Statuses { get; private set; } = [];
     /// <summary>调度与平台入口的可见状态。</summary>
     public string Status { get; private set; } = "调度器尚未启动。";
+    /// <summary>调度未运行、检查失败、有计划无法读取或热键注册失败；界面据此决定是否醒目显示 <see cref="Status"/>。</summary>
+    public bool HasProblem { get; private set; } = true;
     /// <summary>平台状态或游标变化通知；订阅者负责切换 UI 线程。</summary>
     public event EventHandler? Changed;
 
-    /// <summary>只在主实例调度；读取失败时停本次自动动作而不是继续使用过期配置。</summary>
+    /// <summary>
+    /// 定时触发器只由主程序检查；计划热键在每个 Windows 会话各注册一次。读取失败时停本次自动动作而不是继续使用过期配置。
+    /// </summary>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!instances.Context.IsRoot)
-        {
-            Status = "自动触发仅在主实例中生效，子实例不会重复调度。";
-            Changed?.Invoke(this, EventArgs.Empty);
-            return;
-        }
         if (startupHold?.IsHeld == true)
         {
             Status = "Pulonia scheduling is held after upgrade; explicit verified resume is required.";
             Changed?.Invoke(this, EventArgs.Empty);
             await startupHold.WaitAsync(stoppingToken).ConfigureAwait(false);
         }
+
+        var checksSchedules = instance.Context.IsRoot;
         var dispatcher = _dispatcher;
         if (dispatcher is null)
         {
@@ -73,6 +86,8 @@ public sealed class PuloniaTaskTriggerHost(PuloniaTaskStore store, IPuloniaTaskS
             Status = "界面正在关闭，自动触发未启动。";
             return;
         }
+        if (checksSchedules)
+            games.Value.PlanHotkeyPressed += (planId, triggerId, accountId) => _ = FireHotkeySafelyAsync(planId, triggerId, accountId);
         using var stopping = stoppingToken.Register(_lifetime.Cancel);
         var token = _lifetime.Token;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), clock);
@@ -93,7 +108,7 @@ public sealed class PuloniaTaskTriggerHost(PuloniaTaskStore store, IPuloniaTaskS
                     var reload = version != store.PlanChangeVersion;
                     if (!reload && now - lastPoll >= PlanPollInterval)
                     {
-                        // 子实例保存的计划不改变本进程的版本号：定期比较计划文件修改标记，变化才重读。
+                        // 其他进程保存的计划不改变本进程的版本号：定期比较计划文件修改标记，变化才重读。
                         lastPoll = now;
                         // 上次有计划文件读取失败（可能只是被其他程序暂时独占）时，按这一周期重试，不必等到文件再被修改。
                         reload = store.GetPlanFilesStamp() != planStamp || planLoadError.Length > 0;
@@ -121,13 +136,20 @@ public sealed class PuloniaTaskTriggerHost(PuloniaTaskStore store, IPuloniaTaskS
                         lastPoll = now;
                         await RefreshHotkeysAsync(dispatcher, plans, token).ConfigureAwait(false);
                     }
-                    await tasks.CheckTriggersAsync(plans, unreadablePlanIds, token).ConfigureAwait(false);
-                    Statuses = tasks.GetTriggerStatuses();
-                    Status = "主实例调度运行中（仅在程序运行时生效）。" + planLoadError + _hotkeyError;
+                    var recovery = "";
+                    if (checksSchedules)
+                    {
+                        await triggers.Value.CheckAsync(plans, unreadablePlanIds, token).ConfigureAwait(false);
+                        Statuses = triggers.Value.GetStatuses();
+                        recovery = scheduler.Value.RecoveryNotice is { } notice ? " " + notice : "";
+                    }
+                    Status = "定时和计划热键正在工作，仅在程序运行时生效。" + recovery + planLoadError + _hotkeyError;
+                    HasProblem = recovery.Length > 0 || planLoadError.Length > 0 || _hotkeyError.Length > 0;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     Status = "调度检查失败，未继续自动触发：" + ex.Message;
+                    HasProblem = true;
                     logger.LogError(ex, "Pulonia 调度检查失败");
                     // 下一轮重新读档，不能用读档失败之前的缓存触发。
                     version = -1;
@@ -219,44 +241,57 @@ public sealed class PuloniaTaskTriggerHost(PuloniaTaskStore store, IPuloniaTaskS
     /// </summary>
     private bool HasApplicationHotkeyConflict(PuloniaTaskTrigger trigger)
     {
-        var config = configService?.Get().HotKeyConfig;
-        if (config is null) return false;
-        var key = HotKey.FromString(trigger.Hotkey);
-        foreach (var property in config.GetType().GetProperties().Where(property => property.PropertyType == typeof(string)
-            && property.Name.EndsWith("Hotkey", StringComparison.Ordinal)))
-        {
-            if (!Enum.TryParse<HotKeyTypeEnum>(config.GetType().GetProperty(property.Name + "Type")?.GetValue(config) as string, out var type))
-                continue;
-            try
-            {
-                if (HotKeySettingModel.AreConflicting(key, trigger.HotkeyType,
-                    HotKey.FromString(property.GetValue(config) as string ?? ""), type)) return true;
-            }
-            catch (ArgumentException)
-            {
-                // 原设置中的非法键值不是一个可注册热键，不因它阻断其他有效配置。
-            }
-        }
-        return false;
+        var config = configService.Get().HotKeyConfig;
+        // 预检查规则与按键宏共用，见 HotKeySettingModel.ConflictsWithHotKeyConfig。
+        return HotKeySettingModel.ConflictsWithHotKeyConfig(HotKey.FromString(trigger.Hotkey), trigger.HotkeyType, config);
     }
 
-    /// <summary>观察热键异步异常，避免 async void 异常穿过系统消息循环。</summary>
-    private async Task FireHotkeySafelyAsync(string planId, string triggerId)
+    /// <summary>
+    /// 开始热键对应的计划；观察异步异常，避免 async void 异常穿过系统消息循环。
+    /// </summary>
+    /// <param name="planId">计划 ID</param>
+    /// <param name="triggerId">触发器 ID</param>
+    /// <param name="accountId">在桌面分身里按下时，为分身里的账号；为空时为眼前的游戏所属的账号</param>
+    private async Task FireHotkeySafelyAsync(string planId, string triggerId, string? accountId = null)
     {
-        try { await tasks.FireHotkeyAsync(planId, triggerId, _lifetime.Token).ConfigureAwait(false); }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
-        catch (Exception ex) { logger.LogError(ex, "Pulonia 热键触发失败"); Status = "热键触发失败：" + ex.Message; }
-    }
-
-    /// <summary>命令行和单实例 IPC 共用入口，不经旧任务页、不主动启动游戏截图器。</summary>
-    public async Task HandleActivationAsync(CommandLineOptions options)
-    {
-        if (!instances.Context.IsRoot) return;
         try
         {
-            if (options.Action == CommandLineAction.PuloniaRun && options.PuloniaPlanId is { } planId)
-                await tasks.EnqueueAsync(new PuloniaTaskRequest { PlanId = planId, Source = "cli" }, _lifetime.Token).ConfigureAwait(false);
+            // 桌面分身没有自己的队列，主程序不在时不处理
+            if (!instance.Context.IsRoot)
+                await root.SendHotkeyAsync($"{AccountGameService.PlanHotkeyPrefix}/{planId}/{triggerId}", isEnabled: true).ConfigureAwait(false);
+            else
+                await triggers.Value.FireHotkeyAsync(planId, triggerId,
+                    accountId ?? games.Value.FindFocusedAccountId() ?? configs.CurrentAccountId, _lifetime.Token).ConfigureAwait(false);
         }
-        catch (Exception ex) { logger.LogError(ex, "Pulonia 启动入口失败"); Status = "启动请求失败：" + ex.Message; Changed?.Invoke(this, EventArgs.Empty); }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception ex) { logger.LogError(ex, "Pulonia 热键触发失败"); Status = "热键触发失败：" + ex.Message; HasProblem = true; }
+    }
+
+    /// <summary>
+    /// 从命令行为一些账号运行计划；失败时显示在计划窗口的状态中。
+    /// </summary>
+    /// <param name="planId">计划 ID</param>
+    /// <param name="accounts">账号 ID，按运行顺序排列</param>
+    public async Task RunFromCommandLineAsync(string planId, IReadOnlyList<string> accounts)
+    {
+        try
+        {
+            await SubmitCommandLinePlanAsync(planId, accounts, requiresDesktop: false).ConfigureAwait(false);
+        }
+        catch (Exception ex) { logger.LogError(ex, "Pulonia 启动入口失败"); Status = "启动请求失败：" + ex.Message; HasProblem = true; Changed?.Invoke(this, EventArgs.Empty); }
+    }
+
+    /// <summary>
+    /// 交给调度器保存、排队和取消计划。无人值守启动的错误由远程桌面的启动状态返回。
+    /// </summary>
+    internal async Task SubmitCommandLinePlanAsync(string planId, IReadOnlyList<string> accounts, bool requiresDesktop,
+        CancellationToken ct = default)
+    {
+        using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, ct);
+        var request = new AccountRunRequest(new PuloniaTaskRequest { PlanId = planId, Source = "cli" }, accounts)
+        {
+            RequiresDesktop = requiresDesktop
+        };
+        await scheduler.Value.SubmitAsync(request, ct: shutdown.Token).ConfigureAwait(false);
     }
 }

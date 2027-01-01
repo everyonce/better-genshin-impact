@@ -7,14 +7,14 @@ using BetterGenshinImpact.Pulonia.Models;
 
 namespace BetterGenshinImpact.Pulonia.Services;
 
-/// <summary>Lossless removal of legacy task presentation fields, under the existing store and writer gates.</summary>
+/// <summary>Preserve the originals and publish a validated plan upgrade, under the existing store and writer gates.</summary>
 public sealed partial class PuloniaTaskStore
 {
     /// <summary>
     /// Reread the owned plan under both gates. Preserve original primary/backup bytes, commit presentation
     /// first, then replace only the projected plan. A failed second write is safe to retry without reseeding.
     /// </summary>
-    private async Task<PuloniaTaskPlan?> MigratePlanPresentationAsync(string path, string id, CancellationToken ct)
+    private async Task<PuloniaTaskPlan?> UpgradePlanFileAsync(string path, string id, CancellationToken ct)
     {
         if (!File.Exists(path)) return null;
         var original = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
@@ -24,14 +24,19 @@ public sealed partial class PuloniaTaskStore
         var plan = PuloniaTaskJson.ReadPlan(json, out var collapsed, out var projected);
         if (plan.Id != id)
             throw new PuloniaTaskValidationException(path, "File name and plan ID differ.");
-        if (collapsed is null) return plan;
+        if (projected is null) return plan;
 
         // An existing empty list is initialized state and wins over every legacy false value.
-        var state = await ReadPlanViewStateFileAsync(ct).ConfigureAwait(false);
-        var initialize = !state.CollapsedTaskIds.ContainsKey(id);
-        if (initialize) state.CollapsedTaskIds.Add(id, collapsed);
-        ValidatePlanViewState(state);
-        var stateJson = PuloniaTaskJson.Write(state);
+        // Only an embedded fold choice needs the view state. A schema upgrade can leave it alone.
+        string? stateJson = null;
+        if (collapsed is not null)
+        {
+            var state = await ReadPlanViewStateFileAsync(ct).ConfigureAwait(false);
+            var initialize = !state.CollapsedTaskIds.ContainsKey(id);
+            if (initialize) state.CollapsedTaskIds.Add(id, collapsed);
+            ValidatePlanViewState(state);
+            if (initialize) stateJson = PuloniaTaskJson.Write(state);
+        }
         var backup = File.Exists(path + ".bak")
             ? await File.ReadAllBytesAsync(path + ".bak", ct).ConfigureAwait(false) : null;
 
@@ -39,10 +44,10 @@ public sealed partial class PuloniaTaskStore
         await PreservePlanPresentationOriginalAsync(path, original, ct).ConfigureAwait(false);
         if (backup is not null)
             await PreservePlanPresentationOriginalAsync(path + ".bak", backup, ct).ConfigureAwait(false);
-        if (initialize)
+        if (stateJson is not null)
             await WriteAtomicallyAsync(Path.Combine(RootDirectory, PlanViewStateFileName), stateJson, ct).ConfigureAwait(false);
         // Do not replace a pre-existing backup, increment Revision, or signal an executable plan change.
-        await WriteAtomicallyAsync(path, projected!, ct, preserveExistingBackup: true).ConfigureAwait(false);
+        await WriteAtomicallyAsync(path, projected, ct, preserveExistingBackup: true).ConfigureAwait(false);
         return plan;
     }
 

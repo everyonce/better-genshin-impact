@@ -11,25 +11,10 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.ResinTests;
 /// <summary>验证全局配置旧 JSON 的迁移、新配置默认值及迁移幂等性。</summary>
 public sealed class ResinConfigMigrationTests
 {
-    /// <summary>ConfigService 的统一迁移入口将四种新配置转换为任务能力默认设置。</summary>
-    [Fact]
-    public void NewAllConfig_MigratesToCapabilityDefaults()
-    {
-        var config = new AllConfig();
-        Assert.Null(config.AutoDomainConfig.ResinUsage);
-        Assert.Null(config.AutoStygianOnslaughtConfig.ResinUsage);
-        Assert.Null(config.AutoBossConfig.ResinUsage);
-        Assert.Null(config.AutoLeyLineOutcropConfig.ResinUsage);
-        MigrateReadResult(config);
-        Assert.Equal(ResinCapabilities.Domain.Defaults, config.AutoDomainConfig.ResinUsage);
-        Assert.Equal(ResinCapabilities.StygianOnslaught.Defaults, config.AutoStygianOnslaughtConfig.ResinUsage);
-        Assert.Equal(ResinCapabilities.Boss.Defaults, config.AutoBossConfig.ResinUsage);
-        Assert.Equal(ResinCapabilities.LeyLineOutcrop.Defaults, config.AutoLeyLineOutcropConfig.ResinUsage);
-    }
 
-    /// <summary>仅包含旧字段的全局配置经读取迁移后，档位、目标及补充开关符合旧字段映射。</summary>
+    /// <summary>仅包含旧字段的账号设置经读取迁移后，档位、目标及补充开关符合旧字段映射。</summary>
     [Fact]
-    public void LegacyAllConfigJson_MigratesEveryTask()
+    public void LegacyJson_MigratesEveryTask()
     {
         const string json = """
         {
@@ -43,13 +28,13 @@ public sealed class ResinConfigMigrationTests
             "count": 9, "useTransientResin": true, "useFragileResin": false }
         }
         """;
-        var config = JsonSerializer.Deserialize<AllConfig>(json, ConfigService.JsonOptions)!;
+        var config = JsonSerializer.Deserialize<AccountConfig>(json, ConfigService.JsonOptions)!;
         MigrateReadResult(config);
         Assert.Equal(ResinUsageLegacyMapper.FromDomain(true, 0, 2, 0, 0, 0, 3, out _), config.AutoDomainConfig.ResinUsage);
         Assert.Equal(ResinUsageLegacyMapper.FromStygian(true, 4, 2, 1, 3), config.AutoStygianOnslaughtConfig.ResinUsage);
         Assert.Equal(ResinUsageLegacyMapper.FromBoss(false, 6, true, true), config.AutoBossConfig.ResinUsage);
         Assert.Equal(ResinUsageLegacyMapper.FromLeyLine(true, true, 9, true, false), config.AutoLeyLineOutcropConfig.ResinUsage);
-        var restored = JsonSerializer.Deserialize<AllConfig>(JsonSerializer.Serialize(config, ConfigService.JsonOptions), ConfigService.JsonOptions)!;
+        var restored = JsonSerializer.Deserialize<AccountConfig>(JsonSerializer.Serialize(config, ConfigService.JsonOptions), ConfigService.JsonOptions)!;
         MigrateReadResult(restored);
         Assert.Equal(config.AutoDomainConfig.ResinUsage, restored.AutoDomainConfig.ResinUsage);
         Assert.Equal(config.AutoBossConfig.ResinUsage, restored.AutoBossConfig.ResinUsage);
@@ -59,7 +44,7 @@ public sealed class ResinConfigMigrationTests
     [Fact]
     public void Migration_PreservesNewValuesAndIsIdempotent()
     {
-        var config = JsonSerializer.Deserialize<AllConfig>("""
+        var config = JsonSerializer.Deserialize<AccountConfig>("""
         { "autoDomainConfig": { "specifyResinUse": true, "originalResinUseCount": 99,
             "resinUsage": { "mode": "RunCount", "runCount": 6,
               "allowed": { "original": true }, "originalTier": "Only20" } } }
@@ -108,23 +93,8 @@ public sealed class ResinConfigMigrationTests
         Assert.True(usage.Allowed.Fragile);
     }
 
-    /// <summary>整体替换配置的树脂设置会发出属性变化，原地嵌套修改不冒充配置通知。</summary>
-    [Fact]
-    public void Config_WholeValueReplacementNotifies()
-    {
-        var config = new AutoBossConfig();
-        var original = config.EnsureResinUsage();
-        var changes = new List<string?>();
-        config.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
-        var edited = original.Clone();
-        edited.Allowed.Transient = true;
-        config.ResinUsage = edited;
-        Assert.Contains(nameof(AutoBossConfig.ResinUsage), changes);
-        Assert.False(original.Allowed.Transient);
-    }
-
     /// <summary>调用 Read 各返回分支共用的迁移函数，不读取或写入实际用户配置。</summary>
-    private static void MigrateReadResult(AllConfig config)
+    private static void MigrateReadResult(AccountConfig config)
     {
         var migrate = typeof(ConfigService).GetMethod("MigrateLegacyConfig", BindingFlags.Static | BindingFlags.NonPublic)!;
         Assert.Same(config, migrate.Invoke(null, [config]));

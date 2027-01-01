@@ -11,7 +11,9 @@ import types
 import cache_descriptors
 from native_history_feedback import require, GRAPH_FIELDS
 
-ADAPTER_SHA='7cfea2f95b94bebc0b3f8743dd3ba8cdab270a37eb31639af4243f37a6a6c7f2'
+# Includes the optional executed-history path. Native qualification still
+# requires feedback off, unmasked history and a 41-frame float16 cache.
+ADAPTER_SHA='0e89768b9f6150d70d240d1e29ab9ec72f9bbf754df9dcf96f3e9ecd08346b27'
 _GENERATOR_LOCK=threading.Lock()
 _GENERATOR_OWNER=None
 

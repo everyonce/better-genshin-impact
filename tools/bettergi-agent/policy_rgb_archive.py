@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+from collections import deque
 from pathlib import Path
 import re
 import struct
@@ -187,6 +188,64 @@ def open_recording_jsonl(path, *, max_decoded_bytes=JOURNAL_MAX_DECODED_BYTES, m
     return io.StringIO(raw.decode('utf-8'))
 
 
+def _sensor_digest(frame):
+    """Bind every field of the sensor record, including the crop bytes."""
+    data = json.dumps(frame, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    return hashlib.sha256(data.encode('ascii')).hexdigest()
+
+
+class DispatchFrames:
+    """Keep a bounded window of preceding observations from one recording."""
+
+    def __init__(self):
+        """Each journal starts with an empty window."""
+        self._recent = deque(maxlen=16)
+
+    def remember(self, record):
+        """The index identifies one observation, even when a cached image is polled again."""
+        index = record.get('index')
+        frame = record.get('frame')
+        if type(index) is int and index > 0 and isinstance(frame, dict):
+            self._recent.append((index, frame))
+
+    def encode(self, record):
+        """Use a reference for a repeated sensor frame. Leave unmatched dispatches intact."""
+        if record.get('type') == 'scoutEncounterGuardObservation':
+            self.remember(record)
+        elif (record.get('type') == 'scoutEncounterGuardDispatch' and 'sourceObservation' not in record
+              and isinstance(record.get('frame'), dict) and record['frame'].get('groundControlEvidence')):
+            frame = record['frame']
+            for index, earlier in reversed(self._recent):
+                if earlier == frame:
+                    # Python equality alone also matches 1, 1.0 and True.
+                    fingerprint = _sensor_digest(frame)
+                    if fingerprint == _sensor_digest(earlier):
+                        compact = dict(record)
+                        compact.pop('frame')
+                        compact['sourceObservation'] = dict(version=1, index=index, sensorSha256=fingerprint)
+                        return compact
+        return record
+
+    def decode(self, record):
+        """Accept old inline frames. References must resolve to earlier evidence in this file."""
+        if 'sourceObservation' not in record:
+            return record
+        ref = record['sourceObservation']
+        if ('frame' in record or not isinstance(ref, dict)
+                or set(ref) != {'version', 'index', 'sensorSha256'}
+                or type(ref['version']) is not int or ref['version'] != 1
+                or type(ref['index']) is not int):
+            raise ValueError('Invalid scout dispatch reference')
+        matches = [frame for index, frame in self._recent if index == ref['index']]
+        if len(matches) != 1 or _sensor_digest(matches[0]) != ref['sensorSha256']:
+            raise ValueError('Missing or changed scout dispatch source')
+
+        # Share the validated frame. Repeating a compact reference cannot multiply image allocations.
+        restored = dict(record, frame=matches[0])
+        restored.pop('sourceObservation')
+        return restored
+
+
 class RecordingJournal:
     """One lossless gzip member; only the recorder worker serializes, compresses, and writes."""
     def __init__(self, directory, logical_name, reserve=None):
@@ -220,8 +279,10 @@ class RecordingJournal:
         raw = text.encode('utf-8')
         # The measured 35-second crop-rich scout journal needs about 42 MB.
         # Keep finite replay bounds independent of the compressed 160 MiB session cap.
-        _require(self.decoded_bytes + len(raw) <= JOURNAL_MAX_DECODED_BYTES and self.rows < JOURNAL_MAX_ROWS,
-                 'Recording journal exceeds its bounded decoded size or row count')
+        if self.rows >= JOURNAL_MAX_ROWS:
+            raise ValueError(f'{self.name} would exceed {JOURNAL_MAX_ROWS} records')
+        if self.decoded_bytes + len(raw) > JOURNAL_MAX_DECODED_BYTES:
+            raise ValueError(f'{self.name} would exceed {JOURNAL_MAX_DECODED_BYTES} decoded bytes')
         candidate = self.encoder.copy()
         encoded = candidate.compress(raw) + candidate.flush(zlib.Z_SYNC_FLUSH)
         if self.reserve is not None:

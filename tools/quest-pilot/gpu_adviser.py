@@ -193,13 +193,12 @@ def suggestion(header, predicted, first_context, current_context, published, max
                 context=first_context if first_context==current_context else None,steering=action)
 
 
-def load_policy(goal):
+def load_policy(goal, *, base=ROOT/'artifacts/agent'):
     """Create one real CUDA policy; warm its graph and reset synthetic history before exposing readiness."""
     if str(ROOT/'tools/bettergi-agent') not in sys.path:
         sys.path.insert(0,str(ROOT/'tools/bettergi-agent'))
     from model_adapters import make_adapter
     from PIL import Image
-    base = ROOT/'artifacts/agent'
     policy = make_adapter('open-p2p',checkpoint=base/'models/open-p2p-150M/150M/checkpoint-step=00500000.ckpt',
                           source=base/'sources/open-p2p',cache_root=base/'compatibility',history=41,dtype='float16',
                           cuda_graph=True,fast_start=True,goal_embedding=str(goal),observation_profile=PROFILE)
@@ -221,6 +220,15 @@ def worker(args, stop):
     stats = Counter()
     latency, age = deque(maxlen=2048), deque(maxlen=2048)
     pipe, model_loaded, error = None, False, None
+    recorder = None
+    archive = {}
+    reset_before_next = True
+    if getattr(args, 'record_frames', False):
+        try:
+            from advice_recording import AdviceRecorder
+            recorder = AdviceRecorder(args.output/'recording')
+        except (ImportError, RuntimeError, OSError) as exc:
+            archive['recording'] = dict(complete=False, reason=type(exc).__name__)
     last_id, last_seen_id, last_time, last_source = 0, 0, 0, None
     # Keep volatile single-record mailboxes outside the bounded durable reports tree.
     context_path = args.pilot_dir/'quest-adviser-context.json'
@@ -281,6 +289,7 @@ def worker(args, stop):
                     source=(head['sourceKind'],head['sourceEpoch'])
                     if last_source and (source!=last_source or head['capturedAtUnixMs']-last_time>1000):
                         model.reset()
+                        reset_before_next = True
                         stats['historyResets']+=1
                     last_id,last_time,last_source=head['frameId'],head['capturedAtUnixMs'],source
                     before=read_context(context_path,args.session,last_time)
@@ -292,6 +301,7 @@ def worker(args, stop):
                     now_context=read_context(context_path,args.session,last_time)
                     advice=suggestion(head,pred,before,now_context,unix_ms(),args.max_age_ms,measured,
                                       getattr(args, 'minimum_tap_ms', 0))
+                    delivered = False
                     if advice is None:
                         stats['expiredDuringInference']+=1
                     elif not stop.is_set():
@@ -299,16 +309,26 @@ def worker(args, stop):
                             stats['busyOutput']+=1
                         else:
                             stats['published']+=1
+                            delivered = True
                             stats['withContext']+=int(advice['context'] is not None)
                             stats['forward']+=int(advice['steering']['forward'])
                             age.append(unix_ms()-last_time)
+                    else:
+                        stats['withheldOnStop'] += 1
+                    if recorder is not None:
+                        first_step = (pred.get('steps') or [None])[0] if pred.get('parseValid') else None
+                        recorder.offer(pixels, dict(header=head, prediction=first_step,
+                            context=before, published=delivered, resetHistory=reset_before_next))
+                        reset_before_next = False
             stop.wait(max(0.,1/30-(time.monotonic()-tick)))
     except Exception as exc:
         error=f'{type(exc).__name__}: {exc}'
     finally:
         if pipe is not None:
             pipe.close()
-        publish(args.output/'terminal.json',dict(status(),status='failed' if error else 'stopped',error=error),
+        if recorder is not None:
+            archive['recording'] = recorder.close()
+        publish(args.output/'terminal.json',dict(status(),**archive,status='failed' if error else 'stopped',error=error),
                 retry_seconds=2)
     if error:
         raise SystemExit(1)
@@ -454,6 +474,8 @@ def main():
     parser.add_argument('--max-runtime-seconds',type=float,default=1800)
     parser.add_argument('--launcher-pid',type=int)
     parser.add_argument('--goal-embedding',type=Path,default=ROOT/'artifacts/agent/goals/ground-street-walk.json')
+    parser.add_argument('--record-frames', action='store_true',
+                        help='Record the exact stream for local policy evaluation, up to 1 GiB.')
     args=parser.parse_args()
     if (not re.fullmatch(r'[A-Za-z0-9_-]{1,96}',args.session)
             or min(args.process_id,args.game_process_id,args.windows_session_id)<1

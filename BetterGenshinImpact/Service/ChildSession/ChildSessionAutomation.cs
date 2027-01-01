@@ -4,7 +4,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using BetterGenshinImpact.Helpers;
+using BetterGenshinImpact.Service;
 using Microsoft.Extensions.Logging;
+using BetterGenshinImpact.Service.GameHosting;
+using BetterGenshinImpact.Service.Instance;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Win32;
 
 namespace BetterGenshinImpact.Service.ChildSession;
@@ -22,8 +26,11 @@ public sealed partial class ChildSessionService
     private long _automationStartGeneration;
     /// <summary>Current or last automated launch; mode is never changed while the operation is active.</summary>
     private ChildSessionStartupOperation? _automationStartup;
-    /// <summary>Operation captured when this RDP connection was initiated; null retains manual behavior.</summary>
-    private ChildSessionStartupOperation? _autoLaunchStartup;
+    /// <summary>The Windows session containing this particular BetterGI instance.</summary>
+    private readonly InstanceBootstrap _bootstrap;
+
+    /// <summary>Which account was confirmed by the connected worker.</summary>
+    public string? AutomationAccountId { get; private set; }
     /// <summary>Connection identity also protects delayed manual callbacks across disconnect/reconnect.</summary>
     private long _childConnectionGeneration;
 
@@ -40,10 +47,18 @@ public sealed partial class ChildSessionService
     public bool IsWindowMinimized => _desktopWindow?.WindowState == WindowState.Minimized;
 
     /// <summary>Start the real RDP connection and its BetterGI child without blocking the control pipe.</summary>
-    public void BeginAutomationStart(string? startupMode = null)
+    public void BeginAutomationStart(string? startupMode = null, string? accountId = null) =>
+        BeginAutomationStart(startupMode, accountId, null);
+
+    /// <summary>Start a shortcut through the same single, cancellable operation used by the remote controls.</summary>
+    internal void BeginShortcut(CommandLineOptions commandLine) =>
+        BeginAutomationStart(ChildSessionStartupOperation.FromAction(commandLine.Action), null, commandLine);
+
+    /// <summary>Reserve this startup before connecting so another request cannot start a second worker.</summary>
+    private void BeginAutomationStart(string? startupMode, string? accountId, CommandLineOptions? commandLine)
     {
         ThrowIfDisposed();
-        if (!CommandLineOptions.Instance.AutomationMode || !_instanceService.Context.IsRoot)
+        if (!CommandLineOptions.Instance.AutomationMode || !_bootstrap.Context.IsRoot)
             throw new InvalidOperationException("RDP automation requires an explicitly automated primary instance.");
         var mode = startupMode ?? ChildSessionStartupOperation.GameRuntime;
         if (CommandLineOptions.Instance.UpgradeSession is { IsReleased: false } && mode != ChildSessionStartupOperation.ControlEndpoint)
@@ -53,15 +68,14 @@ public sealed partial class ChildSessionService
         {
             // A Game caller may join an endpoint bootstrap and then explicitly start
             // the child game. Endpoint-only callers must never join a game launch.
-            if (!ChildSessionStartupOperation.CanJoin(mode, _automationStartup?.Mode))
+            if (_automationStartup?.Matches(mode, accountId, commandLine) != true)
                 throw new InvalidOperationException("An incompatible child startup operation is already active.");
             return;
         }
-        if (_connectionAttemptCompletionSource is { Task.IsCompleted: false } && _autoLaunchBetterGiPending)
-            throw new InvalidOperationException("A manual RDP startup is already active; wait for its existing launch.");
         _automationStartCancellation?.Dispose();
         _automationStartCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(75));
-        var startup = new ChildSessionStartupOperation(++_automationStartGeneration, mode, _automationStartCancellation.Token);
+        var startup = new ChildSessionStartupOperation(++_automationStartGeneration, mode, _automationStartCancellation.Token, accountId, commandLine);
+        AutomationAccountId = null;
         _automationStartup = startup;
         _automationStartTask = StartAutomationCoreAsync(startup);
     }
@@ -88,8 +102,8 @@ public sealed partial class ChildSessionService
         ThrowIfDisposed();
         RefreshState();
         var actualSessionId = GetRequiredChildSessionId();
-        if (!_instanceService.Context.IsRoot || ConnectedState != 1
-            || actualSessionId != expectedSessionId || actualSessionId == _instanceService.Context.WindowsSessionId)
+        if (!_bootstrap.Context.IsRoot || ConnectedState != 1
+            || actualSessionId != expectedSessionId || actualSessionId == _bootstrap.Context.WindowsSessionId)
             throw new InvalidOperationException("The requested connected child session is no longer available.");
         return ChildSessionProcessLauncher.LaunchStandardAsync(actualSessionId, executablePath, arguments, workingDirectory);
     }
@@ -107,25 +121,27 @@ public sealed partial class ChildSessionService
             using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Terminal Server Client"))
                 key.SetValue("RemoteDesktop_SuppressWhenMinimized", 2, RegistryValueKind.DWord);
             MinimizeWindow();
-            await StartAsync(cancellationToken, startup);
-            cancellationToken.ThrowIfCancellationRequested();
-            RefreshState();
-            if (ConnectedState != 1 || ChildSessionId is null)
+
+            // AccountGameService reserves the account before connecting RDP. A worker started
+            // just to serve control commands will never receive a game-open request.
+            if (startup.CommandLine is { } cli)
             {
-                AutomationState = "connection_failed";
-                AutomationError = _lastConnectionFailure is null
-                    ? "RDP login did not complete. Use showChildSession for the normal Windows login UI."
-                    : $"RDP connection failed ({_lastConnectionFailure.ErrorCode}). {_lastConnectionFailure.Message}";
+                var runner = _serviceProvider.GetRequiredService<CommandLineRunner>();
+                // 调度器接受计划后，它的执行与停止都由调度器管理。不要用启动超时覆盖已接受的状态。
+                AutomationAccountId = await runner.RunDesktopShortcutAsync(cli, cancellationToken);
+                AutomationState = cli.Action == CommandLineAction.PuloniaRun ? "plan_queued" : "child_launch_dispatched";
                 return;
             }
-            AutomationState = "launching_child";
-            await LaunchBetterGiCoreAsync(isAutomatic: true, startup);
+
+            var games = _serviceProvider.GetRequiredService<Lazy<AccountGameService>>().Value;
+            var accountId = await games.OpenAutomatedDesktopAsync(startup.AccountId,
+                startup.Mode == ChildSessionStartupOperation.GameRuntime, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
+            AutomationAccountId = accountId;
             AutomationState = "child_launch_dispatched";
         }
         catch (OperationCanceledException)
         {
-            _autoLaunchBetterGiPending = false;
             _initialConnectionRetriesRemaining = 0;
             AutomationState = "cancelled";
             AutomationError = "RDP startup was cancelled or exceeded its 75-second deadline.";

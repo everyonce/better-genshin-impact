@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Reflection;
 using System.Text.Json;
@@ -14,6 +14,26 @@ public class Global
         InformationalVersion!;
 
     public static string StartUpPath { get; set; } = AppContext.BaseDirectory;
+
+    /// <summary>Set once from a verified local pipe before a restarted worker reads its settings.</summary>
+    private static string? _primaryDirectory;
+
+    /// <summary>The installation that owns this worker's settings and tasks.</summary>
+    public static string ProfileDirectory => _primaryDirectory ?? StartUpPath;
+
+    /// <summary>Resolve a profile-owned file, such as User/Pulonia or an account's configuration.</summary>
+    public static string ProfilePath(string relativePath) => Path.Combine(ProfileDirectory, relativePath);
+
+    /// <summary>Select the primary's profile for a worker in a newer portable release.</summary>
+    internal static void UsePrimaryProfile(string directory)
+    {
+        if (_primaryDirectory is not null)
+        {
+            throw new InvalidOperationException("This worker already selected its profile.");
+        }
+
+        _primaryDirectory = directory;
+    }
 
     public static readonly JsonSerializerOptions ManifestJsonOptions = new()
     {
@@ -81,6 +101,7 @@ public class Global
     public static void WriteAllText(string relativePath, string blackListJson)
     {
         var path = Absolute(relativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, blackListJson);
     }
 }

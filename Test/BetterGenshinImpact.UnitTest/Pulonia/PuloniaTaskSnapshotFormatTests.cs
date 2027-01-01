@@ -5,13 +5,13 @@ using Newtonsoft.Json.Linq;
 namespace BetterGenshinImpact.UnitTest.Pulonia;
 
 /// <summary>
-/// 固定运行快照（含展开节点树）的持久化格式：旧快照读入后再写出必须逐字一致，已排队或中断的运行才能按原快照续跑。
+/// 固定运行快照（含展开节点树）的持久化格式：读入后再写出必须逐字一致，已排队的运行和执行记录才不会在存取中变化。
 /// </summary>
 public sealed class PuloniaTaskSnapshotFormatTests
 {
     /// <summary>
     /// 按旧实现输出格式写成的运行快照：覆盖空值、false、0、整数与浮点、超长整数、类日期字符串、转义、
-    /// 嵌套对象和空集合，以及仓库资源、采集 CD 规则和继承后的执行策略。
+    /// 嵌套对象和空集合，以及仓库资源、路线刷新规则和继承后的执行策略。
     /// </summary>
     private const string LegacySnapshotJson = """
         {
@@ -29,7 +29,6 @@ public sealed class PuloniaTaskSnapshotFormatTests
             "task_type": "group",
             "is_enabled": true,
             "path": null,
-            "resource_version": null,
             "parameters": {},
             "parameter_sources": {},
             "policy": {
@@ -50,11 +49,9 @@ public sealed class PuloniaTaskSnapshotFormatTests
                 "path": null,
                 "resource": {
                   "repository_id": "official",
-                  "relative_path": "pathing/示例/路线.json",
-                  "approved_revision": "0123456789abcdef0123456789abcdef01234567"
+                  "relative_path": "pathing/示例/路线.json"
                 },
-                "resource_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "collection_cooldown": {
+                "refresh_rule": {
                   "file_identity": "official/pathing/示例/路线.json",
                   "material_name": "清心",
                   "mode": "rolling",
@@ -103,8 +100,7 @@ public sealed class PuloniaTaskSnapshotFormatTests
           },
           "plan_json_by_id": {
             "pln-a": "{\"id\":\"pln-a\"}"
-          },
-          "preset_json_by_id": {}
+          }
         }
         """;
 
@@ -117,7 +113,7 @@ public sealed class PuloniaTaskSnapshotFormatTests
         var snapshot = PuloniaTaskJson.ReadSnapshot(LegacySnapshotJson);
 
         Assert.Equal(LegacySnapshotJson.ReplaceLineEndings("\n"), snapshot.ToJson().ReplaceLineEndings("\n"));
-        // 再读一次仍得到相同文本，续跑后再次归档也不会漂移。
+        // 再读一次仍得到相同文本，重复存取不会漂移。
         Assert.Equal(snapshot.ToJson(), PuloniaTaskJson.ReadSnapshot(snapshot.ToJson()).ToJson());
     }
 
@@ -149,7 +145,7 @@ public sealed class PuloniaTaskSnapshotFormatTests
         var inputPolicy = new PuloniaTaskPolicy { MaxRetries = 1 };
         var sources = new Dictionary<string, string> { ["value"] = "node" };
         var prepared = new PuloniaTaskPreparedTask("pln-a", "tsk-a", "tsk-a", "pln-a/tsk-a", "节点", "sample.echo", true,
-            null, null, inputParameters, sources, inputPolicy, []);
+            null, inputParameters, sources, inputPolicy, []);
         inputParameters["value"] = 2;
         inputPolicy.MaxRetries = 5;
         sources["value"] = "changed";

@@ -82,9 +82,14 @@ var ActOnePilot = (function () {
             if (r.objective !== 'Explore for Adventure Rank' || !integer(r.deadlineMs,1000,5000) || typeof r.expectedUid !== 'string' ||
                 !/^[0-9]{9,10}$/.test(r.expectedUid)) return 'Invalid exploration waypoint relook';
             allowed.push('objective', 'expectedUid', 'deadlineMs');
-            if(r.lowerReturnView!==undefined){
-                if(r.lowerReturnView!==true)return 'Invalid return camera option';
-                allowed.push('lowerReturnView');
+            var looks=['lowerReturnView','lookTowardGuildExit','lookAcrossGuildStreet','lookTowardTowerRoad'].filter(k=>r[k]!==undefined);
+            if(looks.length>1)return 'Only one camera view may be requested';
+            if(looks.length===1){
+                var option=looks[0];
+                if(r[option]!==true)
+                    return option==='lowerReturnView'?'Invalid return camera option':
+                        option==='lookTowardTowerRoad'?'Invalid tower road camera option':'Invalid Guild exit camera option';
+                allowed.push(option);
             }
         }
         if (namedRelook || gridRelook) {
@@ -93,7 +98,8 @@ var ActOnePilot = (function () {
                 Object.keys(target).some(function(k){return ['x','y','map'].indexOf(k)<0;})) return 'Invalid named relook waypoint';
             allowed.push('waypoints');
         }
-        if (namedRelook || (r.mission === 'dialogue' || r.mission === 'navigation') && r.talkTo !== undefined) {
+        var counterLook = gridRelook && r.talkTo === 'Katheryne';
+        if (namedRelook || counterLook || (r.mission === 'dialogue' || r.mission === 'navigation') && r.talkTo !== undefined) {
             allowed.push('talkTo', 'expectedUid');
             if (r.mission === 'dialogue') allowed.push('deadlineMs');
             if (typeof r.talkTo !== 'string' || !/^[A-Za-z][A-Za-z '.-]{0,47}$/.test(r.talkTo) || r.talkTo !== r.talkTo.trim() ||
@@ -248,7 +254,7 @@ var ActOnePilot = (function () {
             if(!reason&&typeof api.wasSeen==='function'&&api.wasSeen(session,req.id))reason='Duplicate id';
             if (reason) { report(req, 'rejected', { reason: reason }); return 'rejected'; }
             seen[req.id] = true;seenOrder.push(req.id);if(seenOrder.length>4096)delete seen[seenOrder.shift()];
-            busy = true;activeRequestId=req.id;var inputStarted = 0, routeResult = null, missionStarted = api.now();
+            busy = true;activeRequestId=req.id;var inputStarted = 0, routeResult = null, verifyReceiptImage = null, missionStarted = api.now();
             try {
                 pulse(true);
                 if(inventoryUiOnly)api.beginMission(req,inventoryUiLastObservation&&JSON.parse(JSON.stringify(inventoryUiLastObservation)));
@@ -316,8 +322,11 @@ var ActOnePilot = (function () {
                     if(seedObservation!==undefined){lastObservedFrame=frame;lastObservedAt=Number(seedObservation.timestamp);}
                     api.requireInputReady();
                     var questPolicy=missionFactory();
+                    // Only this turn can defer verification to the receipt image. Nothing crosses requests.
+                    var registerCheck=req.step==='explorationWaypointRelook'&&req.lookTowardGuildExit===true?
+                        check=>{verifyReceiptImage=check;}:undefined;
                     routeResult=typeof questPolicy.runQuestStep==='function'?
-                        await questPolicy.runQuestStep(req.step,questFresh,api,observe,req):
+                        await questPolicy.runQuestStep(req.step,questFresh,api,observe,req,registerCheck):
                         {status:'stopped',reason:'Unsupported quest step: '+req.step};
                 } else if (req.mission === 'navigation') {
                     if (!enabled) throw new Error('Input is disabled');
@@ -354,6 +363,7 @@ var ActOnePilot = (function () {
                     var observedAfterInput=observedFrame&&lastObservedFrame===frame&&Number.isFinite(lastObservedAt)&&lastObservedAt>latestInputAt;
                     if(!(req.mission==='questStep'&&req.step&&req.step.indexOf('wolf')===0&&observedAfterInput)) {
                         var terminalObservation=await observe();
+                        if(verifyReceiptImage)routeResult=verifyReceiptImage(terminalObservation);
                         // A field handoff never grants permission to walk on the next leg.
                         // Retain a confirmed arrival through a change in the terminal scene.
                         if(req.mission==='navigation' && routeResult && routeResult.worldArrival && typeof api.parkArrival==='function'){

@@ -79,8 +79,8 @@ public sealed class GameRuntime(
     public IInputBackend Input { get; } = input ?? throw new ArgumentNullException(nameof(input));
 
     /// <summary>
-    /// 绑定时画面区域的快照（含 DpiScale），由 Provider 在启动截图器之前构建。
-    /// 窗口移动时由调度器同步 CaptureAreaRect
+    /// 当前画面区域及其分辨率派生数据，由 Provider 在启动截图器之前构建。
+    /// 窗口移动或缩放时由调度器同步 CaptureAreaRect；DpiScale 仍为绑定时快照
     /// </summary>
     public ISystemInfo SystemInfo { get; } = systemInfo ?? throw new ArgumentNullException(nameof(systemInfo));
 
@@ -107,6 +107,25 @@ public sealed class GameRuntime(
     /// 本运行环境是否已经开始解绑
     /// </summary>
     public bool IsStopping => _stopping.IsCancellationRequested;
+
+    /// <summary>
+    /// <see cref="IsEntering"/> 的值，任务线程和识别线程都会读写
+    /// </summary>
+    private volatile bool _isEntering;
+
+    /// <summary>
+    /// 游戏由 BetterGI 启动，还没有进入：正在加载，或停在登录、“点击进入”界面。绑定时游戏已经在运行的，始终为 false
+    /// </summary>
+    public bool IsEntering
+    {
+        get => _isEntering;
+        init => _isEntering = value;
+    }
+
+    /// <summary>
+    /// 已经进入游戏
+    /// </summary>
+    internal void MarkEntered() => _isEntering = false;
 
     /// <summary>
     /// 由 GameRuntimeService 在解绑第一步调用，可重复调用。

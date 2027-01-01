@@ -1,5 +1,5 @@
-using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.Service.I18n;
+using BetterGenshinImpact.Service.Interface;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
@@ -38,7 +38,7 @@ public partial class WebImageInputViewModel : ViewModel
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to read the network background image URL");
-            Toast.Warning(I18nService.Instance.Translate("读取网络背景图片地址失败：") + ex.Message);
+            Toast.Warning(string.Format(I18nService.Instance.Translate("读取网络背景图片地址失败：{0}"), ex.Message));
         }
     }
 
@@ -85,7 +85,7 @@ public partial class WebImageInputViewModel : ViewModel
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to download the network background image");
-            Toast.Error(I18nService.Instance.Translate("图片下载失败：") + ex.Message);
+            Toast.Error(string.Format(I18nService.Instance.Translate("图片下载失败：{0}"), ex.Message));
         }
         finally
         {

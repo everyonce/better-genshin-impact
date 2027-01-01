@@ -62,7 +62,7 @@ public sealed partial class ExternalControlService
         {
             token.ThrowIfCancellationRequested();
             var childDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory));
-            if (!_instances.TryGetConnectedRoot(out var root) || root is null)
+            if (!TryGetConnectedRoot(out var root) || root is null)
                 throw new InvalidOperationException("No authenticated root is connected.");
             var rootSession = ExternalControlRecovery.GetRootSessionId(root, _instances.Context.WindowsSessionId);
             using var process = Process.GetProcessById(root.ProcessId);
@@ -90,7 +90,7 @@ public sealed partial class ExternalControlService
                 var runtime = _serviceProvider.GetRequiredService<BetterGenshinImpact.GameTask.Runtime.GameRuntimeService>();
                 return _restartReservation.TryLaunch(() => ReserveIdleRuntimeRestart(runtime),
                     () => ReleaseIdleRuntimeRestart(runtime), () => HasOtherRestartWork()
-                        || !_instances.TryGetConnectedRoot(out var latest) || latest is null
+                        || !TryGetConnectedRoot(out var latest) || latest is null
                         || latest.ProcessId != root.ProcessId || latest.StartedAt != root.StartedAt
                         || latest.WindowsSessionId != rootSession || process.HasExited,
                     () =>

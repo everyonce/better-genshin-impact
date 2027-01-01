@@ -1,3 +1,4 @@
+using BetterGenshinImpact.Service.I18n;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -8,6 +9,7 @@ using System.Windows;
 using BetterGenshinImpact.Pulonia.Models;
 using BetterGenshinImpact.Pulonia.Services;
 using BetterGenshinImpact.View.Windows;
+using BetterGenshinImpact.ViewModel.Games;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -15,7 +17,7 @@ namespace BetterGenshinImpact.ViewModel.Pages.Pulonia;
 
 /// <summary>
 /// 任务计划页与新一条龙页共用的单例编辑会话：持有全部计划文档，负责加载、自动保存、计划增删与导入、
-/// 资源版本检查和运行提交。页面选择、菜单和弹窗输入留在各自的页面视图模型。
+/// 仓库同步和运行提交。页面选择、菜单和弹窗输入留在各自的页面视图模型。
 /// </summary>
 public partial class PuloniaPlanEditingSession : ObservableObject
 {
@@ -25,14 +27,9 @@ public partial class PuloniaPlanEditingSession : ObservableObject
     private const int AutoSaveDelayMilliseconds = 350;
 
     /// <summary>
-    /// 计划、预设与编辑器元数据的文件存储服务。
+    /// 计划与编辑器元数据的文件存储服务。
     /// </summary>
     private readonly PuloniaTaskStore _store;
-
-    /// <summary>
-    /// 当前从存储加载的共享预设。
-    /// </summary>
-    private IReadOnlyList<PuloniaTaskPreset> _presets = [];
 
     /// <summary>
     /// 每个计划当前等待执行的自动保存延迟，用于合并短时间内的连续操作。
@@ -67,9 +64,19 @@ public partial class PuloniaPlanEditingSession : ObservableObject
     public IPuloniaTaskService TaskService { get; }
 
     /// <summary>
-    /// 任务创建弹窗与资源检查使用的资源索引。
+    /// 任务创建弹窗与仓库同步使用的资源索引。
     /// </summary>
     public PuloniaTaskResourceCatalog ResourceCatalog { get; }
+
+    /// <summary>
+    /// 各账号的游戏：为账号运行计划、停止运行；测试直接构造时为空，只在本进程运行。
+    /// </summary>
+    public AccountGameActions? Games { get; }
+
+    /// <summary>
+    /// 账号目录与账号进度（完成记录）的应用服务；路线 CD 标记、总览与清除记录都经过它。
+    /// </summary>
+    public IPuloniaAccountService AccountService { get; }
 
     /// <summary>
     /// 普通任务计划，任务计划页的列表直接绑定此集合。
@@ -82,9 +89,39 @@ public partial class PuloniaPlanEditingSession : ObservableObject
     public ObservableCollection<PuloniaTaskPlanDocumentViewModel> OneDragonDocuments { get; } = [];
 
     /// <summary>
-    /// 完整编辑会话，用于保存、引用校验和资源检查。
+    /// 全部计划文档，用于保存、引用校验和仓库同步。
     /// </summary>
     internal IEnumerable<PuloniaTaskPlanDocumentViewModel> AllDocuments => Documents.Concat(OneDragonDocuments);
+
+    /// <summary>
+    /// 其他界面（例如“管理账号”窗口中“定时会为它运行的计划”）请求打开的计划 ID；任务计划页或新一条龙页进入时取走并选中。
+    /// 会话是单例，请求只保留最后一次。
+    /// </summary>
+    private string? _pendingOpenPlanId;
+
+    /// <summary>有新的打开计划请求；正在显示的计划页面据此立即选中，此时导航不会让页面重新进入。</summary>
+    internal event EventHandler? OpenPlanRequested;
+
+    /// <summary>记下要打开的计划，调用方随后导航到对应页面。</summary>
+    /// <param name="planId">计划 ID</param>
+    internal void RequestOpenPlan(string planId)
+    {
+        _pendingOpenPlanId = planId;
+        OpenPlanRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// 取走打开计划的请求：请求的计划在 <paramref name="documents"/> 中时返回它并清除请求，否则保留请求（属于另一个页面）。
+    /// </summary>
+    /// <param name="documents">调用页面显示的计划集合</param>
+    /// <returns>要选中的计划；没有属于本页的请求时为 null</returns>
+    internal PuloniaTaskPlanDocumentViewModel? TakeOpenPlanRequest(IEnumerable<PuloniaTaskPlanDocumentViewModel> documents)
+    {
+        if (_pendingOpenPlanId is not { } planId || documents.FirstOrDefault(document => document.Id == planId) is not { } target)
+            return null;
+        _pendingOpenPlanId = null;
+        return target;
+    }
 
     /// <summary>
     /// 最近一次加载的结果说明，供首次进入的页面显示。
@@ -108,15 +145,21 @@ public partial class PuloniaPlanEditingSession : ObservableObject
     /// <param name="clipboard">跨计划剪贴板。</param>
     /// <param name="taskService">任务服务。</param>
     /// <param name="resourceCatalog">资源索引。</param>
+    /// <param name="accountService">账号目录与账号进度；为空时按主实例使用同一存储建立（测试用）。</param>
+    /// <param name="games">各账号的游戏；为空时只在本进程运行（测试用）。</param>
     public PuloniaPlanEditingSession(PuloniaTaskStore store, PuloniaTaskClipboardService clipboard,
-        IPuloniaTaskService taskService, PuloniaTaskResourceCatalog resourceCatalog)
+        IPuloniaTaskService taskService, PuloniaTaskResourceCatalog resourceCatalog,
+        IPuloniaAccountService? accountService = null, AccountGameActions? games = null)
     {
         _store = store;
         Clipboard = clipboard;
         TaskService = taskService;
         ResourceCatalog = resourceCatalog;
+        Games = games;
+        AccountService = accountService
+                         ?? new PuloniaAccountService(store, new PuloniaInstanceKeyProvider(PuloniaInstanceKey.Primary));
+        AccountService.CurrentAccountChanged += OnCurrentAccountChanged;
         _repositoryManagementService = new PuloniaRepositoryManagementService(resourceCatalog.Repositories);
-        _resourceVersionService = new PuloniaTaskResourceVersionService(resourceCatalog);
     }
 
     /// <summary>
@@ -137,11 +180,11 @@ public partial class PuloniaPlanEditingSession : ObservableObject
         IsBusy = true;
         try
         {
-            // 1. 读取预设、计划和编辑器展开状态
-            _presets = await _store.ListPresetsAsync();
-            // 损坏的计划文件被跳过而不阻断其他计划；文件保留在磁盘上，修复后重新进入页面即可加载
+            // 1. 读取战斗队伍、计划和编辑器展开状态；损坏的计划文件被跳过并提示，文件保留在磁盘上
+            var combatTeamFailure = await ReloadCombatTeamsAsync();
             var plans = await _store.ListPlansWithFailuresAsync();
             var viewState = await LoadViewStateAsync();
+            SelectedOneDragonId = viewState.SelectedOneDragonId;
 
             // 2. 按用途建立文档；首次使用时补一份普通计划
             Documents.Clear();
@@ -149,27 +192,29 @@ public partial class PuloniaPlanEditingSession : ObservableObject
             foreach (var plan in plans.Items)
             {
                 viewState.CollapsedTaskIds.TryGetValue(plan.Id, out var collapsed);
-                AddDocument(new PuloniaTaskPlanDocumentViewModel(plan, _presets, Clipboard, isNew: false, collapsed));
+                AddDocument(new PuloniaTaskPlanDocumentViewModel(plan, Clipboard, isNew: false, collapsed));
             }
             IsInitialized = true;
             if (Documents.Count == 0)
                 CreatePlanDocument("我的任务计划");
             var failureNotice = plans.Failures.Count == 0 ? null
-                : $"有 {plans.Failures.Count} 个计划文件无法读取，已跳过（文件未删除）：" + string.Join("；", plans.Failures);
+                : $"有 {plans.Failures.Count} 个计划文件无法读取，已跳过（文件未删除）：" + string.Join("；", plans.Failures.Select(item => item.ToString()));
+            if (combatTeamFailure is not null)
+                failureNotice = failureNotice is null ? combatTeamFailure : failureNotice + "\n" + combatTeamFailure;
             LoadMessage = string.Join("\n", new[] { TaskService.RecoveryNotice, failureNotice }.OfType<string>()) is { Length: > 0 } notice
                 ? notice
-                : $"已加载 {Documents.Count} 个计划和 {_presets.Count} 个共享预设。";
+                : $"已加载 {Documents.Count} 个计划。";
             if (failureNotice is not null)
             {
                 ReportStatus(failureNotice);
-                await ThemedMessageBox.WarningAsync(failureNotice, "部分任务计划无法读取");
+                await ThemedMessageBox.WarningAsync(failureNotice, I18nService.Instance.Translate("部分任务计划无法读取"));
             }
         }
         catch (Exception ex)
         {
             LoadMessage = "加载失败：" + ex.Message;
             ReportStatus(LoadMessage);
-            await ThemedMessageBox.ErrorAsync(LoadMessage, "无法加载任务计划");
+            await ThemedMessageBox.ErrorAsync(LoadMessage, I18nService.Instance.Translate("无法加载任务计划"));
         }
         finally
         {
@@ -184,6 +229,12 @@ public partial class PuloniaPlanEditingSession : ObservableObject
     internal void ReportStatus(string message) => StatusReported?.Invoke(this, message);
 
     /// <summary>
+    /// 读取已保存的账号目录（首次使用时建立“我的账号”），供页面选择为谁运行。
+    /// </summary>
+    /// <returns>账号目录的独立副本。</returns>
+    internal Task<PuloniaGenshinAccountSettings> LoadAccountDirectoryAsync() => _store.LoadAccountSettingsAsync();
+
+    /// <summary>
     /// 新建带根分组的普通计划并加入自动保存队列。
     /// </summary>
     /// <param name="name">计划名称。</param>
@@ -195,7 +246,7 @@ public partial class PuloniaPlanEditingSession : ObservableObject
             Name = name,
             RootTask = new PuloniaTask { Name = name, TaskType = "group" }
         };
-        var document = new PuloniaTaskPlanDocumentViewModel(plan, _presets, Clipboard, isNew: true);
+        var document = new PuloniaTaskPlanDocumentViewModel(plan, Clipboard, isNew: true);
         AddDocument(document);
         ScheduleAutoSave(document);
         return document;
@@ -207,7 +258,7 @@ public partial class PuloniaPlanEditingSession : ObservableObject
     internal PuloniaTaskPlanDocumentViewModel CreateOneDragonConfiguration(string name)
     {
         var document = new PuloniaTaskPlanDocumentViewModel(
-            PuloniaOneDragonDefaults.CreatePlan(name, TaskService.Definitions), _presets, Clipboard, isNew: true);
+            PuloniaOneDragonDefaults.CreatePlan(name, TaskService.Definitions), Clipboard, isNew: true);
         AddDocument(document);
         ScheduleAutoSave(document);
         return document;
@@ -220,6 +271,7 @@ public partial class PuloniaPlanEditingSession : ObservableObject
     private void AddDocument(PuloniaTaskPlanDocumentViewModel document)
     {
         document.SetDefinitions(TaskService.Definitions);
+        document.SetCombatTeams(CombatTeams);
         if (document.Purpose == PuloniaTaskPlanPurpose.OneDragon) OneDragonDocuments.Add(document);
         else Documents.Add(document);
         document.Changed += OnDocumentChanged;
@@ -246,13 +298,12 @@ public partial class PuloniaPlanEditingSession : ObservableObject
     private void OnDocumentChanged(object? sender, EventArgs e) => DocumentChanged?.Invoke(sender, e);
 
     /// <summary>
-    /// 计划内容变化后刷新资源统计并安排自动保存；保存失败后等待下一次真实编辑再重试。
+    /// 计划内容变化后安排自动保存；保存失败后等待下一次真实编辑再重试。
     /// </summary>
     private void OnDocumentContentChanged(object? sender, EventArgs e)
     {
-        // 删除节点、修改路径或撤销后立即撤掉失效统计；磁盘版本由页面检查循环重新读取。
-        UpdateResourceSummaries(GetResourceDocuments());
-        NotifyResourceCommands();
+        // 结构或共享设置变化可能改变路线 CD 规则，防抖后重新计算任务树标记。
+        ScheduleCooldownRefresh();
         if (sender is PuloniaTaskPlanDocumentViewModel { IsDirty: true, LastSaveError: null } document)
             ScheduleAutoSave(document);
     }
@@ -339,13 +390,12 @@ public partial class PuloniaPlanEditingSession : ObservableObject
             document.SetSaveError(ex.Message);
             var message = $"“{document.Name}”保存失败，修改仍保留在当前页面：{ex.Message}";
             ReportStatus(message);
-            await ThemedMessageBox.ErrorAsync(message, "任务计划保存失败");
+            await ThemedMessageBox.ErrorAsync(message, I18nService.Instance.Translate("任务计划保存失败"));
             return false;
         }
         finally
         {
             document.SaveGate.Release();
-            NotifyResourceCommands();
         }
     }
 
@@ -360,8 +410,8 @@ public partial class PuloniaPlanEditingSession : ObservableObject
         if (document.IsDirty)
         {
             var result = await ThemedMessageBox.ShowAsync(
-                "重新加载会丢弃当前计划尚未保存的编辑，是否继续？",
-                "重新加载任务计划", MessageBoxButton.YesNo, ThemedMessageBox.MessageBoxIcon.Warning,
+                I18nService.Instance.Translate("重新加载会丢弃当前计划尚未保存的编辑，是否继续？"),
+                I18nService.Instance.Translate("重新加载任务计划"), MessageBoxButton.YesNo, ThemedMessageBox.MessageBoxIcon.Warning,
                 MessageBoxResult.No);
             if (result != MessageBoxResult.Yes)
                 return;
@@ -388,7 +438,7 @@ public partial class PuloniaPlanEditingSession : ObservableObject
         {
             var message = "重新加载失败，当前内容未变：" + ex.Message;
             ReportStatus(message);
-            await ThemedMessageBox.ErrorAsync(message, "任务计划重新加载失败");
+            await ThemedMessageBox.ErrorAsync(message, I18nService.Instance.Translate("任务计划重新加载失败"));
             ScheduleAutoSave(document);
         }
         finally
@@ -428,7 +478,7 @@ public partial class PuloniaPlanEditingSession : ObservableObject
                 plan.RootTask.Name = name;
             plan.Name = name;
 
-            var copy = new PuloniaTaskPlanDocumentViewModel(plan, _presets, Clipboard, isNew: true);
+            var copy = new PuloniaTaskPlanDocumentViewModel(plan, Clipboard, isNew: true);
             AddDocument(copy);
             // 副本紧邻来源计划，便于连续复制后比较编辑内容。
             documents.Move(documents.IndexOf(copy), documents.IndexOf(document) + 1);
@@ -440,7 +490,7 @@ public partial class PuloniaPlanEditingSession : ObservableObject
         {
             var message = "复制计划失败：" + ex.Message;
             ReportStatus(message);
-            await ThemedMessageBox.ErrorAsync(message, "无法复制任务计划");
+            await ThemedMessageBox.ErrorAsync(message, I18nService.Instance.Translate("无法复制任务计划"));
             return null;
         }
         finally
@@ -459,9 +509,9 @@ public partial class PuloniaPlanEditingSession : ObservableObject
         if (!CanManagePlan(document))
             return false;
         var answer = await ThemedMessageBox.ShowAsync(
-            $"确定删除任务计划“{document.Name}”及其全部任务和触发配置？此操作无法撤销。\n"
-            + "已有执行记录会保留；已开始的手动运行仍按提交时的内容继续执行。",
-            "删除任务计划", MessageBoxButton.YesNo, ThemedMessageBox.MessageBoxIcon.Warning,
+            string.Format(I18nService.Instance.Translate("确定删除任务计划“{0}”及其全部任务和触发配置？此操作无法撤销。\n"), document.Name)
+            + I18nService.Instance.Translate("已有执行记录会保留；已开始的手动运行仍按提交时的内容继续执行。"),
+            I18nService.Instance.Translate("删除任务计划"), MessageBoxButton.YesNo, ThemedMessageBox.MessageBoxIcon.Warning,
             MessageBoxResult.No);
         if (answer != MessageBoxResult.Yes || !CanManagePlan(document))
             return false;
@@ -482,7 +532,6 @@ public partial class PuloniaPlanEditingSession : ObservableObject
             var hadCollapsedNodes = document.GetCollapsedNodeIds().Count > 0;
             document.IsDeleted = true;
             DetachDocument(document);
-            UpdateResourceSummaries(GetResourceDocuments());
             ReportStatus($"已删除任务计划“{document.Name}”，执行记录已保留。");
             await PersistPlanOrderAsync();
             // 被删计划有折叠记录时才重写展开状态，其余情况无需写盘。
@@ -494,7 +543,7 @@ public partial class PuloniaPlanEditingSession : ObservableObject
         {
             var message = "删除计划失败，当前内容已保留：" + ex.Message;
             ReportStatus(message);
-            await ThemedMessageBox.ErrorAsync(message, "无法删除任务计划");
+            await ThemedMessageBox.ErrorAsync(message, I18nService.Instance.Translate("无法删除任务计划"));
             return false;
         }
         finally
@@ -542,7 +591,7 @@ public partial class PuloniaPlanEditingSession : ObservableObject
         {
             var message = "计划内容未受影响，但列表顺序保存失败：" + ex.Message;
             ReportStatus(message);
-            await ThemedMessageBox.ErrorAsync(message, "无法保存计划顺序");
+            await ThemedMessageBox.ErrorAsync(message, I18nService.Instance.Translate("无法保存计划顺序"));
         }
     }
 
@@ -618,12 +667,9 @@ public partial class PuloniaPlanEditingSession : ObservableObject
     }
 
     /// <summary>导入确认后逐份原子保存并加入当前会话；部分失败保留已完成计划并由调用方反馈。</summary>
-    /// <param name="result">导入预览确认后的计划与预设。</param>
+    /// <param name="result">导入预览确认后的计划。</param>
     internal async Task ImportPreparedAsync(PuloniaTaskImportResult result)
     {
-        foreach (var preset in result.Presets) await _store.SavePresetAsync(preset);
-        _presets = await _store.ListPresetsAsync();
-        foreach (var document in AllDocuments) document.SetPresets(_presets);
         foreach (var plan in result.Plans)
         {
             var baseName = plan.Name; var suffix = 2;
@@ -631,10 +677,9 @@ public partial class PuloniaPlanEditingSession : ObservableObject
             // 归属来自导入入口，不以名称、任务类型或引用目标推断。
             plan.Purpose = PuloniaTaskPlanPurpose.OneDragon;
             var saved = await _store.SavePlanAsync(plan);
-            AddDocument(new PuloniaTaskPlanDocumentViewModel(saved, _presets, Clipboard, isNew: false));
+            AddDocument(new PuloniaTaskPlanDocumentViewModel(saved, Clipboard, isNew: false));
         }
         await PersistPlanOrderAsync();
-        await RefreshResourceVersionsAsync();
     }
 
     /// <summary>
@@ -644,85 +689,40 @@ public partial class PuloniaPlanEditingSession : ObservableObject
     internal bool CanRunDocument(PuloniaTaskPlanDocumentViewModel? document) => !IsBusy && document is not null;
 
     /// <summary>
-    /// 保存后在指定执行实例上提交运行；执行实例为空时在主实例本地执行。
-    /// 提交时固定快照，随后编辑不会影响本次运行；页面执行入口默认不限时。
+    /// 保存后运行计划，它的游戏没有打开时先打开。
+    /// 开始时固定快照，随后编辑不会影响本次运行；页面执行入口默认不限时。
     /// </summary>
     /// <param name="document">要运行的计划。</param>
-    /// <param name="executionTarget">执行实例；为空表示本机。</param>
-    /// <returns>新运行 ID；未提交时返回 null。</returns>
-    internal async Task<string?> RunPlanOnAsync(PuloniaTaskPlanDocumentViewModel document,
-        PuloniaTaskExecutionTarget? executionTarget)
+    /// <param name="startTaskAddress">从这个节点地址开始运行；为空时从头运行。</param>
+    /// <param name="accounts">为哪些账号运行；为空时为界面选择的账号运行。</param>
+    /// <param name="mode">多个账号的先后关系。</param>
+    /// <returns>第一个账号的运行 ID；没有保存、用户取消或提交失败时为空，失败已经提示过。</returns>
+    internal async Task<string?> RunPlanAsync(PuloniaTaskPlanDocumentViewModel document, string? startTaskAddress = null,
+        IReadOnlyList<string>? accounts = null, PuloniaAccountRunMode mode = PuloniaAccountRunMode.Parallel)
     {
         if (!CanRunDocument(document))
             return null;
-        if (document.IsDirty && !await SaveDocumentAsync(document))
+        // 1. 未保存的修改先写盘；执行时从磁盘读取计划，即使没有修改也经保存门等待进行中的自动保存完成
+        if (!await SaveDocumentAsync(document))
             return null;
 
-        try
-        {
-            await RefreshResourceVersionsCoreAsync(null, CancellationToken.None, document);
-            // 禁用资源仍显示更新标签，但不会阻止其他已启用任务执行。
-            var pendingUpdates = GetReferencedDocuments(document, GetResourceDocuments(document), enabledOnly: true)
-                .SelectMany(target => target.EnumerateNodes())
-                .Count(node => node.IsEffectivelyEnabled && node.CanUpdateResourceVersion && node.HasResourceUpdate
-                    && node.Model.Resource is null && node.Model.Source?.Resource is null);
-            if (pendingUpdates > 0)
-                throw new InvalidOperationException($"“{document.Name}”有 {pendingUpdates} 项启用中的资源更新，请先点击计划卡片的更新任务资源按钮。");
-            var runId = await TaskService.EnqueueAsync(new PuloniaTaskRequest
-            {
-                PlanId = document.Id,
-                Source = "ui",
-                ExecutionTarget = executionTarget
-            });
-            ReportStatus(executionTarget is null
-                ? $"已提交“{document.Name}”，将按提交顺序执行；之后的修改不影响本次运行。"
-                : $"已提交“{document.Name}”到“{executionTarget.DisplayName}”执行；之后的修改不影响本次运行。");
-            return runId;
-        }
-        catch (Exception ex)
-        {
-            var message = "提交运行失败：" + ex.Message;
-            ReportStatus(message);
-            await ThemedMessageBox.ErrorAsync(message, "无法运行任务计划");
-            return null;
-        }
+        // 2. 提交
+        var request = new PuloniaTaskRequest { PlanId = document.Id, StartTaskAddress = startTaskAddress, Source = "ui" };
+        ReportStatus($"正在提交“{document.Name}”……");
+        var runId = Games is null
+            ? await TaskService.EnqueueAsync(request)
+            : await Games.StartRunAsync(accounts ?? [Games.CurrentAccountId], document.Name, request, mode);
+        ReportStatus(runId is null ? "" : $"已提交“{document.Name}”，将按提交顺序执行；之后的修改不影响本次运行。");
+        return runId;
     }
 
     /// <summary>
-    /// 刷新预设文件并立即更新所有打开文档的预设选择和来源预览。
+    /// 忙碌状态变化后刷新仓库同步命令。
     /// </summary>
-    [RelayCommand]
-    private async Task RefreshPresetsAsync()
-    {
-        if (IsBusy)
-            return;
-        IsBusy = true;
-        try
-        {
-            _presets = await _store.ListPresetsAsync();
-            foreach (var document in AllDocuments)
-                document.SetPresets(_presets);
-            ReportStatus($"已刷新 {_presets.Count} 个共享预设。");
-        }
-        catch (Exception ex)
-        {
-            var message = "刷新预设失败：" + ex.Message;
-            ReportStatus(message);
-            await ThemedMessageBox.ErrorAsync(message, "无法刷新共享预设");
-        }
-        finally
-        {
-            IsBusy = false;
-        }
-    }
-
-    /// <summary>
-    /// 忙碌状态变化后刷新资源相关命令。
-    /// </summary>
-    partial void OnIsBusyChanged(bool value) => NotifyResourceCommands();
+    partial void OnIsBusyChanged(bool value) => SyncUsedRepositoriesCommand.NotifyCanExecuteChanged();
 
     /// <summary>
     /// 加载完成后刷新依赖加载状态的命令。
     /// </summary>
-    partial void OnIsInitializedChanged(bool value) => NotifyResourceCommands();
+    partial void OnIsInitializedChanged(bool value) => SyncUsedRepositoriesCommand.NotifyCanExecuteChanged();
 }

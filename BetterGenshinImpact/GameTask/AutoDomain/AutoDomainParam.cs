@@ -1,6 +1,7 @@
 using System;
 using System.Text.Json.Serialization;
 using System.Diagnostics.CodeAnalysis;
+using BetterGenshinImpact.GameTask.Common.Combat;
 using BetterGenshinImpact.GameTask.Common.Resin;
 using BetterGenshinImpact.GameTask.AutoFight.Strategy;
 using System.Collections.Generic;
@@ -16,7 +17,7 @@ namespace BetterGenshinImpact.GameTask.AutoDomain;
 /// <summary>
 /// 自动秘境任务参数。也是 JS 宿主类型，现有构造函数与属性是社区脚本的对外合同，只允许新增。
 /// </summary>
-public class AutoDomainParam : BaseTaskParam<AutoDomainTask>
+public class AutoDomainParam : BaseTaskParam
 {
     /// <summary>参数独立持有的树脂设置，默认值来自任务能力。</summary>
     private ResinUsage _resinUsage = ResinCapabilities.Domain.Defaults;
@@ -65,10 +66,33 @@ public class AutoDomainParam : BaseTaskParam<AutoDomainTask>
     [JsonIgnore]
     public int DomainRoundNum { get; set; }
 
-    public string CombatStrategyPath { get; set; }
+    /// <summary>战斗设置的存储字段。</summary>
+    private CombatSetup _combat = new();
+
+    /// <summary>本次使用的队伍、战斗策略和打法；JSON null 回退为当前队伍加自动选择策略。</summary>
+    [AllowNull]
+    public CombatSetup Combat
+    {
+        get => _combat;
+        set => _combat = value ?? new CombatSetup();
+    }
+
+    /// <summary>JS 兼容属性，读写战斗设置中的策略，不参与参数 JSON。</summary>
+    [JsonIgnore]
+    public string CombatStrategyPath
+    {
+        get => CombatStrategyResolver.Parse(Combat.Strategy).Path;
+        set => Combat = Combat with { Strategy = value };
+    }
 
     // 刷副本使用的队伍名称
-    public string PartyName { get; set; } = string.Empty;
+    /// <summary>JS 兼容属性，读写战斗设置中的队伍名，不参与参数 JSON。</summary>
+    [JsonIgnore]
+    public string PartyName
+    {
+        get => Combat.PartyName;
+        set => Combat = Combat with { PartyName = value };
+    }
 
     // 需要刷取的副本名称
     public string DomainName { get; set; } = string.Empty;
@@ -243,6 +267,18 @@ public class AutoDomainParam : BaseTaskParam<AutoDomainTask>
     public string TrainingGuideFallbackSundaySelectedValue { get; set; } = string.Empty;
 
     /// <summary>
+    /// 体力计划盛材移涌期间领取双倍的精通或炼武秘境；空字符串表示跟随培养计划（按提升指南选择秘境）。
+    /// 只在体力计划中生效，普通自动秘境不读取。
+    /// </summary>
+    public string MaterialOverflowDomainName { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 体力计划祝圣移涌期间领取双倍的祝圣秘境；空字符串表示跟随培养计划（提升指南中养成角色推荐圣遗物所在的秘境）。
+    /// 只在体力计划中生效，普通自动秘境不读取。
+    /// </summary>
+    public string BlessingOverflowDomainName { get; set; } = string.Empty;
+
+    /// <summary>
     /// 本次运行是否需要识别奖励：常规奖励识别、材料目标或培养计划奖励识别任一需要即识别。
     /// </summary>
     /// <returns>需要识别奖励时返回 true。</returns>
@@ -251,7 +287,7 @@ public class AutoDomainParam : BaseTaskParam<AutoDomainTask>
         (DomainName == AutoDomainTask.TrainingGuideOption &&
          TrainingGuideCalculateRunsEnabled && TrainingGuideRewardRecognitionEnabled);
 
-    public AutoDomainParam(int domainRoundNum, string path) : base(null, null)
+    public AutoDomainParam(int domainRoundNum, string path) : base(null)
     {
         DomainRoundNum = domainRoundNum;
         if (domainRoundNum == 0)
@@ -259,12 +295,12 @@ public class AutoDomainParam : BaseTaskParam<AutoDomainTask>
             DomainRoundNum = 9999;
         }
 
-        CombatStrategyPath = path;
+        Combat = CombatSetup.FromAutoFightConfig(null, path, Config.AutoFightConfig);
         SetDefault();
     }
 
     /// <summary>为 Pulonia 创建不读取全局业务配置的参数，全部配置由运行快照填充。</summary>
-    internal AutoDomainParam(string path) : base(null, null)
+    internal AutoDomainParam(string path) : base(null)
     {
         DomainRoundNum = 9999;
         CombatStrategyPath = path;
@@ -312,7 +348,7 @@ public class AutoDomainParam : BaseTaskParam<AutoDomainTask>
         TrainingGuideFallbackSundaySelectedValue = config.TrainingGuideFallbackSundaySelectedValue;
     }
 
-    public AutoDomainParam(int domainRoundNum = 0) : base(null, null)
+    public AutoDomainParam(int domainRoundNum = 0) : base(null)
     {
         DomainRoundNum = domainRoundNum;
         if (domainRoundNum == 0)
@@ -320,7 +356,7 @@ public class AutoDomainParam : BaseTaskParam<AutoDomainTask>
             DomainRoundNum = 9999;
         }
 
-        CombatStrategyPath = SetCombatStrategyPath();
+        Combat = CombatSetup.FromAutoFightConfig(null, null, Config.AutoFightConfig);
         SetDefault();
     }
 

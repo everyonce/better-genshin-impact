@@ -3,26 +3,30 @@ using BetterGenshinImpact.Pulonia.Executors;
 using BetterGenshinImpact.Pulonia.Models;
 using BetterGenshinImpact.Pulonia.Services;
 using BetterGenshinImpact.Service;
-using BetterGenshinImpact.ViewModel.Pages.Pulonia;
+using BetterGenshinImpact.Service.Instance;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.UnitTest.Pulonia;
 
-/// <summary>账号目录、绑定、快照和实际 UID 账本隔离回归，不启动程序或游戏。</summary>
+/// <summary>账号目录、实例键、快照和账号进度隔离回归，不启动程序或游戏。</summary>
 public sealed class PuloniaGenshinAccountTests : IDisposable
 {
     /// <summary>本测试独占的目录，不接触用户真实账号与凭据。</summary>
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "bgi-" + BetterGenshinImpact.Helpers.ShortId.Create(null, 8));
 
-    /// <summary>首次使用无需目录文件，默认账号不会包含目标 UID 或登录凭据。</summary>
-    [Fact] public async Task DefaultAccountNeedsNoConfiguration()
+    /// <summary>首次读取时建立并落盘只含“我的账号”的目录，再次读取得到同一个账号。</summary>
+    [Fact] public async Task FirstLoadCreatesMyAccount()
     {
         using var store = new PuloniaTaskStore(_directory);
-        var settings = await store.LoadAccountSettingsAsync();
-        var account = Assert.Single(settings.Accounts);
-        Assert.True(account.IsDefault); Assert.Null(account.Uid); Assert.Null(account.CredentialReference);
-        Assert.False(settings.MultiAccountEnabled); Assert.False(Directory.Exists(_directory));
+        var first = await store.LoadAccountSettingsAsync();
+        var account = Assert.Single(first.Accounts);
+        Assert.Equal(PuloniaGenshinAccountProfile.MyAccountName, account.Name);
+        Assert.Null(account.Uid);
+        Assert.Equal(0, first.Revision);
+        Assert.Equal(PuloniaGenshinAccountSettings.CurrentSchemaVersion, first.SchemaVersion);
+        Assert.True(File.Exists(Path.Combine(_directory, "accounts.json")));
+        Assert.Equal(account.Id, Assert.Single((await store.LoadAccountSettingsAsync()).Accounts).Id);
     }
 
     /// <summary>目录保存检查修订冲突，失败时保留已保存资料并使用无 BOM 编码。</summary>
@@ -32,7 +36,6 @@ public sealed class PuloniaGenshinAccountTests : IDisposable
         var old = await store.LoadAccountSettingsAsync();
         var current = await store.LoadAccountSettingsAsync();
         current.Accounts.Add(new() { Name = "账号甲", Uid = "100000001" });
-        current.MultiAccountEnabled = true;
         var saved = await store.SaveAccountSettingsAsync(current);
         Assert.Equal(1, saved.Revision);
         await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAccountSettingsAsync(old));
@@ -42,82 +45,147 @@ public sealed class PuloniaGenshinAccountTests : IDisposable
         await Assert.ThrowsAnyAsync<Exception>(() => store.LoadAccountSettingsAsync());
     }
 
-    /// <summary>拒绝重复 UID 及污染默认账号，防止选择不同资料却共用错误登录目标。</summary>
-    [Fact] public void InvalidAccountIdentityIsRejected()
+    /// <summary>旧格式（无 schema_version、带 multi_account_enabled）不再被正式读取放行。</summary>
+    [Fact] public async Task LegacyAccountDirectoryIsRejectedByStrictRead()
     {
-        var settings = new PuloniaGenshinAccountSettings();
-        settings.Accounts.Add(new() { Uid = "100000001" }); settings.Accounts.Add(new() { Uid = "100000001" });
-        Assert.Throws<InvalidOperationException>(() => PuloniaTaskStore.ValidateAccountSettings(settings));
-        settings = new(); settings.Accounts[0].Uid = "100000001";
-        Assert.Throws<InvalidOperationException>(() => PuloniaTaskStore.ValidateAccountSettings(settings));
+        Directory.CreateDirectory(_directory);
+        await File.WriteAllTextAsync(Path.Combine(_directory, "accounts.json"),
+            """{"revision":1,"multi_account_enabled":false,"accounts":[{"id":"default","name":"默认账号","uid":null,"login_mode":0,"image_path":null,"list_text":"","credential_reference":null}]}""");
+        using var store = new PuloniaTaskStore(_directory);
+        await Assert.ThrowsAnyAsync<Exception>(() => store.LoadAccountSettingsAsync());
+    }
+
+    /// <summary>账号目录规则：名称必填且不重复、UID 不重复且完整、最多一个账号没有 UID、至少一个账号。</summary>
+    [Fact] public void AccountDirectoryRulesAreEnforced()
+    {
+        // 合法：一个没有 UID 的“我的账号”加一个有 UID 的账号
+        var valid = PuloniaGenshinAccountSettings.CreateInitial(PuloniaTaskServerTimeZone.UtcPlus8);
+        valid.Accounts.Add(new() { Name = "小号", Uid = "100000001", ServerTimeZone = PuloniaTaskServerTimeZone.Europe });
+        PuloniaTaskStore.ValidateAccountSettings(valid);
+
+        // 名称重复（忽略首尾空白）
+        var duplicateName = PuloniaGenshinAccountSettings.CreateInitial(PuloniaTaskServerTimeZone.UtcPlus8);
+        duplicateName.Accounts.Add(new() { Name = " 我的账号 ", Uid = "100000001" });
+        Assert.Contains("重复", Assert.Throws<InvalidOperationException>(() => PuloniaTaskStore.ValidateAccountSettings(duplicateName)).Message);
+
+        // UID 重复
+        var duplicateUid = PuloniaGenshinAccountSettings.CreateInitial(PuloniaTaskServerTimeZone.UtcPlus8);
+        duplicateUid.Accounts.Add(new() { Name = "甲", Uid = "100000001" });
+        duplicateUid.Accounts.Add(new() { Name = "乙", Uid = "100000001" });
+        Assert.Contains("100000001", Assert.Throws<InvalidOperationException>(() => PuloniaTaskStore.ValidateAccountSettings(duplicateUid)).Message);
+
+        // 两个账号都没有 UID
+        var twoWithoutUid = PuloniaGenshinAccountSettings.CreateInitial(PuloniaTaskServerTimeZone.UtcPlus8);
+        twoWithoutUid.Accounts.Add(new() { Name = "新账号" });
+        Assert.Contains("最多一个账号", Assert.Throws<InvalidOperationException>(() => PuloniaTaskStore.ValidateAccountSettings(twoWithoutUid)).Message);
+
+        // UID 不完整、名称为空、空目录
+        var shortUid = PuloniaGenshinAccountSettings.CreateInitial(PuloniaTaskServerTimeZone.UtcPlus8);
+        shortUid.Accounts.Add(new() { Name = "甲", Uid = "123" });
+        Assert.Throws<InvalidOperationException>(() => PuloniaTaskStore.ValidateAccountSettings(shortUid));
+        var emptyName = new PuloniaGenshinAccountSettings { Accounts = [new() { Name = " ", Uid = "100000001" }] };
+        Assert.Throws<InvalidOperationException>(() => PuloniaTaskStore.ValidateAccountSettings(emptyName));
+        Assert.Throws<InvalidOperationException>(() => PuloniaTaskStore.ValidateAccountSettings(new PuloniaGenshinAccountSettings()));
+    }
+
+    /// <summary>添加账号的默认服务器时区按通用配置映射：+8、+1、-5 分别对应三个服务器，其他偏移按 UTC+8。</summary>
+    [Theory]
+    [InlineData(8, PuloniaTaskServerTimeZone.UtcPlus8)]
+    [InlineData(1, PuloniaTaskServerTimeZone.Europe)]
+    [InlineData(-5, PuloniaTaskServerTimeZone.America)]
+    [InlineData(9, PuloniaTaskServerTimeZone.UtcPlus8)]
+    public void ServerTimeZoneFollowsGeneralConfig(int hours, PuloniaTaskServerTimeZone expected)
+        => Assert.Equal(expected, PuloniaServerTime.ToServerTimeZone(TimeSpan.FromHours(hours)));
+
+    /// <summary>实例键与实例目录名：主实例、桌面分身、云原神（小写实例名），目录名把冒号换成短横线。</summary>
+    [Fact] public void InstanceKeysMapToDirectories()
+    {
+        Assert.Equal("primary", PuloniaInstanceKeyProvider.GetInstanceKey(BetterGiInstanceType.Primary, null));
+        Assert.Equal("child_session", PuloniaInstanceKeyProvider.GetInstanceKey(BetterGiInstanceType.ChildSession, null));
+        Assert.Equal("webview:小号a", PuloniaInstanceKeyProvider.GetInstanceKey(BetterGiInstanceType.WebView, "小号A"));
+        Assert.Equal("primary", PuloniaInstanceKey.ToDirectoryName("primary"));
+        Assert.Equal("child_session", PuloniaInstanceKey.ToDirectoryName("child_session"));
+        Assert.Equal("webview-小号a", PuloniaInstanceKey.ToDirectoryName("webview:小号a"));
+        Assert.Equal("云原神", PuloniaInstanceKey.DescribeDirectory("webview-小号a"));
+        // 运行记录的执行实例按实例键显示
+        Assert.Equal("本机", PuloniaInstanceKey.Describe("primary"));
+        Assert.Equal("桌面分身", PuloniaInstanceKey.Describe("child_session"));
+        Assert.Equal("云原神", PuloniaInstanceKey.Describe("webview:小号a"));
+        foreach (var invalid in new[] { "", "webview:", "webview:A", "webview:a/b", "child_session:3", "other" })
+            Assert.Throws<PuloniaTaskValidationException>(() => PuloniaInstanceKey.Validate(invalid));
     }
 
     /// <summary>
-    /// 切换到指定账号时按核验 UID 隔离：同 UID 的不同资料共享采集 CD，不同 UID 完全隔离；
-    /// 未切换账号时不论资料 ID 都使用默认身份，已有账本键格式不变。
+    /// 完成记录与首领领奖次数按账号存放：一个账号的记录不影响另一个账号；删除账号时在保存目录后删除它的进度目录，
+    /// 其他账号的进度保留。
     /// </summary>
-    [Fact] public void VerifiedUidControlsCooldownRatherThanProfileId()
-    {
-        var policy = PuloniaCollectionCooldown.Resolve(Path.Combine(_directory, "落落莓", "A.json"), null, new JObject());
-        var second = new PuloniaTaskRequest { AccountId = "profile_b" };
-        var now = DateTimeOffset.UtcNow;
-        var entry = new PuloniaTaskLedgerEntry
-        {
-            EffectKey = PuloniaCollectionCooldown.GetEffectKey(policy),
-            ScopeKey = PuloniaCollectionCooldown.BuildScopeKey("100000001"),
-            OccurredAt = now, NextEligibleAt = now.AddHours(46)
-        };
-        Assert.False(PuloniaCollectionCooldown.Evaluate(policy, second, [entry], now.AddHours(1), out _, "100000001").IsAllowed);
-        Assert.True(PuloniaCollectionCooldown.Evaluate(policy, second, [entry], now.AddHours(1), out _, "100000002").IsAllowed);
-        // 未切换账号（默认账号或没有账号准备）的运行不受指定账号记录影响
-        Assert.True(PuloniaCollectionCooldown.Evaluate(policy, second, [entry], now.AddHours(1), out _).IsAllowed);
-        Assert.Equal("cn/world/100000001", entry.ScopeKey);
-        Assert.Equal("cn/world/default", PuloniaCollectionCooldown.BuildScopeKey());
-    }
-
-    /// <summary>
-    /// 只有快照固定了非默认账号时才算“切换账号”：一条龙默认账号与普通计划一样使用默认作用域，
-    /// 同一真实账号在两者之间共享采集 CD。
-    /// </summary>
-    [Fact] public async Task OnlySpecificAccountSnapshotsUseVerifiedUidScope()
+    [Fact] public async Task AccountProgressIsIsolatedAndDeletedWithAccount()
     {
         using var store = new PuloniaTaskStore(_directory);
-        var registry = new PuloniaCSharpTaskRegistry();
-        var plan = new PuloniaTaskPlan { Name = "作用域", RootTask = new() { Children = [new() { Name = "计算", TaskType = "csharp",
-            Parameters = new JObject { ["operation"] = "sample.sum" } }] } };
-        var snapshot = await new PuloniaTaskBuilder(store).BuildAsync(plan, new PuloniaTaskBuildOptions
-            { Definitions = new PuloniaCSharpTaskExecutor(registry).Definitions.ToList() });
+        var accounts = new PuloniaAccountService(store, new PuloniaInstanceKeyProvider(PuloniaInstanceKey.Primary));
+        var settings = await accounts.LoadAccountsAsync();
+        var my = settings.Accounts[0];
+        var alt = new PuloniaGenshinAccountProfile { Name = "小号", Uid = "100000002" };
+        settings.Accounts.Add(alt);
+        settings = (await accounts.SaveAccountsAsync(settings, Credentials())).Settings;
+        var rule = PuloniaRouteCooldown.Resolve(Path.Combine(_directory, "落落莓", "A.json"), null, new JObject());
+        var now = DateTimeOffset.UtcNow;
+        var completion = new PuloniaRouteCompletion
+        {
+            Route = rule.FileIdentity, CompletedAt = now, RunId = PuloniaId.NewRunId(DateTimeOffset.Now), TaskAddress = "plan/task",
+            Attempt = 1, Instance = PuloniaInstanceKey.Primary, Rule = PuloniaRouteCompletionRule.From(rule)
+        };
+        Assert.True(await accounts.RecordRouteCompletionAsync(alt.Id, completion));
+        await accounts.IncrementBossRewardCountAsync(alt.Id, "plan", "task", "");
 
-        Assert.False(PuloniaTaskService.IsSwitchedAccount(snapshot));
-        Assert.False(PuloniaTaskService.IsSwitchedAccount(snapshot.WithGenshinAccount(PuloniaGenshinAccountProfile.CreateDefault())));
-        Assert.True(PuloniaTaskService.IsSwitchedAccount(snapshot.WithGenshinAccount(
-            new PuloniaGenshinAccountProfile { Name = "账号甲", Uid = "100000001" })));
+        // 1. 只有写入的账号按 CD 跳过；另一个账号没有记录
+        Assert.True(Status(alt.Id).IsSkipped);
+        Assert.False(Status(my.Id).IsSkipped);
+        Assert.Equal(0, await accounts.GetBossRewardCountAsync(my.Id, "plan", "task", ""));
+        Assert.True(Directory.Exists(Path.Combine(_directory, "accounts", alt.Id)));
+
+        // 2. 删除账号：进度目录随账号一起删除
+        settings.Accounts.RemoveAll(account => account.Id == alt.Id);
+        await accounts.SaveAccountsAsync(settings, Credentials());
+        Assert.False(Directory.Exists(Path.Combine(_directory, "accounts", alt.Id)));
+        Assert.Empty(await accounts.ListRouteCompletionsAsync(alt.Id));
+
+        PuloniaRouteCooldownStatus Status(string accountId) => PuloniaRouteCooldown.GetStatus(rule,
+            accounts.GetRouteCompletionIndexAsync(accountId).GetAwaiter().GetResult().Find(rule.FileIdentity),
+            now.AddHours(1), PuloniaServerTime.GetUtcOffsetMinutes(PuloniaTaskServerTimeZone.UtcPlus8));
     }
 
-    /// <summary>纯一条龙固定账号资料但不初始化游戏，后续编辑不污染快照。</summary>
+    /// <summary>
+    /// 指明账号时快照在准备时固定账号资料，后续编辑不污染快照；
+    /// 纯计算运行不核验账号，也不触碰游戏。指明的账号不存在时拒绝准备。
+    /// </summary>
     [Fact] public async Task PurePlanFreezesAccountWithoutTouchingGame()
     {
         using var store = new PuloniaTaskStore(_directory);
         var settings = await store.LoadAccountSettingsAsync();
         var account = new PuloniaGenshinAccountProfile { Name = "账号甲", Uid = "100000001" };
         settings.Accounts.Add(account); settings = await store.SaveAccountSettingsAsync(settings);
-        var registry = new PuloniaCSharpTaskRegistry();
+        var registry = new PuloniaTestTaskRegistry();
         registry.Register("test.identity", (_, _, _) => Task.FromResult(PuloniaTaskOutcome.Success("纯计算完成")));
         var switcher = new UnexpectedGameSwitcher();
-        await using var service = new PuloniaTaskService(store, new(store), [new PuloniaCSharpTaskExecutor(registry)],
+        await using var service = new PuloniaTaskService(store, new(store), [new PuloniaTestTaskExecutor(registry)],
             new PuloniaGameTaskCoordinator(null!), new TaskStopService(NullLogger<TaskStopService>.Instance), accountSwitcher: switcher);
-        var plan = await store.SavePlanAsync(new PuloniaTaskPlan { Purpose = PuloniaTaskPlanPurpose.OneDragon, Name = "纯计算",
-            Accounts = [new() { AccountId = account.Id }], RootTask = new() { Children = [new() { Name = "计算", TaskType = "csharp",
+        var plan = await store.SavePlanAsync(new PuloniaTaskPlan { Name = "纯计算",
+            RootTask = new() { Children = [new() { Name = "计算", TaskType = PuloniaTestTaskExecutor.TaskType,
                 Parameters = new JObject { ["operation"] = "test.identity" } }] } });
-        var requestId = await service.EnqueueAsync(new() { PlanId = plan.Id });
+        var requestId = await service.EnqueueAsync(new() { PlanId = plan.Id }, new PuloniaRunContext { AccountId = account.Id });
         settings.Accounts.Single(a => a.Id == account.Id).Uid = "100000002";
-        await store.SaveAccountSettingsAsync(settings);
+        settings = await store.SaveAccountSettingsAsync(settings);
         var run = await service.WaitForCompletionAsync(requestId).WaitAsync(TimeSpan.FromSeconds(15));
         Assert.Equal(PuloniaTaskRunStatus.Succeeded, run.Status); Assert.Null(run.VerifiedUid);
         var snapshot = PuloniaTaskJson.ReadSnapshot(run.SnapshotJson);
+        Assert.Equal(account.Id, snapshot.AccountId);
         Assert.Equal("100000001", PuloniaTaskJson.Read<PuloniaGenshinAccountProfile>(snapshot.GenshinAccountJson!).Uid);
+        // 不含游戏节点的运行仍归在指明的账号名下，但不核验
         Assert.Equal(account.Id, run.AccountId); Assert.Equal(0, switcher.Calls);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.EnqueueAsync(new() { PlanId = plan.Id, AccountId = "other" }));
+
+        // 指明的账号不存在时，准备阶段直接拒绝
+        await Assert.ThrowsAsync<PuloniaTaskValidationException>(() => service.EnqueueAsync(new() { PlanId = plan.Id }, new PuloniaRunContext { AccountId = "acc_missing" }));
     }
 
     /// <summary>账号图片每次都新建可读文件名，不覆盖旧图片，旧快照引用的内容保持不变。</summary>
@@ -178,7 +246,7 @@ public sealed class PuloniaGenshinAccountTests : IDisposable
         var imageOnly = new PuloniaGenshinAccountProfile { Name = "图片账号", Uid = "100000002", LoginMode = PuloniaGenshinAccountLoginMode.Image };
         current.Accounts.Add(imageOnly);
         await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAccountSettingsAsync(current, Credentials(imageOnly.Id, "user", "secret")));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAccountSettingsAsync(current, Credentials(PuloniaGenshinAccountProfile.DefaultId, "user", "secret")));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAccountSettingsAsync(current, Credentials("acc_missing", "user", "secret")));
         Assert.Equal(0, vault.Writes); Assert.Empty(vault.Items);
         Assert.Single((await store.LoadAccountSettingsAsync()).Accounts);
     }
@@ -226,17 +294,6 @@ public sealed class PuloniaGenshinAccountTests : IDisposable
         Assert.Null(retry.CredentialError); Assert.Single(vault.Items);
     }
 
-    /// <summary>一条龙触发器不能单独覆盖配置绑定，普通计划仍保留原账号资料选择。</summary>
-    [Fact] public void TriggerUsesOneDragonAccountBinding()
-    {
-        var plan = new PuloniaTaskPlan { Purpose = PuloniaTaskPlanPurpose.OneDragon, Accounts = [new() { AccountId = "account_a" }] };
-        var editor = new PuloniaTaskTriggerEditorViewModel(new() { AccountId = "account_a" }, plan);
-        Assert.False(editor.CanSelectAccount); Assert.Null(editor.CreateTrigger().AccountId);
-        Assert.Equal("account_a", PuloniaTaskService.ResolveOneDragonAccountId(plan));
-        plan.Accounts.Add(new() { AccountId = "account_b" });
-        Assert.Throws<InvalidOperationException>(() => PuloniaTaskService.ResolveOneDragonAccountId(plan));
-    }
-
     /// <summary>OCR 选择只规范化空白和掩码，不以任意相似文字放行。</summary>
     [Theory]
     [InlineData("123******45", "123******45", true)]
@@ -249,6 +306,9 @@ public sealed class PuloniaGenshinAccountTests : IDisposable
     /// <summary>建立只含一个账号的凭据草稿。</summary>
     private static Dictionary<string, (string UserName, string Password)> Credentials(string accountId, string userName, string password)
         => new() { [accountId] = (userName, password) };
+
+    /// <summary>不填写任何凭据的空草稿。</summary>
+    private static Dictionary<string, (string UserName, string Password)> Credentials() => new();
 
     /// <summary>内存凭据库，记录写入与删除，测试不接触用户真实的 Windows 凭据。</summary>
     private sealed class MemoryCredentialVault : IPuloniaCredentialVault
@@ -282,6 +342,9 @@ public sealed class PuloniaGenshinAccountTests : IDisposable
         /// <inheritdoc />
         public Task VerifyAsync(GameRuntime runtime, string expectedUid, CancellationToken ct)
         { Calls++; throw new InvalidOperationException("纯任务不能核验游戏"); }
+        /// <inheritdoc />
+        public Task<string?> TryReadUidAsync(GameRuntime runtime, IReadOnlyCollection<string> knownUids, CancellationToken ct)
+        { Calls++; throw new InvalidOperationException("纯任务不能读取 UID"); }
         /// <inheritdoc />
         public Task<(string Uid, string ImagePath)> CaptureCurrentAccountAsync(GameRuntime runtime, string accountId, CancellationToken ct)
         { Calls++; throw new InvalidOperationException("纯任务不能采集账号"); }

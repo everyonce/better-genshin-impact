@@ -56,14 +56,212 @@ function gridFrame(id,time,angle,state='ambiguous'){
         Object.assign(o.hud.enemyBarObservation,{acceptedCount:1,candidateCount:1,reason:'outdoor_bar_candidates'});}
     return o;
 }
-function gridRun(before,stationary,after,req=grid){
+function gridRun(before,stationary,after,req=grid,driverDelay=0){
     let t=before.timestamp,updates=Array.isArray(stationary)?stationary:[stationary,after],inputs=[];
-    const api={now:()=>t,rotate:async(dx,guard)=>{guard();inputs.push(dx);},
-        resetGateView:async(o,guard)=>{guard();inputs.push('reset');},
-        lowerCityView:async(o,guard)=>{guard();inputs.push('lower');},sleep:async ms=>{t+=ms;}};
+    const api={now:()=>t,rotate:async(dx,guard)=>{t+=driverDelay;guard();inputs.push(dx);},
+        resetCamera:async(o,guard,street)=>{t+=driverDelay;guard();inputs.push(street==='gate'?'reset':'center');},
+        lowerCityView:async(o,guard)=>{t+=driverDelay;guard();inputs.push('lower');},sleep:async ms=>{t+=ms;}};
     return {inputs,result:mission.runQuestStep(req.step,before,api,async()=>{
         const next=updates.shift();t=Math.max(t,next.timestamp);return next;},req)};
 }
+// Measured after saying goodbye. Pitching down exposed red roof tiles
+// around the edge of the screen, where combat markers can also appear.
+function guildRoof(id, time, angle=158.5, state='ambiguous'){
+    const o=gridFrame(id,time,angle,state);
+    Object.assign(o.map,{x:-914.16,y:2233.36});
+    o.hud.interact=true;
+    o.ocr.push({text:'F',x:1094,y:518,height:42},{text:'Katheryne',x:1211,y:519,height:43});
+    if(state==='ambiguous'){
+        o.hud.enemyBarDiagnostic.fieldCandidates=[
+            {x:488,y:600.5,width:8,height:7,rectangularity:0},
+            {x:465.5,y:626,width:7,height:6,rectangularity:.48}
+        ];
+        o.hud.enemyBarObservation.candidateCount=2;
+    }
+    return o;
+}
+const guildExit={...grid,waypoints:[{map:'Teyvat',x:-920,y:2237}],lookTowardGuildExit:true};
+
+test('use the second Guild look to face the street',async()=>{
+    const valid=r=>!engine.validate(r,'street',57,{},1000);
+    assert(valid(guildExit));
+    assert(!valid({...guildExit,lookTowardGuildExit:'yes'}));
+    assert(!valid({...guildExit,lowerReturnView:true}));
+    assert(!valid({...request,lookTowardGuildExit:true}));
+
+    for(const state of ['clear','threat','ambiguous']){
+        const post=guildRoof(60,1650,230,state);
+        const run=gridRun(guildRoof(58,1000),guildRoof(59,1180),post,guildExit);
+        const result=await run.result;
+        assert.deepEqual(run.inputs,[750]);
+        assert.equal(result.turnedTowardGuildExit,true);
+        assert.equal(result.measuredClear,state==='clear');
+        assert.equal(!!result.awaitSettledView,state==='ambiguous');
+    }
+    // An unchanged bearing on an otherwise clear image proves no turn.
+    const still=guildRoof(60,1650,158.5,'clear');
+    const {result}=gridRun(guildRoof(58,1000),guildRoof(59,1180),still,guildExit);
+    assert.equal((await result).measuredClear,false);
+    assert.equal((await result).turnedTowardGuildExit,false);
+
+    // At sunset the request was sent for an obscured view. Both native
+    // checks were clear, then the same roof returned on the very next frame.
+    // Finish the requested look whether or not the fleck flickers.
+    for (const first of ['clear','ambiguous']) {
+        for (const second of ['clear','ambiguous']) {
+            const run=gridRun(guildRoof(58,1000,87,first),guildRoof(59,1180,87,second),
+                guildRoof(60,1650,14,'ambiguous'),guildExit);
+            const result=await run.result;
+            assert.equal(run.inputs.length,1);
+            assert(run.inputs[0]<0);
+            assert.equal(result.turnedTowardGuildExit,true);
+            assert.equal(result.measuredClear,false);
+        }
+    }
+    for (const changedView of [0,1]) {
+        for (const change of [
+            f=>f.hud.hostileDirectionArrow={},
+            f=>f.map.y+=5,
+            f=>f.ocr.pop(),
+            f=>f.hud.health.current--,
+            f=>f.hud.enemyBarObservation.state='threat'
+        ]) {
+            const pair=[guildRoof(58,1000,87,'clear'),guildRoof(59,1180,87,'clear')];
+            change(pair[changedView]);
+            const refused=gridRun(...pair,null,guildExit);
+            await assert.rejects(refused.result);
+            assert.deepEqual(refused.inputs,[]);
+        }
+    }
+});
+
+test('look across the street when looking down at the exit still shows the canopy',async()=>{
+    const across={...grid,waypoints:guildExit.waypoints,lookAcrossGuildStreet:true};
+    const valid=r=>!engine.validate(r,'street',57,{},1000);
+    assert(valid(across));
+    for(const other of ['lowerReturnView','lookTowardGuildExit'])assert(!valid({...across,[other]:true}));
+    assert(!valid({...across,lookAcrossGuildStreet:'yes'}));
+
+    for(const state of ['clear','threat','ambiguous']){
+        for(const heading of [260,326]){
+            const post=guildRoof(60,1650,heading,state);
+            const run=gridRun(guildRoof(58,1000,326),guildRoof(59,1180,326),post,across);
+            const result=await run.result,turned=heading===260;
+            assert.equal(run.inputs.length,1);
+            assert(run.inputs[0]<-650&&run.inputs[0]>=-750);
+            assert.equal(result.turnedAcrossGuildStreet,turned);
+            assert.equal(result.measuredClear,turned&&state==='clear');
+            assert.equal(Boolean(result.awaitSettledView),turned&&state==='ambiguous');
+        }
+    }
+    const wrongWay=gridRun(guildRoof(58,1000),guildRoof(59,1180),null,across);
+    await assert.rejects(wrongWay.result);
+    assert.deepEqual(wrongWay.inputs,[]);
+});
+
+
+test('verify the roof seam in both views of Katheryne',()=>verifyGuildWindow({orangePixels:2793}));
+test('look past the awning after the walk to Katheryne is complete',async()=>{
+    const counter={map:'Teyvat',x:-913.51,y:2232.67};
+    const req={...grid,waypoints:[counter],talkTo:'Katheryne'};
+    assert.equal(engine.validate(req,'street',57,{},1000),null);
+    assert.notEqual(engine.validate({...req,talkTo:'Flora'},'street',57,{},1000),null);
+
+    function views(){
+        return [58,59,60].map((id,i)=>{
+            const o=guildRoof(id,[1100,1400,2100][i],164.5,i<2?'ambiguous':'clear');
+            Object.assign(o.map,{x:-914.79,y:2232.99});
+            if(i<2){
+                // Red embroidery on the banner to the left of the F prompt.
+                o.hud.enemyBarDiagnostic.fieldCandidates=[
+                    {x:480.5,y:462,width:5,height:4,rectangularity:1/24}
+                ];
+                o.hud.enemyBarObservation.candidateCount=1;
+            }
+            return o;
+        });
+    }
+    const good=gridRun(...views(),req);
+    assert.equal((await good.result).measuredClear,true);
+    assert.deepEqual(good.inputs,['lower']);
+
+    for(const view of [0,1]){
+        const images=views();
+        images[view].ocr.find(r=>r.text==='Katheryne').y+=30;
+        const bad=gridRun(...images,req);
+        await assert.rejects(bad.result,/no longer selected/);
+        assert.deepEqual(bad.inputs,[]);
+    }
+});
+
+test('verify the tent fringe in both views of Katheryne',()=>verifyGuildWindow({
+    orangePixels:2258,fringe:{orangeCenterPixels:225,redPixels:739,unmatchedPixels:0}
+}));
+
+async function verifyGuildWindow(material){
+    const across={...grid,waypoints:guildExit.waypoints,lookAcrossGuildStreet:true};
+    function frame(id,t,yaw=326){
+        const f=guildRoof(id,t,yaw);
+        f.hud.enemyBarDiagnostic.fieldCandidates[0]={
+            x:1452,y:476,width:14,height:14,rectangularity:.1,
+            guildRoof:{session:f.session,frameId:id,capturedAt:f.hud.captureStamp.capturedAt,
+                left:1424,top:452,width:57,height:49,...structuredClone(material)}
+        };
+        return f;
+    }
+    const pass=gridRun(frame(58,1000),frame(59,1180),frame(60,1650,260),across);
+    const look=await pass.result;
+    assert.equal(look.turnedAcrossGuildStreet,true);
+    assert.equal(look.measuredClear,false);
+    assert.equal(look.awaitSettledView,true);
+    assert.equal(pass.inputs.length,1);
+    const changes=[
+        f=>f.hud.hostileDirectionArrow={},
+        f=>f.ocr.pop(),
+        f=>f.map.x-=20,
+        (_,c)=>Object.assign(c,{width:40,height:5,rectangularity:.9}),
+        (_,c)=>delete c.guildRoof,
+        (_,c)=>c.guildRoof.orangePixels=material.fringe?1390:2792,
+        (_,c)=>c.guildRoof.session+=1,
+        (_,c)=>c.guildRoof.frameId--,
+        (_,c)=>c.guildRoof.capturedAt--,
+        (_,c)=>c.guildRoof.width--,
+        (_,c)=>c.guildRoof.left--
+    ];
+    if(material.fringe)changes.push(
+        (_,c)=>c.guildRoof.fringe.redPixels=2500,
+        (_,c)=>c.guildRoof.fringe.redPixels=0,
+        (_,c)=>c.guildRoof.fringe.unmatchedPixels++,
+        (_,c)=>c.guildRoof.fringe.orangeCenterPixels--
+    );
+    for(const change of changes){
+        for(const index of [0,1]){
+            const pair=[frame(58,1000),frame(59,1180)],f=pair[index];
+            change(f,f.hud.enemyBarDiagnostic.fieldCandidates[0]);
+            const denied=gridRun(...pair,null,across);
+            await assert.rejects(denied.result);
+            assert.deepEqual(denied.inputs,[]);
+        }
+    }
+}
+
+test('stop before turning at the Guild if the scene changes',async()=>{
+    for(const change of [
+        o=>o.map.y+=50,
+        o=>o.ocr.pop(),
+        o=>o.hud.enemyBarDiagnostic.fieldCandidates[0]={x:466,y:540,width:14,height:9,rectangularity:.3},
+        o=>o.hud.enemyBarDiagnostic.fieldCandidates[0]={x:960,y:400,width:36,height:6,rectangularity:.91}
+    ]){
+        for(const secondFrame of [true,false]){
+            const first=guildRoof(58,1000),second=guildRoof(59,1180);
+            change(secondFrame?second:first);
+            const run=gridRun(first,second,null,guildExit);
+            await assert.rejects(run.result);
+            assert.deepEqual(run.inputs,[]);
+        }
+    }
+});
+
 test('coming off the bridge, wait for an empty tracker after a letter flickers',async()=>{
     const req={...grid,waypoints:[{map:'Teyvat',x:-925.9,y:2233.1}]};
     function crossing(change){
@@ -114,6 +312,336 @@ test('take a lower view on the way out of camp even if the skyline flickers clea
         assert.deepEqual(refuse.inputs,[]);
     }
 });
+test('look down the camp road when the sun catches Mondstadt’s spires',async()=>{
+    const req={...grid,deadlineMs:5000,lowerReturnView:true,
+        waypoints:[{map:'Teyvat',x:-1148,y:2193}]};
+
+    // The two field candidates, after discarding non-field HUD regions,
+    // from each of two stationary views in the evening light.
+    const onSpires=[
+        [{"x":1565,"y":163.5,"width":2,"height":9,"rectangularity":0.25},{"x":1597.5,"y":220,"width":3,"height":4,"rectangularity":0.25}],
+        [{"x":1565,"y":163.5,"width":2,"height":9,"rectangularity":0.25},{"x":1656.5,"y":165,"width":17,"height":4,"rectangularity":0.125}]
+    ];
+    function road(id,time,sky){
+        const f=gridFrame(id,time,176,sky?'ambiguous':'clear');
+        Object.assign(f.map,{x:-1150.349609375,y:2194.0107421875});
+        f.hud.enemyBarDiagnostic.fieldCandidates=structuredClone(sky||[]);
+        f.hud.enemyBarObservation.candidateCount=sky?2:0;
+        return f;
+    }
+    const skyline=()=>road(58,1168,onSpires[0]);
+    const next=()=>road(59,1442,onSpires[1]);
+    const after=()=>road(60,2060,null);
+
+    // One fragment blinked into view after planning. All combinations
+    // still authorize just a stationary look at the road.
+    for(const a of [skyline(),road(58,1168,null)]){
+        for(const b of [next(),road(59,1442,null)]){
+            const pass=gridRun(a,b,after(),req);
+            assert.equal((await pass.result).measuredClear,true);
+            assert.deepEqual(pass.inputs,['lower']);
+        }
+    }
+
+    for(const veto of [
+        f=>{f.hud.enemyBars=[{x:580}];},
+        f=>{f.hud.hostileDirectionArrow={};},
+        f=>{Object.assign(f.hud.enemyBarDiagnostic.fieldCandidates[0],
+            {width:50,height:3,rectangularity:.85});},
+        f=>{Object.assign(f.hud.enemyBarDiagnostic.fieldCandidates[0],{x:960,y:51});},
+        f=>{f.hud.health.current--;},
+        f=>{f.map.y+=2;},
+        f=>{f.timestamp+=5000;}
+    ]){
+        for(const i of [0,1]){
+            const pair=[skyline(),next()];
+            veto(pair[i]);
+            const refused=gridRun(...pair,after(),req);
+            await assert.rejects(refused.result);
+            assert.deepEqual(refused.inputs,[]);
+        }
+    }
+});
+
+
+// Views 230 and 231 are from the stop. The later exposures simulate the
+// stationary confirmation and the view after a camera turn, still at the desk.
+function storedDeparture(){
+    const {request,late,next}=structuredClone(require('./fixtures/leaving-katheryne.json'));
+    function later(frame,id,time,yaw=frame.map.cameraAngle){
+        const o=structuredClone(frame), delay=o.timestamp-o.hud.captureStamp.capturedAt;
+        o.frameId=o.hud.captureStamp.frameId=o.hud.enemyBarObservation.frameId=id;
+        o.hud.captureStamp.capturedAt=o.hud.enemyBarObservation.capturedAt=time;
+        o.timestamp=time+delay;
+        o.map.cameraAngle=yaw;
+        return o;
+    }
+    return {request,views:[late,next,later(next,232,3210),later(next,233,3800,230)]};
+}
+test('a slow first image at Katheryne never authorizes the turn',async()=>{
+    for(const delayed of [true,false]){
+        const {request,views}=storedDeparture();
+        const [first,next]=views;
+        if(!delayed){
+            // The normal path still takes only two exposures before turning.
+            first.hud.captureStamp.capturedAt=first.hud.enemyBarObservation.capturedAt=2590;
+            first.timestamp=2800;
+            views.splice(2,1);
+        }
+        const run=gridRun(first,views.slice(1),null,request);
+        const turn=await run.result;
+        assert.equal(turn.turnedTowardGuildExit,true);
+        assert.equal(turn.sourceFrameId,delayed?232:next.frameId);
+        assert.equal(turn.frameId,233);
+        assert.deepEqual(run.inputs,[turn.dx]);
+    }
+});
+
+
+// A timely pair is necessary even after seeing the booth on a delayed
+// screenshot. Check each of the three sources independently.
+test('stop before turning if any view of the Guild exit is unsafe',async()=>{
+    async function refuse(reason,edit,driverDelay=0){
+        const {request,views}=storedDeparture();
+        edit(views,request);
+        let n=0;
+        const more=views.slice(1);
+        // If the controller asks for too many images, fail the test too.
+        const take=more.shift.bind(more);
+        more.shift=()=>{n++;return take();};
+        const run=gridRun(views[0],more,null,request,driverDelay);
+        await assert.rejects(run.result,{name:'Error'},reason);
+        assert.deepEqual(run.inputs,[],reason);
+        assert.ok(n<=2,reason);
+    }
+    for(const [reason,edit] of Object.entries({
+        session:o=>o.session='other',
+        copiedScan:o=>o.hud.enemyBarObservation.frameId--,
+        unknownAccount:o=>o.ocr=o.ocr.filter(t=>!t.text.includes('123450678')),
+        loading:o=>o.hud.loading=true,
+        damage:o=>o.hud.health.current--,
+        otherPrompt:o=>{o.hud.interact=true;o.ocr=o.ocr.filter(t=>t.text!=='Katheryne');},
+        attacker:o=>o.hud.hostileDirectionArrow={},
+        enemy:o=>o.hud.enemyBarObservation.state='threat',
+        inheritedPosition:o=>o.mapPositionInherited=true,
+        motion:o=>o.map.x+=3,
+        yaw:o=>o.map.cameraAngle+=12
+    })){
+        for(const i of [0,1,2])await refuse(reason+' in view '+(230+i),v=>edit(v[i]));
+    }
+    for(const i of [1,2])await refuse('second delay in view '+(230+i),v=>v[i].timestamp+=1100);
+    await refuse('image from before request',([o],r)=>r.createdAt=o.hud.captureStamp.capturedAt+1);
+    await refuse('mid-stride',([o])=>o.timings.duringMovement=true);
+    await refuse('deadline',(_,r)=>r.deadlineMs=3000);
+    await refuse('different route',(_,r)=>r.waypoints[0].x+=12);
+    await refuse('delay at the input driver',()=>{},1001);
+});
+
+test('two fresh views after a screenshot write delays the city camera',async()=>{
+    const req={...grid,deadlineMs:5000,waypoints:[{map:'Teyvat',x:-925.9,y:2233.1}]};
+
+    function camera(id,captured,write=207){
+        const f=gridFrame(id,captured,207,'clear');
+        f.timestamp+=write;
+        Object.assign(f.map,{x:-938.51171875,y:2226.65234375});
+        return f;
+    }
+    const start=camera(58,1188);
+
+    // Offset each timestamp by request creation time. In the live run
+    // the second screenshot took 1,743 ms from capture to publication.
+    const late=()=>camera(59,1431,1743);
+    const one=()=>camera(60,3182),two=()=>camera(61,3399),post=()=>camera(62,3965);
+
+    const run=gridRun(start,[late(),one(),two(),post()],null,req);
+    const turn=await run.result;
+    assert.deepEqual(run.inputs,['lower']);
+    assert.equal(turn.sourceFrameId,61);
+    assert.equal(turn.frameId,62);
+    assert.equal(turn.measuredClear,true);
+
+    // Even though the delayed image cannot authorize a turn, evidence of
+    // an interruption on that image must still prevent one.
+    for(const which of [0,1,2]){
+        for(const edit of [
+            f=>f.timestamp+=2200,
+            f=>f.map.y+=2,
+            f=>f.hud.health.current--,
+            f=>f.hud.hostileDirectionArrow={},
+            f=>f.session='another',
+            f=>f.hud.captureStamp.capturedAt--,
+            f=>f.ocr=[],
+            f=>f.hud.objectives=['Defeat the remaining enemies'],
+            f=>f.hud.interact=true
+        ]){
+            const pair=[late(),one(),two(),post()];
+            edit(pair[which]);
+            const refused=gridRun(start,pair,null,req);
+            await assert.rejects(refused.result);
+            assert.deepEqual(refused.inputs,[]);
+        }
+    }
+
+    // A delayed second replacement can leave the first one stale even
+    // if the second arrived promptly.
+    const tooFarApart=gridRun(start,[late(),one(),camera(61,4300),post()],null,req);
+    await assert.rejects(tooFarApart.result,/too far apart/);
+    assert.deepEqual(tooFarApart.inputs,[]);
+});
+
+test('a slow second read preserves the stationary pair while its own image is still fresh',async()=>{
+    const req={...grid,expectedFrameId:182,deadlineMs:5000,waypoints:[{map:'Teyvat',x:-925.9,y:2233.1}]};
+
+    function camera(id,captured,write=207){
+        const f=gridFrame(id,captured,207,'clear');
+        f.timestamp+=write;
+        Object.assign(f.map,{x:-938.51171875,y:2226.65234375});
+        return f;
+    }
+
+    // On Guild street the images were 473 ms apart. Publishing the second
+    // pushed the age of the first past a second, with no change in the scene.
+    const one=()=>camera(183,1120,381),two=()=>camera(184,1593,560),after=()=>camera(185,2520);
+    const run=gridRun(one(),two(),after(),req);
+    const turn=await run.result;
+    assert.equal(turn.sourceFrameId,184);
+    assert.deepEqual(run.inputs,['lower']);
+
+    // At the button, the latest image is 560 ms old. The driver can add
+    // at most 440 ms and still press. Test both sides of this boundary.
+    const atLimit=gridRun(one(),two(),camera(185,3000),req,440);
+    await atLimit.result;
+    assert.deepEqual(atLimit.inputs,['lower']);
+    const beyond=gridRun(one(),two(),null,req,441);
+    await assert.rejects(beyond.result);
+    assert.deepEqual(beyond.inputs,[]);
+});
+
+test('face the road when a reset frames the red sunset skyline',async()=>{
+    const req={...grid,lookTowardTowerRoad:true,waypoints:[{map:'Teyvat',x:-1148,y:2193}]};
+    function gate(id,t,scan){
+        const f=gridFrame(id,t,178.5,scan);
+        Object.assign(f.map,{x:-1120.64453125,y:2190.833984375});
+        if(scan==='ambiguous'){
+            f.hud.enemyBarObservation.candidateCount=1;
+            f.hud.enemyBarDiagnostic.fieldCandidates=[{x:937,y:213.5,width:4,height:3,rectangularity:1/12}];
+        }
+        return f;
+    }
+    for(const first of ['clear','ambiguous']){
+        for(const second of ['clear','ambiguous']){
+            for(const moved of [true,false]){
+                const after=gate(60,2010,'clear');
+                if(moved)after.map.cameraAngle+=64;
+                const run=gridRun(gate(58,1000,first),gate(59,1300,second),after,req);
+                const proof=await run.result;
+                assert.deepEqual(run.inputs,[750]);
+                assert.equal(proof.turnedTowardTowerRoad,moved);
+                assert.equal(proof.measuredClear,moved);
+                assert.equal(proof.gateVerifiedAfterReset,undefined);
+            }
+        }
+    }
+    for(const edit of [
+        f=>f.map.x+=6,
+        f=>f.hud.enemyBarDiagnostic.fieldCandidates[0].width=0,
+        f=>f.hud.enemyBarDiagnostic.fieldCandidates[0]={x:465,y:540,width:14,height:10,rectangularity:.2},
+        f=>f.hud.hostileDirectionArrow={},
+        f=>f.hud.enemyBars=[{}],
+    ]){
+        const second=gate(59,1300,'ambiguous');
+        edit(second);
+        const run=gridRun(gate(58,1000,'clear'),second,null,req);
+        await assert.rejects(run.result);
+        assert.deepEqual(run.inputs,[]);
+    }
+});
+
+// Frame 534 at the Guild stairs read “4” on the emblem above the
+// counter. Test either half of the pair, keeping the recorded position,
+// camera bearing and order of OCR results.
+test('a “4” at the Guild stairs costs two observations before the turn',async()=>{
+    const req={...grid,waypoints:[{"map":"Teyvat","x":-925.9,"y":2233.1}]};
+    function stairs(index,change){
+        const frames=Array.from({length:index+4},(_,i)=>{
+            const o=gridFrame(58+i,1000+240*i,225,'clear');
+            Object.assign(o.map,{x:-938.27734375,y:2226.87109375});
+            o.hud.objectives=i===index?['4']:[];
+            o.ocr.push({x:36,y:178,height:32,text:'B'});
+            return o;
+        });
+        if(change)change(frames[index],frames[index+1],frames[index+2]);
+        return gridRun(frames[0],frames.slice(1),null,req);
+    }
+
+    for(const index of [0,1]){
+        const run=stairs(index);
+        const result=await run.result;
+        assert.deepEqual(run.inputs,['lower']);
+        assert.equal(result.sourceFrameId,60+index);
+
+        for(const [why,change] of Object.entries({
+            'a quest counter':o=>o.hud.objectives=['0/4'],
+            'a different number':o=>o.hud.objectives=['44'],
+            'a visible title':o=>o.ocr.push({x:143,y:260,height:35,text:'Talk to Katheryne'}),
+            'a low clipped title':o=>o.ocr.push({x:143,y:215,height:19,text:'Talk to Katheryne'}),
+            'another street':o=>o.map.x-=20,
+            'missing full OCR':o=>o.ocr=[],
+            'an interaction prompt':o=>o.hud.interact=true,
+            'an enemy':o=>o.hud.hostileDirectionArrow={},
+            'a repeated frame':(_,first)=>first.hud.captureStamp.frameId--,
+            'tracker still unclear':(_,first)=>first.hud.objectives=['4'],
+            'quest on the last frame':(_,first,last)=>last.hud.objectives=['Talk to Katheryne'],
+            'camera moved':(_,first)=>first.map.cameraAngle+=30
+        })){
+            const attempt=stairs(index,change);
+            await assert.rejects(attempt.result,why);
+            assert.deepEqual(attempt.inputs,[],why);
+        }
+    }
+});
+
+test('discard a journal icon overlapping the tracker and recapture the pair',async()=>{
+    const req={...grid,waypoints:[{map:'Teyvat',x:-1148,y:2193}]};
+    function replay(change=()=>{}){
+        const [before,icon,first,second,after]=[1000,1180,1400,1610,2720].map((t,i)=>{
+            const f=gridFrame(58+i,t,355,'clear');
+            Object.assign(f.map,{x:-1119.68,y:2190.92});
+            return f;
+        });
+        // On SIREN the icon's bounding box extended four pixels into the tracker crop.
+        icon.hud.objectives=['2'];
+        icon.ocr.push({text:'B',x:26,y:162,width:72,height:72});
+        change(icon,first,second);
+        return gridRun(before,[icon,first,second,after],null,req);
+    }
+    const run=replay();
+    const result=await run.result;
+    assert.deepEqual(run.inputs,['reset']);
+    assert.equal(result.sourceFrameId,61);
+    assert.equal(result.gateVerifiedAfterReset,true);
+
+    // A real quest, a changing scene, or an unsteady pair must still prevent the reset.
+    for(const [why,change] of Object.entries({
+        'objective in the full frame':o=>o.ocr.push({text:'Defeat all enemies',x:121,y:246,height:19}),
+        'objective in the crop':o=>o.hud.objectives=['Defeat all enemies'],
+        'text starts below the icon':o=>o.ocr.at(-1).y=233,
+        'longer text':o=>o.ocr.at(-1).text='Quest',
+        'geometry missing':o=>delete o.ocr.at(-1).width,
+        'camera moved':o=>o.map.cameraAngle+=6,
+        'player moved':o=>o.map.x+=2,
+        'damage':o=>--o.hud.health.current,
+        'a threat':o=>o.hud.hostileDirectionArrow=true,
+        'first new view ambiguous':(_,first)=>first.hud.objectives=['2'],
+        'second new view ambiguous':(_,first,last)=>last.hud.objectives=['FE'],
+        'mixed sessions':(_,first,last)=>last.session='another session'
+    })){
+        const refused=replay(change);
+        await assert.rejects(refused.result,why);
+        assert.deepEqual(refused.inputs,[],why);
+    }
+});
+
 test('recenter before approaching the camp from the gate',async()=>{
     const req={...grid,waypoints:[{map:'Teyvat',x:-1148,y:2193}]};
     function scene(i,t,scan='clear'){
@@ -131,9 +659,9 @@ test('recenter before approaching the camp from the gate',async()=>{
     for(const tracker of [[],['F'],['Talk to Kaeya'],undefined]){
         const after=scene(60,2300);
         after.hud.objectives=tracker;
-        const still=scene(61,2520);
-        still.hud.objectives=tracker;
-        const run=gridRun(start,[fragment,after,still],null,req);
+        const still=[scene(61,2520),scene(62,2730),scene(63,2940)];
+        for(const f of still)f.hud.objectives=tracker;
+        const run=gridRun(start,[fragment,after,...still],null,req);
         assert.equal((await run.result).gateVerifiedAfterReset,tracker?.length===0);
         assert.deepEqual(run.inputs,['reset']);
     }
@@ -149,7 +677,7 @@ test('recenter before approaching the camp from the gate',async()=>{
     level.hud.objectives=['2'];
     for(const change of [null,
             o=>o.map.x+=1.1, o=>o.map.cameraAngle+=6, o=>o.hud.health.current--,
-            o=>o.session='unrelated',o=>o.hud.captureStamp.capturedAt-=500,o=>o.hud.objectives=['D']]){
+            o=>o.session='unrelated',o=>o.hud.captureStamp.capturedAt-=500,o=>o.hud.objectives=['Rescue Jack']]){
         const again=scene(61,2540);
         change?.(again);
         const reread=gridRun(start,[fragment,level,again],null,req);
@@ -158,6 +686,44 @@ test('recenter before approaching the camp from the gate',async()=>{
         assert.equal(result.gateVerifiedAfterReset,!change);
         assert.equal(result.trackerRecheckFrame,60);
         assert.equal(result.frameId,61);
+    }
+    // After a reset at the teleporter the crop read C, C, e, then
+    // nothing. Permit only reads until both the street and tracker are clear.
+    async function waitForEmptyTracker(words,through,change,editAt=through){
+        const frames=words.map((word,i)=>{
+            const f=scene(60+i,2300+230*i);
+            f.hud.objectives=word?[word]:[];
+            return f;
+        });
+        change?.(frames[editAt]);
+        const run=gridRun(start,[fragment,...frames],null,req);
+        const result=await run.result;
+        assert.deepEqual(run.inputs,['reset']);
+        assert.equal(result.frameId,60+through);
+        return result.gateVerifiedAfterReset;
+    }
+    // After the camera reset, the full-frame journal icon overlapped the tracker by six pixels.
+    const button={text:'Bi',x:28,y:165,width:61,height:71};
+    assert.equal(await waitForEmptyTracker(['C',''],1,f=>f.ocr.push(button),0),true);
+    for(const extra of [
+        {...button,y:180},
+        {...button,x:143},
+        {...button,text:'Quest'},
+        {text:'Talk to Amber',x:106,y:256,width:230,height:29},
+    ]){
+        assert.equal(await waitForEmptyTracker(['C',''],0,f=>f.ocr.push(button,extra)),false);
+    }
+
+    const cleared=['C','C','e',''];
+    assert.equal(await waitForEmptyTracker(cleared,3),true);
+    // If the fourth view still has that fragment there is no fifth read.
+    assert.equal(await waitForEmptyTracker(['C','C','e','D',''],3),false);
+    for(let i=0;i<4;i++){
+        for(const change of [
+            f=>f.hud.interact=true, f=>f.hud.health.current--, f=>f.map.x+=i===0?1.6:1.1,
+            f=>f.hud.hostileDirectionArrow={}, f=>f.hud.objectives=['Rescue Jack'],
+            f=>f.hud.captureStamp.frameId--
+        ])assert.equal(await waitForEmptyTracker(cleared,i,change),false);
     }
     level.ocr.push({text:'2',x:100,y:245,height:12});
     const realCounter=await gridRun(start,[fragment,level],null,req).result;
@@ -182,6 +748,7 @@ test('recenter before approaching the camp from the gate',async()=>{
         const r=await run.result;
         assert.deepEqual(run.inputs,['reset']);
         assert.equal(r.gateVerifiedAfterReset,scan!=='ambiguous');
+        assert.equal(!!r.awaitSettledView,scan==='ambiguous');
         assert.equal(r.measuredClear,scan==='clear');
         assert.equal(r.viewChanged,undefined);
     }
@@ -197,6 +764,8 @@ test('recenter before approaching the camp from the gate',async()=>{
     }
 });
 for(const [name,x,y,angle,tx,ty,selected,fragment] of [
+    ['a step into the street',-915.3,2233.7,341.5,-920,2237,null,
+        {x:1563.5,y:315,width:3,height:4,rectangularity:.14}],
     ['Katheryne under the canopy',-913.6,2233.7,64,-913.51,2232.67,'Katheryne'],
     ['leaving the guild',-914.1875,2233.36,328,-920,2237,'Katheryne'],
     ['a second look under the canopy',-914.6,2232.8,154,-920,2237,'Katheryne',
@@ -230,6 +799,7 @@ for(const [name,x,y,angle,tx,ty,selected,fragment] of [
         assert.equal((await approach.result).measuredClear,true);
         assert.deepEqual(approach.inputs,['lower']);
     }
+    const centers=tx===-920&&ty===2237;
     if(name==='leaving the guild'){
         // The camera faced Katheryne at 228 degrees after saying goodbye.
         function counter(id,t){
@@ -239,7 +809,7 @@ for(const [name,x,y,angle,tx,ty,selected,fragment] of [
         }
         const fresh=gridRun(counter(58,1000),counter(59,1160),counter(60,1500),req);
         assert.equal((await fresh.result).measuredClear,true);
-        assert.deepEqual(fresh.inputs,['lower']);
+        assert.deepEqual(fresh.inputs,['center']);
         for(const change of [
             f=>{f.ocr.at(-1).text='Cyrus';},
             f=>{f.hud.hostileDirectionArrow={};},
@@ -264,8 +834,9 @@ for(const [name,x,y,angle,tx,ty,selected,fragment] of [
             assert.deepEqual(check.inputs,[]);
         } else {
             const result = await check.result;
-            assert.deepEqual(check.inputs,['lower']);
-            assert.equal(result.measuredClear,scene==='clear');
+            assert.deepEqual(check.inputs,[centers?'center':'lower']);
+            assert.equal(result.centeredGuildCamera===true,centers);
+            assert.equal(result.measuredClear,scene==='clear'||centers&&scene==='turned');
             assert.equal(result.awaitSettledView===true,scene==='ambiguous');
         }
     }

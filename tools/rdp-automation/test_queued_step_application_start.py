@@ -193,12 +193,16 @@ class QueuedStartCases(unittest.TestCase):
                     self.c['exchange'](command, 123, 3, nonce='child-epoch', fields=supplied, api=api)
                 self.assertFalse(hasattr(api, 'pipe_name'))
 
-    def test_no_new_commands_and_only_one_allowed_field(self):
+    def test_allowlist_preserves_legacy_fields_and_pins_both_upgrade_commands(self):
+        """Verify the entire wire allowlist, including the two explicit upgrade operations."""
         old = load_selected('preimages')['COMMAND_FIELDS']
-        self.assertEqual(set(self.c['COMMAND_FIELDS']), set(old))
-        for command in old:
-            expected = old[command] | {'experimentalQueuedStepApplications'} if command == 'startAgentStream' else old[command]
-            self.assertEqual(self.c['COMMAND_FIELDS'][command], expected)
+        expected = {
+            **old,
+            'startAgentStream': old['startAgentStream'] | {'experimentalQueuedStepApplications'},
+            'retireRootForUpgrade': {'rootUpgrade'},
+            'resumeRootAfterUpgrade': set(),
+        }
+        self.assertEqual(self.c['COMMAND_FIELDS'], expected)
 
     def test_opted_start_refuses_unverified_running_permission(self):
         running = dict(self.child, agentStreamRunning=True, agentInputEnabled=True, agentStreamState='listening')

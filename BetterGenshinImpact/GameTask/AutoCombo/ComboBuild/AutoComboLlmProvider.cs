@@ -1,3 +1,4 @@
+using BetterGenshinImpact.Core.Llm;
 using System;
 
 namespace BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
@@ -12,12 +13,17 @@ public static class AutoComboLlmProvider
     /// <summary>
     /// OpenAI 兼容端点（/chat/completions）。可指向任意兼容服务，也可指向本机模型。
     /// </summary>
-    public const string OpenAiCompatible = "openai";
+    public const string OpenAiCompatible = LlmProvider.OpenAiCompatible;
 
     /// <summary>
     /// Anthropic 官方 Messages API。
     /// </summary>
-    public const string Anthropic = "anthropic";
+    public const string Anthropic = LlmProvider.Anthropic;
+
+    /// <summary>
+    /// 发鱼站：OpenAI 兼容端点，服务地址与密钥均可留空，提示词与工具由网关按清单重建。
+    /// </summary>
+    public const string FishRelief = "fishrelief";
 
     /// <summary>
     /// 未配置、或配置了当前版本不认识的取值时使用的服务商。
@@ -30,6 +36,11 @@ public static class AutoComboLlmProvider
     /// </summary>
     public static string Normalize(string? provider)
     {
-        return Anthropic.Equals(provider, StringComparison.OrdinalIgnoreCase) ? Anthropic : Default;
+        if (Anthropic.Equals(provider, StringComparison.OrdinalIgnoreCase))
+        {
+            return Anthropic;
+        }
+
+        return FishRelief.Equals(provider, StringComparison.OrdinalIgnoreCase) ? FishRelief : Default;
     }
 }

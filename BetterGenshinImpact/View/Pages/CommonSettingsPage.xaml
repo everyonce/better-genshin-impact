@@ -10,6 +10,9 @@
       xmlns:media="clr-namespace:System.Windows.Media;assembly=PresentationCore"
       xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
       xmlns:i18n="clr-namespace:BetterGenshinImpact.Service.I18n"
+      xmlns:pageView="clr-namespace:BetterGenshinImpact.View.Pages.View"
+      xmlns:behavior="clr-namespace:BetterGenshinImpact.View.Behavior"
+      xmlns:colorPicker="clr-namespace:BetterGenshinImpact.View.Controls.ColorPicker"
       Title="CommonSettingsPage"
       d:DataContext="{d:DesignInstance Type=pages:CommonSettingsPageViewModel}"
       d:DesignHeight="2000"
@@ -26,6 +29,38 @@
                    FontWeight="SemiBold"
                    Text="{i18n:T 软件设置}" />
 
+        <ui:CardControl Margin="0,0,0,12" Icon="{ui:SymbolIcon PersonAccounts24}">
+            <ui:CardControl.Header>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ui:TextBlock Grid.Row="0"
+                                  Grid.Column="0"
+                                  FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="多账号 小号 UID 切换账号"
+                                  Text="{i18n:T 账号}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Grid.Row="1"
+                                  Grid.Column="0"
+                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 有多个原神账号时，每个账号有自己的设置、队伍和进度}"
+                                  TextWrapping="Wrap" />
+                    <ui:Button Grid.Row="0"
+                               Grid.RowSpan="2"
+                               Grid.Column="1"
+                               Margin="0,0,36,0"
+                               Command="{Binding ManageAccountsCommand, Mode=OneWay}"
+                               Content="{i18n:T 管理账号}" />
+                </Grid>
+            </ui:CardControl.Header>
+        </ui:CardControl>
+
         <ui:CardControl Margin="0,0,0,12" Icon="{ui:SymbolIcon Globe24}">
             <ui:CardControl.Header>
                 <Grid>
@@ -40,6 +75,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="英文 English 中文"
                                   Text="{i18n:T 软件UI语言}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -52,16 +88,9 @@
                               Grid.Column="1"
                               Width="200"
                               Margin="0,0,36,0"
-                              i18n:OptionDisplay.Path="Value"
-                              ItemsSource="{Binding LanguageDict}"
-                              SelectedItem="{Binding Config.OtherConfig.UiCultureInfoName, Converter={StaticResource CultureInfoNameToKVPConverter}, Mode=TwoWay}"
-                              SelectedValuePath="Key">
-                        <b:Interaction.Triggers>
-                            <b:EventTrigger EventName="SelectionChanged">
-                                <b:InvokeCommandAction Command="{Binding UiLanguageSelectionChangedCommand}" CommandParameter="{Binding SelectedItem, RelativeSource={RelativeSource AncestorType={x:Type ComboBox}}}" />
-                            </b:EventTrigger>
-                        </b:Interaction.Triggers>
-                    </ComboBox>
+                              DisplayMemberPath="DisplayName"
+                              ItemsSource="{Binding UiLanguageOptions}"
+                              SelectedItem="{Binding SelectedUiLanguage, Mode=TwoWay}" />
                 </Grid>
             </ui:CardControl.Header>
         </ui:CardControl>
@@ -80,6 +109,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="英文 English"
                                   Text="{i18n:T 原神游戏语言}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -92,16 +122,9 @@
                               Grid.Column="1"
                               Width="200"
                               Margin="0,0,36,0"
-                              i18n:OptionDisplay.Path="Value"
-                              ItemsSource="{Binding LanguageDict}"
-                              SelectedItem="{Binding Config.OtherConfig.GameCultureInfoName, Converter={StaticResource CultureInfoNameToKVPConverter}, Mode=TwoWay}"
-                              SelectedValuePath="Key">
-                        <b:Interaction.Triggers>
-                            <b:EventTrigger EventName="SelectionChanged">
-                                <b:InvokeCommandAction Command="{Binding GameLangSelectionChangedCommand}" CommandParameter="{Binding SelectedItem, RelativeSource={RelativeSource AncestorType={x:Type ComboBox}}}" />
-                            </b:EventTrigger>
-                        </b:Interaction.Triggers>
-                    </ComboBox>
+                              DisplayMemberPath="DisplayName"
+                              ItemsSource="{Binding GameLanguageOptions}"
+                              SelectedItem="{Binding SelectedGameLanguage, Mode=TwoWay}" />
                 </Grid>
 
             </ui:CardControl.Header>
@@ -122,7 +145,7 @@
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="{i18n:T 仅监听 loopback；功能开关和端口将在重启 BetterGI 后生效}"
+                                  Text="{i18n:T 仅本机可以访问；开关和端口修改后立即生效}"
                                   TextWrapping="Wrap" />
                 </Grid>
             </ui:CardExpander.Header>
@@ -139,7 +162,7 @@
                     <ui:TextBlock Grid.Row="0" FontTypography="Body" Text="HTTP API" />
                     <ui:TextBlock Grid.Row="1"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="{i18n:T 提供 /api/v1/health 与 /api/v1/version}"
+                                  Text="{i18n:T 供网页、机器人等程序查看状态和执行任务}"
                                   TextWrapping="Wrap" />
                     <ui:ToggleSwitch Grid.Row="0"
                                      Grid.RowSpan="2"
@@ -160,7 +183,7 @@
                     <ui:TextBlock Grid.Row="0" FontTypography="Body" Text="{i18n:T WebSocket 实时日志}" />
                     <ui:TextBlock Grid.Row="1"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="{i18n:T 不鉴权并允许任意 Origin，启用后本机网页可读取日志，请注意敏感信息风险}"
+                                  Text="{i18n:T 推送所有账号的日志，连接时需要访问令牌}"
                                   TextWrapping="Wrap" />
                     <ui:ToggleSwitch Grid.Row="0"
                                      Grid.RowSpan="2"
@@ -198,7 +221,7 @@
                     <StackPanel Grid.Column="0">
                         <ui:TextBlock FontTypography="Body" Text="{i18n:T 监听端口}" />
                         <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                      Text="{i18n:T 有效范围 1024～65535，HTTP、WebSocket 和 MCP 共用}"
+                                      Text="{i18n:T 有效范围 1024～65535}"
                                       TextWrapping="Wrap" />
                     </StackPanel>
                     <ui:TextBox Grid.Column="1"
@@ -216,11 +239,11 @@
                     <StackPanel Grid.Column="0">
                         <ui:TextBlock FontTypography="Body" Text="{i18n:T 访问令牌}" />
                         <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                      Text="{i18n:T HTTP API 与 MCP 共用；令牌变更立即生效}"
+                                      Text="{i18n:T HTTP API、MCP 和实时日志共用；令牌等于本机 BetterGI 的控制权，请勿泄露}"
                                       TextWrapping="Wrap" />
                         <ui:TextBlock Margin="0,4,0,0"
                                       FontFamily="Consolas"
-                                      Text="{Binding MaskedExternalAccessToken}" />
+                                      Text="{Binding MaskedExternalAccessToken, Mode=OneWay}" />
                     </StackPanel>
                     <StackPanel Grid.Column="1"
                                 Margin="16,0,24,0"
@@ -245,10 +268,10 @@
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <ui:TextBlock Grid.Row="0" Grid.Column="0" Margin="0,0,12,0" FontTypography="Body" Text="{i18n:T 状态}" />
-                    <ui:TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding ExternalAccessState.StatusText}" />
+                    <ui:TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding ExternalAccessState.StatusText, Mode=OneWay}" />
                     <ui:TextBlock Grid.Row="1" Grid.Column="1"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="{Binding ExternalAccessState.Message}"
+                                  Text="{Binding ExternalAccessState.Message, Mode=OneWay}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="2" Grid.Column="0"
                                   Margin="0,0,12,0"
@@ -256,11 +279,82 @@
                                   Text="{i18n:T 访问地址}" />
                     <ui:TextBlock Grid.Row="2" Grid.Column="1"
                                   FontFamily="Consolas"
-                                  Text="{Binding ExternalAccessState.Address}"
+                                  Text="{Binding ExternalAccessState.Address, Mode=OneWay}"
                                   TextWrapping="Wrap" />
                 </Grid>
             </StackPanel>
         </ui:CardExpander>
+
+        <!-- 网络与代理：卡片标题右侧显示当前模式，内容由 NetworkSettingsView 提供 -->
+        <ui:CardExpander Margin="0,0,0,12"
+                         ContentPadding="0"
+                         Icon="{ui:SymbolIcon Router24}">
+            <ui:CardExpander.Header>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ui:TextBlock Grid.Row="0"
+                                  Grid.Column="0"
+                                  FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="梯子 加速器 联网 下载慢"
+                                  Text="{i18n:T 网络与代理}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Grid.Row="1"
+                                  Grid.Column="0"
+                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 软件联网时使用的代理，修改后对新请求立即生效}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Grid.Row="0"
+                                  Grid.RowSpan="2"
+                                  Grid.Column="1"
+                                  Margin="0,0,16,0"
+                                  VerticalAlignment="Center"
+                                  Foreground="{ui:ThemeResource TextFillColorSecondaryBrush}"
+                                  Text="{Binding NetworkSettings.ModeText, Mode=OneWay}" />
+                </Grid>
+            </ui:CardExpander.Header>
+            <pageView:NetworkSettingsView DataContext="{Binding NetworkSettings, Mode=OneWay}" />
+        </ui:CardExpander>
+
+        <!-- 存储空间：摘要在进入页面时后台统计，管理窗口集中展示和清理各类数据 -->
+        <ui:CardControl Margin="0,0,0,12" Icon="{ui:SymbolIcon Storage24}">
+            <ui:CardControl.Header>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ui:TextBlock Grid.Row="0"
+                                  Grid.Column="0"
+                                  FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="清理 缓存 占用空间 C盘"
+                                  Text="{i18n:T 存储空间}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Grid.Row="1"
+                                  Grid.Column="0"
+                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{Binding StorageSummaryText, Mode=OneWay}"
+                                  TextWrapping="Wrap" />
+                    <ui:Button Grid.Row="0"
+                               Grid.RowSpan="2"
+                               Grid.Column="1"
+                               Margin="0,0,36,0"
+                               Command="{Binding OpenStorageManagementCommand}"
+                               Content="{i18n:T 管理}"
+                               Icon="{ui:SymbolIcon Broom24}" />
+                </Grid>
+            </ui:CardControl.Header>
+        </ui:CardControl>
 
 
         <ui:CardExpander Margin="0,0,0,12"
@@ -279,6 +373,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="换背景 皮肤 壁纸 美化"
                                   Text="{i18n:T 主窗口自定义背景}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -308,6 +403,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="换背景 皮肤 壁纸"
                                   Text="{i18n:T 背景图片}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -377,7 +473,7 @@
                                    VerticalAlignment="Center"
                                    FontFamily="Cascadia Mono, Consolas, Courier New, monospace"
                                    FontSize="14"
-                                   Text="{Binding Config.CommonConfig.MainBackgroundOpacity, StringFormat={}{0:P0}}" />
+                                   Text="{Binding Config.CommonConfig.MainBackgroundOpacity, StringFormat={}{0:P0}, Mode=OneWay}" />
                     </StackPanel>
                 </Grid>
                 <Separator Margin="-18,0" BorderThickness="0,1,0,0" />
@@ -421,7 +517,8 @@
 
         <ui:CardExpander Margin="0,0,0,12"
                          ContentPadding="0"
-                         Icon="{ui:SymbolIcon SquareHintSparkles24}">
+                         Icon="{ui:SymbolIcon SquareHintSparkles24}"
+                         IsExpanded="{Binding IsMaskSettingsExpanded, Mode=TwoWay}">
             <ui:CardExpander.Header>
                 <Grid>
                     <Grid.RowDefinitions>
@@ -435,6 +532,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="日志窗口 悬浮窗 左下角"
                                   Text="{i18n:T 启用遮罩窗口}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -476,7 +574,7 @@
                     <ui:TextBlock Grid.Row="1"
                                   Grid.Column="0"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="{i18n:T 开启后可以拖拽调整日志、状态栏与指标栏位置，并调整大小}"
+                                  Text="{i18n:T 开启后可以拖拽调整日志、状态栏、剧情简介与技能冷却计时器的位置，并调整大小}"
                                   TextWrapping="Wrap" />
                     <ui:ToggleSwitch Grid.Row="0"
                                      Grid.RowSpan="2"
@@ -555,7 +653,10 @@
                         <DataTemplate>
                             <ui:CardExpander Margin="0,0,0,12"
                                              ContentPadding="0"
-                                             IsExpanded="False">
+                                             IsExpanded="{Binding IsExpanded, Mode=TwoWay}">
+                                <b:Interaction.Behaviors>
+                                    <behavior:BringIntoViewOnRequestBehavior RequestId="{Binding FocusRequestId, Mode=OneWay}" />
+                                </b:Interaction.Behaviors>
                                 <ui:CardExpander.Header>
                                     <Grid>
                                         <Grid.RowDefinitions>
@@ -569,13 +670,13 @@
                                         <ui:TextBlock Grid.Row="0"
                                                       Grid.Column="0"
                                                       FontTypography="BodyStrong"
-                                                      Text="{Binding Name}"
+                                                      Text="{i18n:TB Name}"
                                                       TextWrapping="Wrap" />
                                         <ui:TextBlock Grid.Row="1"
                                                       Grid.Column="0"
                                                       Margin="0,4,0,0"
                                                       Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                                      Text="{Binding Description}"
+                                                      Text="{i18n:TB Description}"
                                                       TextWrapping="Wrap" />
                                         <ui:ToggleSwitch Grid.Row="0"
                                                          Grid.RowSpan="2"
@@ -620,10 +721,10 @@
                                                               HorizontalContentAlignment="Left"
                                                               VerticalContentAlignment="Center"
                                                               IsChecked="{Binding IsEnabled, Mode=TwoWay}"
-                                                              ToolTip="{Binding ToolTipText}">
+                                                              ToolTip="{Binding ToolTipText, Mode=OneWay}">
                                                         <ui:TextBlock Margin="4,0,0,0"
                                                                       FontTypography="Body"
-                                                                      Text="{Binding DisplayName}"
+                                                                      Text="{i18n:TB DisplayName}"
                                                                       TextTrimming="CharacterEllipsis"
                                                                       TextWrapping="NoWrap" />
                                                     </CheckBox>
@@ -646,12 +747,12 @@
                                                     <ui:TextBlock Grid.Row="0"
                                                                   Grid.Column="0"
                                                                   FontTypography="Body"
-                                                                  Text="{Binding DisplayName}"
+                                                                  Text="{i18n:TB DisplayName}"
                                                                   TextWrapping="Wrap" />
                                                     <ui:TextBlock Grid.Row="1"
                                                                   Grid.Column="0"
                                                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                                                  Text="{Binding Description}"
+                                                                  Text="{i18n:TB Description}"
                                                                   TextWrapping="Wrap" />
                                                     <ui:TextBox Grid.Row="0"
                                                                 Grid.RowSpan="2"
@@ -662,34 +763,15 @@
                                                                 VerticalAlignment="Center"
                                                                 Text="{Binding TextValue, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
                                                                 Visibility="{Binding IsText, Converter={StaticResource BooleanToVisibilityConverter}}" />
-                                                    <ComboBox Grid.Row="0"
-                                                              Grid.RowSpan="2"
-                                                              Grid.Column="1"
-                                                              Width="130"
-                                                              Margin="0,0,36,0"
-                                                              HorizontalAlignment="Right"
-                                                              VerticalAlignment="Center"
-                                                              ItemsSource="{Binding ColorOptions}"
-                                                              SelectedValue="{Binding ColorValue, Mode=TwoWay}"
-                                                              SelectedValuePath="Value"
-                                                              Visibility="{Binding IsColor, Converter={StaticResource BooleanToVisibilityConverter}}">
-                                                        <ComboBox.ItemTemplate>
-                                                            <DataTemplate>
-                                                                <StackPanel Orientation="Horizontal">
-                                                                    <Border Width="14"
-                                                                            Height="14"
-                                                                            Margin="0,0,8,0"
-                                                                            VerticalAlignment="Center"
-                                                                            Background="{Binding SwatchBrush}"
-                                                                            BorderBrush="Gray"
-                                                                            BorderThickness="1" />
-                                                                    <TextBlock VerticalAlignment="Center"
-                                                                               Text="{i18n:TB DisplayName}"
-                                                                               TextTrimming="CharacterEllipsis" />
-                                                                </StackPanel>
-                                                            </DataTemplate>
-                                                        </ComboBox.ItemTemplate>
-                                                    </ComboBox>
+                                                    <colorPicker:ColorPickerBox Grid.Row="0"
+                                                                                Grid.RowSpan="2"
+                                                                                Grid.Column="1"
+                                                                                Width="160"
+                                                                                Margin="0,0,36,0"
+                                                                                HorizontalAlignment="Right"
+                                                                                VerticalAlignment="Center"
+                                                                                ColorText="{Binding ColorValue, Mode=TwoWay}"
+                                                                                Visibility="{Binding IsColor, Converter={StaticResource BooleanToVisibilityConverter}}" />
                                                     <ui:TextBox Grid.Row="0"
                                                                 Grid.RowSpan="2"
                                                                 Grid.Column="1"
@@ -720,7 +802,7 @@
                                                                    FontFamily="Cascadia Mono, Consolas, Courier New, monospace"
                                                                    FontSize="14"
                                                                    MinWidth="40"
-                                                                   Text="{Binding SliderValue, StringFormat=F2}" />
+                                                                   Text="{Binding SliderValue, StringFormat=F2, Mode=OneWay}" />
                                                     </StackPanel>
                                                     <ui:ToggleSwitch Grid.Row="0"
                                                                      Grid.RowSpan="2"
@@ -734,6 +816,34 @@
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
+                                    <Grid Margin="16"
+                                          Visibility="{Binding IsSynopsisGroup, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <ui:TextBlock Grid.Row="0"
+                                                      Grid.Column="0"
+                                                      FontTypography="Body"
+                                                      Text="{i18n:T 展示位置与范围}"
+                                                      TextWrapping="Wrap" />
+                                        <ui:TextBlock Grid.Row="1"
+                                                      Grid.Column="0"
+                                                      Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                                      Text="{i18n:T 进入遮罩编辑模式后，在游戏画面上拖动示例面板调整位置，拖动边缘调整最大宽度和高度；右键示例面板退出编辑。}"
+                                                      TextWrapping="Wrap" />
+                                        <ui:Button Grid.Row="0"
+                                                   Grid.RowSpan="2"
+                                                   Grid.Column="1"
+                                                   Margin="12,0,36,0"
+                                                   VerticalAlignment="Center"
+                                                   Command="{Binding DataContext.EnterOverlayLayoutEditCommand, RelativeSource={RelativeSource AncestorType=Page}}"
+                                                   Content="{i18n:T 在游戏中调整}" />
+                                    </Grid>
                                     <Grid Margin="16"
                                           Visibility="{Binding IsLogGroup, Converter={StaticResource BooleanToVisibilityConverter}}">
                                         <Grid.RowDefinitions>
@@ -900,10 +1010,12 @@
                                                       Text="{i18n:T 准星颜色}"
                                                       TextWrapping="Wrap" />
                                         <Rectangle Grid.Column="1" />
-                                        <TextBox Grid.Column="2"
-                                                 Width="100"
-                                                 VerticalAlignment="Center"
-                                                 Text="{Binding Config.MaskWindowConfig.CrosshairColor, Mode=TwoWay}" />
+                                        <!--  准星颜色配置为 #RRGGBBAA 格式  -->
+                                        <colorPicker:ColorPickerBox Grid.Column="2"
+                                                                    Width="160"
+                                                                    VerticalAlignment="Center"
+                                                                    ColorFormat="Rgba"
+                                                                    ColorText="{Binding Config.MaskWindowConfig.CrosshairColor, Mode=TwoWay}" />
                                     </Grid>
                                     <Grid Margin="0,4">
                                         <Grid.ColumnDefinitions>
@@ -1069,6 +1181,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="隐藏UID 打码"
                                   Text="{i18n:T 启用UID遮盖}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -1340,6 +1453,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="关闭 后台运行 右下角"
                                   Text="{i18n:T 退出时最小化到系统托盘}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -1373,6 +1487,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="改键 键位"
                                   Text="{i18n:T 按键绑定设置}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -1439,13 +1554,13 @@
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   Text="{i18n:T 影响所有地图追踪功能，重启后生效}"
                                   TextWrapping="Wrap" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="1"
                               MinWidth="120"
                               Margin="0,0,36,0"
                               ItemsSource="{Binding MapPathingTypes}"
-                              SelectedItem="{Binding Config.PathingConditionConfig.MapMatchingMethod}" />
+                              SelectedItem="{Binding Config.PathingConditionConfig.MapMatchingMethod}" i18n:OptionDisplay.Path="" />
                 </Grid>
 
             </ui:CardControl.Header>
@@ -1469,6 +1584,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="传送慢 传送失败"
                                   Text="{i18n:T 大地图地图传送设置}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -1541,6 +1657,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="传送慢 传送失败 卡顿"
                                   Text="{i18n:T 传送操作间隔倍率}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -1567,14 +1684,14 @@
                                    VerticalAlignment="Center"
                                    FontFamily="Cascadia Mono, Consolas, Courier New, monospace"
                                    FontSize="14"
-                                   Text="{Binding Config.TpConfig.TeleportOperationDelayPercentage, StringFormat={}{0}%}" />
+                                   Text="{Binding Config.TpConfig.TeleportOperationDelayPercentage, StringFormat={}{0}%, Mode=OneWay}" />
                         <TextBlock MinWidth="58"
                                    Margin="6,0,0,0"
                                    VerticalAlignment="Center"
                                    FontFamily="Cascadia Mono, Consolas, Courier New, monospace"
                                    FontSize="14"
                                    Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                   Text="{Binding Config.TpConfig.TeleportOperationDelayMilliseconds, StringFormat={}({0} ms)}" />
+                                   Text="{Binding Config.TpConfig.TeleportOperationDelayMilliseconds, StringFormat={}({0} ms), Mode=OneWay}" />
                     </StackPanel>
                 </Grid>
             </StackPanel>
@@ -1660,13 +1777,13 @@
                                   Grid.Column="0"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   Text="{i18n:T 选择七天神像所在国家}" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="1"
                               MinWidth="120"
                               Margin="0,0,36,0"
                               ItemsSource="{Binding CountryList}"
-                              SelectedItem="{Binding SelectedCountry}" />
+                              SelectedItem="{Binding SelectedCountry}" i18n:OptionDisplay.Path="" />
                 </Grid>
 
                 <!--  指定区域  -->
@@ -1687,13 +1804,13 @@
                                   Grid.Column="0"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   Text="{i18n:T 选择七天神像所在区域}" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="1"
                               MinWidth="120"
                               Margin="0,0,36,0"
                               ItemsSource="{Binding Areas}"
-                              SelectedItem="{Binding SelectedArea}" />
+                              SelectedItem="{Binding SelectedArea}" i18n:OptionDisplay.Path="" />
                 </Grid>
 
                 <Grid Margin="16">
@@ -1801,31 +1918,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
-                                  Text="{i18n:T 窗口类名优先检测}"
-                                  TextWrapping="Wrap" />
-                    <ui:TextBlock Grid.Row="1"
-                                  Grid.Column="0"
-                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="{i18n:T 找不到时可开启本项改以窗口类名优先检测，未命中再回退原版方式。即时生效，默认关闭。}"
-                                  TextWrapping="Wrap" />
-                    <ui:ToggleSwitch Grid.Row="0"
-                                     Grid.RowSpan="2"
-                                     Grid.Column="1"
-                                     Margin="0,0,36,0"
-                                     IsChecked="{Binding Config.OtherConfig.WindowClassDetectPreferred, Mode=TwoWay}" />
-                </Grid>
-                <Grid Margin="16">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <ui:TextBlock Grid.Row="0"
-                                  Grid.Column="0"
-                                  FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="切出去 抢窗口 自动切回"
                                   Text="{i18n:T 游戏失去焦点时候，强制恢复激活游戏窗口}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -1851,6 +1944,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="免打扰 弹窗"
                                   Text="{i18n:T 独立任务期间开启 Windows 勿扰}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -1876,6 +1970,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="快捷键失效"
                                   Text="{i18n:T 禁用键鼠监听}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -1908,13 +2003,13 @@
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   Text="{i18n:T 调度器路径追踪任务中，打开大地图准备传送时，会首先检测是否存在需要领取的派遣任务，如果存在，则自动领取委托（调用一条龙领取奖励逻辑），选择领取城市后生效。}"
                                   TextWrapping="Wrap" />
-                    <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
+                    <ComboBox Grid.Row="0"
                               Grid.RowSpan="2"
                               Grid.Column="1"
                               MinWidth="100"
                               Margin="0,0,36,0"
                               ItemsSource="{Binding AdventurersGuildCountry}"
-                              SelectedItem="{Binding Config.OtherConfig.AutoFetchDispatchAdventurersGuildCountry, Mode=TwoWay}" />
+                              SelectedItem="{Binding Config.AccountGeneralConfig.AutoFetchDispatchAdventurersGuildCountry, Mode=TwoWay}" />
                     <!--<ui:ToggleSwitch Grid.Row="0"
                                      Grid.RowSpan="2"
                                      Grid.Column="1"
@@ -1933,6 +2028,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="国际服 刷新时间"
                                   Text="{i18n:T 服务器时区设置}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"
@@ -1945,8 +2041,8 @@
                               Grid.Column="1"
                               MinWidth="100"
                               Margin="0,0,36,0"
-                              ItemsSource="{Binding ServerTimeZones}"
-                              SelectedValue="{Binding Config.OtherConfig.ServerTimeZoneOffset}"
+                              ItemsSource="{Binding ServerTimeZones, Mode=OneWay}"
+                              SelectedValue="{Binding ServerTimeZoneOffset, Mode=TwoWay}"
                               SelectedValuePath="Item1"
                               i18n:OptionDisplay.Path="Item2" />
                 </Grid>
@@ -2029,6 +2125,7 @@
                                           Grid.Column="0"
                                           VerticalAlignment="Center"
                                           FontTypography="Body"
+                                          behavior:SettingSearch.Keywords="登录 账号"
                                           Text="cookie"
                                           TextWrapping="Wrap" />
 
@@ -2052,7 +2149,7 @@
                                         MaxWidth="400"
                                         Margin="0,0,8,0"
                                         VerticalAlignment="Stretch"
-                                        Text="{Binding Config.OtherConfig.MiyousheConfig.Cookie, Mode=TwoWay, ValidatesOnNotifyDataErrors=True}" />
+                                        Text="{Binding Config.AccountGeneralConfig.MiyousheConfig.Cookie, Mode=TwoWay, ValidatesOnNotifyDataErrors=True}" />
 
                             <!--  新增帮助按钮  -->
                             <ui:Button Grid.Row="0"
@@ -2090,7 +2187,7 @@
                                              Grid.RowSpan="2"
                                              Grid.Column="1"
                                              Margin="0,0,24,0"
-                                             IsChecked="{Binding Config.OtherConfig.MiyousheConfig.LogSyncCookie, Mode=TwoWay}" />
+                                             IsChecked="{Binding Config.AccountGeneralConfig.MiyousheConfig.LogSyncCookie, Mode=TwoWay}" />
                             <b:Interaction.Triggers>
                                 <b:EventTrigger EventName="Unchecked">
                                     <b:InvokeCommandAction Command="{Binding SwitchMaskEnabledCommand}" />
@@ -2103,8 +2200,7 @@
 
                     </StackPanel>
                 </ui:CardExpander>
-                <!--  OCR PaddleOCR模型配置  -->
-
+                <!--  OCR 配置：OCR 模型是可插拔能力，可选项为内置的 PP-OCRv6 和已启用的 OCR 插件，见 Docs/design/plugin-system.md 第 13.2 节  -->
                 <ui:CardExpander Margin="16,0,52,12"
                                  ContentPadding="0"
                                  Icon="{ui:SymbolIcon SquareHintSparkles24}">
@@ -2135,6 +2231,7 @@
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -2143,29 +2240,37 @@
                             <ui:TextBlock Grid.Row="0"
                                           Grid.Column="0"
                                           FontTypography="Body"
-                                          Text="{i18n:T PaddleOCR模型}"
+                                          Text="{i18n:T OCR 模型}"
                                           TextWrapping="Wrap" />
                             <ui:TextBlock Grid.Row="1"
                                           Grid.Column="0"
                                           Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                          Text="{i18n:T 如果需要使用其他模型，请在此处选择。}"
+                                          Text="{i18n:T 主程序内置 PP-OCRv6。需要其他版本或语言的模型时，请在插件页安装并启用对应的 OCR 插件。}"
                                           TextWrapping="Wrap" />
-                            <ComboBox i18n:OptionDisplay.Path="" Grid.Row="0"
-                                      Grid.RowSpan="2"
-                                      Grid.Column="1"
-                                      MinWidth="90"
-                                      Margin="0,0,36,0"
-                                      ItemsSource="{Binding PaddleOcrModelConfigs}"
-                                      SelectedItem="{Binding SelectedPaddleOcrModelConfig, Mode=TwoWay}">
-                                <b:Interaction.Triggers>
-                                    <b:EventTrigger EventName="SelectionChanged">
-                                        <b:InvokeCommandAction Command="{Binding PaddleOcrModelConfigChangedCommand}" CommandParameter="{Binding SelectedItem, RelativeSource={RelativeSource AncestorType={x:Type ComboBox}}}" />
-                                    </b:EventTrigger>
-                                </b:Interaction.Triggers>
-                            </ComboBox>
+                            <!--  保存的模型来自未启用的插件或加载失败时，说明当前实际使用的模型  -->
+                            <ui:TextBlock Grid.Row="2"
+                                          Grid.Column="0"
+                                          Margin="0,4,0,0"
+                                          Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                          Text="{Binding OcrModel.FallbackText, Mode=OneWay}"
+                                          TextWrapping="Wrap"
+                                          Visibility="{Binding OcrModel.HasFallback, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                            <StackPanel Grid.Row="0"
+                                        Grid.RowSpan="3"
+                                        Grid.Column="1"
+                                        Margin="0,0,36,0"
+                                        VerticalAlignment="Center"
+                                        Orientation="Horizontal">
+                                <ComboBox MinWidth="240"
+                                          Margin="0,0,8,0"
+                                          DisplayMemberPath="Text"
+                                          ItemsSource="{Binding OcrModel.Options, Mode=OneWay}"
+                                          SelectedItem="{Binding OcrModel.SelectedOption, Mode=TwoWay}" />
+                                <ui:Button Command="{Binding GoToPluginsPageCommand}"
+                                           Content="{i18n:T 管理插件}"
+                                           Icon="{ui:SymbolIcon PuzzlePiece24}" />
+                            </StackPanel>
                         </Grid>
-
-
                     </StackPanel>
                 </ui:CardExpander>
 
@@ -2305,6 +2410,7 @@
                     <ui:TextBlock Grid.Row="0"
                                   Grid.Column="0"
                                   FontTypography="Body"
+                                  behavior:SettingSearch.Keywords="升级 测试版 新版本"
                                   Text="{i18n:T 版本更新}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Grid.Row="1"

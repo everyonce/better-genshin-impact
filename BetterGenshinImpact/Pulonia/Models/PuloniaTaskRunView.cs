@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Linq;
-using BetterGenshinImpact.Pulonia.Services;
 
 namespace BetterGenshinImpact.Pulonia.Models;
 
@@ -22,16 +20,17 @@ public sealed class PuloniaTaskRunView
     /// </summary>
     private readonly Lazy<string>? _snapshotJson;
 
-    /// <summary>
-    /// 首次读取时深复制确认事件：其中的账本条目与运行内部共用，调用方修改返回对象不能污染已落盘的事实。
-    /// </summary>
-    private readonly Lazy<IReadOnlyList<PuloniaTaskConfirmedEffect>> _confirmedEffects;
-
-    /// <summary>执行前核验的实际 UID，未准备账号或纯计算运行时为空。</summary>
+    /// <summary>运行开始时在游戏里读到的完整 UID；没有读到、尚未确定运行账号或不含游戏节点时为空。</summary>
     public string? VerifiedUid => _record.VerifiedUid;
 
+    /// <summary>运行账号 ID；不含游戏节点或尚未确定时为空。</summary>
+    public string? AccountId => _record.AccountId;
+
+    /// <summary>正在等用户在游戏里登录要运行的账号，<see cref="Message"/> 是给用户的说明。</summary>
+    public bool IsWaitingForLogin => _record.IsWaitingForLogin;
+
     /// <summary>
-    /// 本次运行 ID，提交时生成；查询、取消、历史和续跑都使用此身份关联。
+    /// 本次运行 ID，提交时生成；查询、取消和历史都使用此身份关联。
     /// </summary>
     public string RunId => _record.RunId;
 
@@ -53,6 +52,8 @@ public sealed class PuloniaTaskRunView
     public string? TriggerId => _record.Request.TriggerId;
     /// <summary>本次请求限定的子树。</summary>
     public string? TargetTaskId => _record.Request.TargetTaskId;
+    /// <summary>从哪个任务开始运行；为空时从头运行。</summary>
+    public string? StartTaskAddress => _record.Request.StartTaskAddress;
     /// <summary>定时/热键实际发生时刻。</summary>
     public DateTimeOffset? OccurrenceUtc => _record.Request.OccurrenceUtc;
     /// <summary>自动请求的最晚开始时间。</summary>
@@ -100,24 +101,10 @@ public sealed class PuloniaTaskRunView
     public IReadOnlyList<PuloniaTaskNodeResult> NodeResults { get; }
 
     /// <summary>
-    /// 本次运行逐次确认的副作用，包括执行器随后异常或进程中断前已提交的事实。
+    /// 本次完成的路线，包括执行器随后异常或进程中断前已落盘的记录。完成记录的属性只能在初始化时设置，
+    /// 与运行内部共用同一对象也不会被调用方修改。
     /// </summary>
-    public IReadOnlyList<PuloniaTaskConfirmedEffect> ConfirmedEffects => _confirmedEffects.Value;
-
-    /// <summary>
-    /// 本次运行使用的账号资料 ID。
-    /// </summary>
-    public string? AccountId => _record.Request.AccountId;
-
-    /// <summary>
-    /// 来源历史运行 ID。
-    /// </summary>
-    public string? ResumedFromRunId => _record.ResumedFromRunId;
-
-    /// <summary>
-    /// 显式续跑起点。
-    /// </summary>
-    public string? ResumeFromTaskAddress => _record.ResumeFromTaskAddress;
+    public IReadOnlyList<PuloniaRouteCompletion> RouteCompletions { get; }
 
     /// <summary>
     /// 是否已经写入不可变历史。
@@ -125,12 +112,12 @@ public sealed class PuloniaTaskRunView
     public bool IsHistorical { get; }
 
     /// <summary>
-    /// 执行实例；为空表示在主实例本地执行。
+    /// 执行实例键（<c>primary</c>、<c>child_session</c>、<c>webview:&lt;小写实例名&gt;</c>），界面用 <see cref="PuloniaInstanceKey.Describe"/> 显示。
     /// </summary>
-    public PuloniaTaskExecutionTarget? ExecutionTarget => _record.Request.ExecutionTarget;
+    public string Instance => _record.Instance;
 
     /// <summary>
-    /// 固定后的调用请求，供服务内部（触发反馈、续跑）读取；调用方不能修改。
+    /// 固定后的调用请求，供服务内部（触发反馈）读取；调用方不能修改。
     /// </summary>
     internal PuloniaTaskRequest Request => _record.Request;
 
@@ -147,8 +134,6 @@ public sealed class PuloniaTaskRunView
         // 只读包装：调用方不能增删节点结果；节点结果本身构造后不可变。
         NodeResults = new ReadOnlyCollection<PuloniaTaskNodeResult>(record.NodeResults);
         _snapshotJson = loadSnapshotJson is null ? null : new Lazy<string>(loadSnapshotJson);
-        _confirmedEffects = new Lazy<IReadOnlyList<PuloniaTaskConfirmedEffect>>(() =>
-            new ReadOnlyCollection<PuloniaTaskConfirmedEffect>(record.ConfirmedEffects
-                .Select(item => PuloniaTaskJson.Read<PuloniaTaskConfirmedEffect>(PuloniaTaskJson.Write(item))).ToArray()));
+        RouteCompletions = new ReadOnlyCollection<PuloniaRouteCompletion>(record.RouteCompletions);
     }
 }

@@ -928,6 +928,8 @@ def verify_scout_guard(run, parts, frames, entries, recordings, reuse, *, allow_
             validate_ground_capability(acknowledgement.get('capability'))
             require((part.get('hybridNavigation') or {}).get('requireGroundControls') is True,
                     'Hybrid endpoint verifier omitted positive ground-control evidence')
+        from policy_rgb_archive import DispatchFrames
+        dispatch_frames = DispatchFrames()
         with open_recording_jsonl(Path(recordings)/f"{entry['number']:05d}"/'events.jsonl') as stream:
             for line in stream:
                 event=json.loads(line)
@@ -953,6 +955,7 @@ def verify_scout_guard(run, parts, frames, entries, recordings, reuse, *, allow_
                     previous_ns=at
                     continue
                 if event.get('type')=='scoutEncounterGuardDispatch':
+                    event=dispatch_frames.decode(event)
                     marker=event.get('marker') or {}
                     at=marker.get('clientDispatchNs')
                     request_id=event.get('requestId')
@@ -977,6 +980,7 @@ def verify_scout_guard(run, parts, frames, entries, recordings, reuse, *, allow_
                 # The normal route audit still rejects every guard trip, including stale sources.
                 require(guard.trip is None or (allow_stale_stop and guard.trip.get('reason')=='nativeSensorStale'),
                         'Scout encounter/health stop cannot prove a completed route')
+                dispatch_frames.remember(event)
                 observations.append(event)
                 previous_ns=at
                 frame=event['frame']

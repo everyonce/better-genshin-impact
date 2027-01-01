@@ -28,33 +28,51 @@ def validate_root_expectation(value, error=ValueError):
 
 class OwnedProcess:
     """Retain a query/synchronize-only handle across retirement; never terminate or discover processes."""
-    def __init__(self, pid):
+    ACCESS = 0x1000 | 0x100000  # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+
+    @staticmethod
+    def _session(handle):
+        """Read the session from the held process. ProcessIdToSessionId reopens it under the caller's token."""
+        query = ctypes.WinDLL('ntdll').NtQueryInformationProcess
+        query.argtypes = (wintypes.HANDLE, wintypes.ULONG, wintypes.LPVOID,
+                          wintypes.ULONG, ctypes.POINTER(wintypes.ULONG))
+        query.restype = wintypes.LONG
+        value = wintypes.ULONG()
+        status = query(handle, 24, ctypes.byref(value), ctypes.sizeof(value), None)  # ProcessSessionInformation
+        if status < 0:
+            raise OSError(f'Could not verify the process session (NTSTATUS {status & 0xFFFFFFFF:#010x}).')
+        return value.value
+
+    def __init__(self, pid, *, handle=None):
+        """Adopt a read-only local handle or open one; validate the PID before accepting ownership."""
         self.handle = None
         self.api = ctypes.WinDLL('kernel32', use_last_error=True)
         specs = {
             'OpenProcess': ([wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE),
             'CloseHandle': ([wintypes.HANDLE], wintypes.BOOL),
             'GetProcessTimes': ([wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4, wintypes.BOOL),
-            'ProcessIdToSessionId': ([wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)], wintypes.BOOL),
+            'GetProcessId': ([wintypes.HANDLE], wintypes.DWORD),
             'QueryFullProcessImageNameW': ([wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)], wintypes.BOOL),
             'WaitForSingleObject': ([wintypes.HANDLE, wintypes.DWORD], wintypes.DWORD),
         }
         for name, (args, result) in specs.items():
             fn = getattr(self.api, name)
             fn.argtypes, fn.restype = args, result
-        handle = self.api.OpenProcess(0x1000 | 0x100000, False, pid)
+        if handle is None:
+            handle = self.api.OpenProcess(self.ACCESS, False, pid)
         if not handle:
             raise OSError(ctypes.get_last_error(), 'Cannot own the exact process lifetime; no fallback is permitted.')
         self.handle = handle
         try:
+            if self.api.GetProcessId(handle) != pid:
+                raise ValueError('The retained handle does not belong to the expected process.')
             times = [wintypes.FILETIME() for _ in range(4)]
-            session, capacity = wintypes.DWORD(), wintypes.DWORD(32768)
+            capacity = wintypes.DWORD(32768)
             image = ctypes.create_unicode_buffer(capacity.value)
             if (not self.api.GetProcessTimes(handle, *(ctypes.byref(t) for t in times))
-                    or not self.api.ProcessIdToSessionId(pid, ctypes.byref(session))
                     or not self.api.QueryFullProcessImageNameW(handle, 0, image, ctypes.byref(capacity))):
                 raise OSError(ctypes.get_last_error(), 'Native process identity is unavailable.')
-            self.identity = {'processId': pid, 'windowsSessionId': session.value,
+            self.identity = {'processId': pid, 'windowsSessionId': self._session(handle),
                              'startedFileTime': (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime,
                              'executable': image.value}
             self.require_alive()
@@ -82,10 +100,46 @@ class OwnedProcess:
             raise OSError(ctypes.get_last_error(), 'Process handle close failed.')
 
 
+def _workspace_launcher(target):
+    """Use the registered workspace's launcher when publishing from a linked worktree."""
+    tools = Path(__file__).resolve().parent
+    workspace = target.parents[2]
+    launcher = tools / 'start-host.ps1'
+    if tools.parents[1] == workspace or target.parents[1].name != 'artifacts':
+        return launcher
+
+    def repository(checkout):
+        """Only linked worktrees may share the existing approved launch task."""
+        reply = subprocess.run(['git', '-C', str(checkout), 'rev-parse', '--git-common-dir'],
+                               timeout=3, creationflags=subprocess.CREATE_NO_WINDOW,
+                               capture_output=True, check=True)
+        return (checkout / os.fsdecode(reply.stdout).strip()).resolve()
+
+    if repository(tools.parents[1]) != repository(workspace):
+        raise ValueError('The release and launcher do not belong to the same Git repository.')
+
+    def read(path):
+        """Compare source text across Windows checkouts. Installed copies still require an exact file hash."""
+        if path.resolve() != path:
+            raise ValueError('The registered launcher path contains a filesystem link.')
+        with path.open('rb') as stream:
+            data = stream.read(1048577)
+        if len(data) > 1048576:
+            raise ValueError('Launcher source exceeds the installed helper limit.')
+        return data.decode('utf-8-sig').replace('\r\n', '\n')
+
+    registered = workspace / 'tools' / 'rdp-automation'
+    for name in ('start-host.ps1', 'ApprovedLauncher.psm1', 'HostLauncher.psm1',
+                 'LauncherControl.psm1', 'Invoke-ApprovedHost.ps1'):
+        if read(tools / name) != read(registered / name):
+            raise ValueError(f'The registered workspace has a different {name}.')
+    return registered / launcher.name
+
+
 def _launcher(target, timeout, output, phase, extra):
     """Run the existing bounded ordinary-token launcher; retain complete output on failure."""
     argv = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-            str(Path(__file__).with_name('start-host.ps1')), '-TargetDirectory', str(target),
+            str(_workspace_launcher(target)), '-TargetDirectory', str(target),
             '-PythonExe', sys.executable, '-TimeoutSeconds', str(max(5, min(180, int(timeout)))), *extra]
     paths = [output / (phase + '-stdout.json'), output / (phase + '-stderr.txt')]
     with paths[0].open('xb') as stdout, paths[1].open('xb') as stderr:
@@ -194,6 +248,23 @@ def _check_target_conflicts(control, source, target):
             raise control.ControlError('The inactive target has conflicting User/Pulonia; no original process was retired.')
 
 
+def _account_transition(control, args, root, child, bootstrap, original, package):
+    """A v1 host cannot start a named-account worker. Bind both generations before switching them together."""
+    pins = getattr(args, 'account_transition', None)
+    if pins is None:
+        if any(package[k] != bootstrap[k] for k in ('exeSha256', 'dllSha256')):
+            raise control.ControlError('Final and bootstrap packages must have identical new binaries.')
+        return False
+
+    if (root.get('rootUpgradeVersion') != 0 or child.get('rootUpgradeVersion') != 1
+            or len(pins) != 6 or any(not re.fullmatch('[0-9a-fA-F]{64}', pin) for pin in pins)
+            or [p.lower() for p in pins] != [build[k] for build in (original, bootstrap, package)
+                                             for k in ('exeSha256', 'dllSha256')]
+            or package['dllSha256'] == bootstrap['dllSha256']):
+        raise control.ControlError('The v1 to named-account transition does not match the three pinned releases.')
+    return True
+
+
 def upgrade_root_child(control, args, *, process_factory=OwnedProcess, launch=_launch_host, verify_launcher=_verify_launcher):
     """Retire an already upgraded bootstrap; stage the root's opaque files and start a held endpoint pair once."""
     from child_reconciliation import verified_package
@@ -243,14 +314,23 @@ def upgrade_root_child(control, args, *, process_factory=OwnedProcess, launch=_l
         original = verified_package(control, root['appDirectory'], artifacts)
         if root.get('assemblySha256', '').lower() != original['dllSha256'] or child.get('assemblySha256', '').lower() != bootstrap['dllSha256']:
             raise control.ControlError('Actual loaded endpoint assemblies differ from their verified package.')
-        if (len({os.path.normcase(str(control.local_absolute(str(x)))) for x in (root['appDirectory'], child['appDirectory'], target)}) != 3
-                or any(package[k] != bootstrap[k] for k in ('exeSha256', 'dllSha256'))):
-            raise control.ControlError('Final and bootstrap must be distinct sibling packages with identical new binaries.')
+        locations = {control.local_absolute(str(x)) for x in (root['appDirectory'], child['appDirectory'], target)}
+        if len(locations) != 3:
+            raise control.ControlError('Original, bootstrap and final releases must be distinct.')
+        evidence['accountTransition'] = _account_transition(control, args, root, child, bootstrap, original, package)
         # Published User defaults are preserved; the existing stager rejects conflicting config/Pulonia.
         discovery = control.discover()
         if discovery.get('unavailable') or {x['processId'] for x in discovery['instances']} != {root['processId'], child['processId']}:
             raise control.ControlError('Only the selected root and bootstrap endpoints may participate; unresolved endpoints refuse upgrade.')
-        root_owner, child_owner, game_owner = own(root['processId']), own(child['processId']), own(args.game_process_id)
+        root_owner = own(root['processId'])
+        if getattr(args, 'rdp_process_handles', False):
+            from rdp_process_handles import acquire
+            pair, receipt = acquire(control, root, child['processId'], args.game_process_id, output, remaining)
+            owners.extend(pair)
+            child_owner, game_owner = pair
+            evidence['processHandleReceipt'] = receipt
+        else:
+            child_owner, game_owner = own(child['processId']), own(args.game_process_id)
         for status, owner in ((root, root_owner), (child, child_owner)):
             if (owner.identity['windowsSessionId'] != status['windowsSessionId']
                     or os.path.normcase(str(Path(owner.identity['executable']).parent)) != os.path.normcase(str(control.local_absolute(status['appDirectory'])))

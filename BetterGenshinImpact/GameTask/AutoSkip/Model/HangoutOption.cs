@@ -1,4 +1,4 @@
-﻿using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
 using Microsoft.Extensions.Logging;
@@ -48,9 +48,9 @@ public class HangoutOption : IDisposable
             TaskControl.Logger.LogError("Hangout: option icon detected in an unexpected location {Rect}", IconRect);
         }
 
-        if (r.Width < captureArea.Width / 8)
+        if (r != default && r.Width < captureArea.Width / 8)
         {
-            TaskControl.Logger.LogError("Hangout: option text region is too small {Rect}", TextRect);
+            TaskControl.Logger.LogError("Hangout: option text region is too small {Rect}", r);
             r = default;
         }
 

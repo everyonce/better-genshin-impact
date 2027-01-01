@@ -6,7 +6,9 @@
                  xmlns:behavior="clr-namespace:BetterGenshinImpact.View.Behavior"
                  Title="{i18n:T 添加本地仓库}" Width="540" SizeToContent="Height" ResizeMode="NoResize"
                  WindowStartupLocation="CenterOwner" ExtendsContentIntoTitleBar="True"
-                 WindowBackdropType="Mica" Background="{DynamicResource ApplicationBackgroundBrush}">
+                 WindowBackdropType="Mica" Background="{DynamicResource ApplicationBackgroundBrush}"
+                 ui:Design.Background="{DynamicResource ApplicationBackgroundBrush}"
+                 ui:Design.Foreground="{DynamicResource TextFillColorPrimaryBrush}">
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -27,7 +29,7 @@
                 </i:Interaction.Behaviors>
                 <ui:DropDownButton HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                   BorderThickness="0" AutomationProperties.Name="选择仓库目录或 ZIP 压缩包">
+                                   BorderThickness="0" AutomationProperties.Name="{i18n:T 选择仓库目录或 ZIP 压缩包}">
                     <ui:DropDownButton.Style>
                         <Style TargetType="ui:DropDownButton" BasedOn="{StaticResource {x:Type ui:DropDownButton}}">
                             <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />

@@ -95,8 +95,11 @@ internal static class ExternalControlProtocol
 
         var hasCommandParameters = request.ExecutablePath is not null || request.Arguments is not null
                                    || request.WorkingDirectory is not null || request.ChildSessionId is not null;
-        if (request.Command != "startChildSession" && request.HasChildStartupMode)
+        if (request.Command != "startChildSession" && (request.HasChildStartupMode || request.HasChildAccountId))
             return "unexpected_command_parameters";
+        if (request.HasChildAccountId &&
+            (string.IsNullOrWhiteSpace(request.ChildAccountId) || request.ChildAccountId.Any(char.IsControl)))
+            return "invalid_command_parameters";
         if (request.HasChildStartupMode && !ChildSessionStartupOperation.IsSupported(request.ChildStartupMode))
             return "invalid_command_parameters";
         if (request.Command != "retireRootForUpgrade" && request.HasRootUpgrade)
@@ -246,6 +249,22 @@ internal sealed record ExternalControlRequest
     /// <summary>Reject explicit null and parameters on unrelated commands before dispatch.</summary>
     [JsonIgnore]
     internal bool HasChildStartupMode { get; private set; }
+
+    /// <summary>Store an explicit choice separately from a missing account parameter.</summary>
+    private string? _childAccountId;
+
+    /// <summary>Exact configured Virtual Desktop account. Omit only when exactly one is configured.</summary>
+    [JsonPropertyName("childAccountId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ChildAccountId
+    {
+        get => _childAccountId;
+        init { _childAccountId = value; HasChildAccountId = true; }
+    }
+
+    /// <summary>Explicit null is not an instruction to select an account automatically.</summary>
+    [JsonIgnore]
+    internal bool HasChildAccountId { get; private set; }
     /// <summary>Backing value preserves explicit null versus omitted legacy route selection.</summary>
     /// <summary>Explicit optional archive selector, fingerprinted with the complete request.</summary>
     private string? _shadowCapture;
@@ -523,6 +542,9 @@ internal sealed record ExternalControlStatus
     /// <summary>Current/last explicit primary startup intent; absent UI data never authorizes joining endpoint-only startup.</summary>
     [JsonPropertyName("childStartupMode")]
     public string? ChildStartupMode { get; init; }
+
+    /// <summary>Account confirmed by the connected desktop worker on the last successful start.</summary>
+    public string? ChildAccountId { get; init; }
     /// <summary>Highest supported idle-restart contract: version one reserves admission/pins; version two adds explicit startup intent.</summary>
     [JsonPropertyName("idleRestartVersion")]
     public int IdleRestartVersion { get; init; }
@@ -729,6 +751,11 @@ internal sealed record ExternalControlStatus
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ActiveRequestId { get; init; }
 
+    /// <summary>Id of the request released and settled at this idle frame, if known.</summary>
+    [JsonPropertyName("settledRequestId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SettledRequestId { get; init; }
+
     [JsonPropertyName("scriptState")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ScriptState { get; init; }
@@ -774,6 +801,25 @@ internal sealed record PilotHeartbeat
 
     [JsonPropertyName("activeRequestId")]
     public string? ActiveRequestId { get; init; }
+
+    /// <summary>Id of the request released and settled at this idle frame, if known.</summary>
+    [JsonPropertyName("settledRequestId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SettledRequestId { get; init; }
+
+    /// <summary>Surface release evidence only from a fresh heartbeat of our running pilot.</summary>
+    internal string? GetSettledRequestId(bool freshOwnedPilot)
+    {
+        if (!freshOwnedPilot || State != "idle" || FrameId <= 0
+            || !string.IsNullOrEmpty(ActiveRequestId) || !string.IsNullOrEmpty(Error))
+            return null;
+
+        // Accept exactly the identifier alphabet and length used by the script.
+        return SettledRequestId is { Length: > 0 and <= 80 } id
+               && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-')
+            ? id
+            : null;
+    }
 
     [JsonPropertyName("error")]
     public string? Error { get; init; }

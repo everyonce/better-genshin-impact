@@ -177,6 +177,58 @@
     !candidate(prior,priorApi)&&!candidate(current,api))&&bowGround(current,api)&&
    Math.hypot(current.map.x-prior.map.x,current.map.y-prior.map.y)<=3);
  }
+ // A ground guard can come into view during the switch. Keep the tower
+ // association and yield the shot before drawing the bow. This observation
+ // can cancel a shot, but does not itself authorize a sword attack.
+ function guardJoined(anchor,o,api){
+  if(!api.aimed||!base(o,api)||!party(o,'Amber',true)||!samePose(anchor,o))return false;
+  const bars=o.hud.enemyBars;
+  if(!Array.isArray(bars)||bars.length<2||bars.length>4||!scan(o,'threat',bars.length))return false;
+  const platform=bars.filter(b=>platformGuard(o,b));
+  return platform.length===1&&associated(bar(anchor),platform[0],40)&&bars.every(b=>b===platform[0]||
+   intact(b)&&b.y>=360&&b.y<=640&&b.x>=320&&b.x<=1500&&b.width>=50&&b.width<=120&&b.height>=3&&b.height<=12);
+ }
+ function intact(b){
+  return !!(b&&!b.damageTrail&&!b.depletedRail&&[b.x,b.y,b.width,b.height,b.rectangularity].every(Number.isFinite)&&
+   b.rectangularity>=.8&&b.rectangularity<=1.05&&b.width>=4*b.height);
+ }
+ // In the surveyed lane this bar must sit on the projected platform.
+ function platformGuard(o,b){
+  return intact(b)&&b.y>=160&&b.y<=265&&b.width>=45&&b.width<=70&&b.height>=3&&b.height<=6&&onPlatformPan(o,b);
+ }
+ function ordinaryMeleeBar(b){
+  return b&&b.x>=100&&b.x<=1810&&b.y>=25&&b.y<=875&&b.width>=85&&b.width<=300&&
+   b.height>=7&&b.height<=22&&b.width/b.height>=4&&b.rectangularity>=.8&&b.rectangularity<=1.05;
+ }
+ // The rushing guards still have five-pixel bars as they reach Kaeya. Require
+ // exactly one guard on the platform and another beside the character.
+ function roadMelee(o){
+  const bars=o.hud.enemyBars;
+  if(bars.length<2||bars.length>4||!scan(o,'threat',bars.length)||!firingLane(o.map,5.5)||
+   Math.abs((o.map.cameraAngle-292.5+540)%360-180)>38)return [];
+  const platform=bars.filter(b=>platformGuard(o,b));
+  if(platform.length!==1||bars.some(b=>!b||b!==platform[0]&&!(b.y>=360)))return [];
+  return bars.filter(b=>intact(b)&&b.width>=70&&b.width<=84&&b.height>=5&&b.height<=7&&
+   Math.hypot((b.x-960)/320,(b.y-540)/100)<=1);
+ }
+ // The ordinary larger melee bars retain their existing single-frame contract.
+ function needsRepeat(targets){
+  return targets.length>0&&!targets.some(ordinaryMeleeBar);
+ }
+ // Within a stationary pair, require both the platform and one foreground
+ // bar to repeat. In this interval a rushing guard can shift several pixels.
+ function repeatedMelee(first,second,api){
+  if(!samePose(first,second))return [];
+  const prior=closeTargets(first,api,'Kaeya'),next=closeTargets(second,api,'Kaeya');
+  if(!prior.length||!next.length||second.frameId<=first.frameId)return [];
+  const interval=second.hud.captureStamp.capturedAt-first.hud.captureStamp.capturedAt;
+  if(interval<=0||interval>1200)return [];
+  if(!needsRepeat(next))return next;
+  const was=first.hud.enemyBars.find(b=>platformGuard(first,b));
+  const now=second.hud.enemyBars.find(b=>platformGuard(second,b));
+  if(!associated(was,now,24))return [];
+  return next.filter(b=>prior.some(a=>Math.hypot((b.x-a.x)/80,(b.y-a.y)/40)<=1&&Math.abs(b.width-a.width)<=8));
+ }
  function closeTargets(o,api,avatar){
   if(!base(o,api,avatar==='Amber' ? .6 : .8,9))return [];
   const hp=o.hud.health, bowControl=row(o,'R',1550,1625,995,1055)===1;
@@ -188,8 +240,9 @@
   const h=o.hud,scan=h.enemyBarObservation,diag=h.enemyBarDiagnostic,bars=h.enemyBars;
   if(!scan||!diag||diag.overloaded||scan.state!=='threat'||scan.frameId!==o.frameId||scan.session!==o.session||
      scan.capturedAt!==h.captureStamp.capturedAt||!Array.isArray(bars)||scan.acceptedCount!==bars.length||bars.length>4)return [];
-  return bars.filter(b=>b&&b.x>=100&&b.x<=1810&&b.y>=25&&b.y<=875&&b.width>=85&&b.width<=300&&
-   b.height>=7&&b.height<=22&&b.width/b.height>=4&&b.rectangularity>=.8&&b.rectangularity<=1.05);
+  const ordinary=bars.filter(ordinaryMeleeBar);
+  if(ordinary.length||avatar!=='Kaeya'||!api.aimed)return ordinary;
+  return roadMelee(o);
  }
  function candidate(o,api){
   if(!base(o,api)||!party(o,'Kaeya')&&!party(o,'Amber',api.aimed))return false;
@@ -273,6 +326,42 @@
   const named=choices.filter(c=>c.label);
   return named.length===1?named[0]:choices.length===1?choices[0]:null;
  }
+ // Both the normal camera correction and the last look before releasing
+ // an arrow use the same screen-space tolerance.
+ function underReticle(target){
+  return !!target&&Math.abs(target.x-960)<=12&&Math.abs(target.y-540)<=14;
+ }
+ // Compare a single new bar to the charge target. This local capture can
+ // veto a release. It cannot replace the full party, health and aim checks.
+ function confirmAim(target,bars){
+  if(!underReticle(target)||!Number.isFinite(target.full)||!Array.isArray(bars)||bars.length!==1)return null;
+  const seen=aimTarget({hud:{bowAimBars:bars}},target.full);
+  return underReticle(seen)&&Math.abs(seen.width-target.width)<=4?seen:null;
+ }
+ // Make the final check between clearing any held keys and pressing
+ // the mouse. Failures outside this check (STOP, lost focus, or native
+ // input errors) must still propagate to the encounter.
+ async function tryRelease(frame,target,api){
+  const veto=Error('Bow sight changed before release');
+  const check={type:'bowReleaseCheck',frameId:frame.frameId,sourceAt:frame.hud.captureStamp.capturedAt};
+  api.record(check);
+  function guard(){
+   check.startedAt=api.now();
+   const {sight,bars}=api.readSight();
+   check.sight=sight;check.bars=bars;check.centeredBar=confirmAim(target,bars);
+   api.checkStop();
+   const now=api.now(),age=now-check.startedAt;
+   if(!Number.isFinite(api.deadline)||now+60>=api.deadline)throw Error('Tower deadline reached before bow release');
+   if(!Number.isInteger(check.sourceAt)||check.sourceAt>=check.startedAt||!(age>=0&&age<=100&&now-check.sourceAt<=1200))
+    check.reason='late_capture';
+   else if(sight!==true)check.reason='lost_sight';
+   else if(!check.centeredBar)check.reason='target_moved';
+   if(check.reason){check.vetoedAt=now;throw veto;}
+   check.approvedAt=now;
+  }
+  try{await api.pressMouse(guard);return true;}
+  catch(e){if(e!==veto)throw e;return false;}
+ }
  function aimMode(frame){
   const h=frame.hud,rows=frame.ocr||[];
   return !h.bigMap&&!h.journal&&!h.choice&&!h.auto&&!h.groundControls&&
@@ -341,7 +430,7 @@
      }
     }
     lastMove=null;
-    if(Math.abs(error.x)>12||Math.abs(error.y)>14){
+    if(!underReticle(target)){
      const clip=(value,limit)=>Math.max(-limit,Math.min(limit,Math.round(value)));
      const delta={x:clip(error.x/gain.x,175),y:clip(error.y/gain.y,155)};
      api.look(delta.x,delta.y,frame);entry.delta=delta;lastMove={error,delta};await sample(145);continue;
@@ -349,7 +438,12 @@
     if(api.now()-since<1500){await sample(Math.min(450,1500-(api.now()-since)));continue;}
     if(trace.shots.length===3)break;
     const shot={frameId:frame.frameId,width:target.width,startedAt:api.now()};
-    await api.shoot(frame);shot.finishedAt=api.now();attempted=true;trace.shots.push(shot);since=shot.finishedAt;
+    // A stagger during recognition can cancel the bow stance. Re-read
+    // the full HUD before deciding whether to re-enter or try another shot.
+    if(await api.shoot(frame,target)===false){
+     entry.releaseVetoed=true;await sample(100);continue;
+    }
+    shot.finishedAt=api.now();attempted=true;trace.shots.push(shot);since=shot.finishedAt;
     await sample(300);
    }
   }catch(e){trace.error=String(e&&e.message||e);}
@@ -375,7 +469,7 @@
    current=next;return current;
   }
   function budget(ms){api.checkStop();if(api.deadline-api.now()<ms)throw Error('Tower shot deadline reached');}
-  try{
+  async function engage(){
    budget(7000);
    if(!candidate(current,api))throw Error('Healthy recognized party member and one surveyed tower target required');
    const startAvatar=selected(current,'Kaeya')?'Kaeya':'Amber';result.startedAs=startAvatar;
@@ -432,12 +526,20 @@
     budget(6200);
    }
    const anchor=current;
+   // Once a shot is yielded, finally below still has to confirm the restore.
+   function yieldToGuards(){
+    if(!guardJoined(anchor,current,api))return false;
+    result.guardJoined={towerFrameId:anchor.frameId,rushFrameId:current.frameId};
+    return true;
+   }
    if(startAvatar==='Kaeya'){
     await api.key('VK_2',current);result.switched=true;
     for(let probe=0;probe<3;probe++){await fresh(probe?150:400);if(base(current,api)&&selected(current,'Amber'))break;}
+    if(yieldToGuards())return;
     if(base(current,api)&&selected(current,'Amber')&&row(current,'3',1840,1900,420,480)===0){
      // Repeat the geometric fallback after the switch animation on a second real capture.
      const selected=current;await fresh(120);
+     if(yieldToGuards())return;
      if(!samePose(selected,current)||!scan(selected,'threat',1)||!associated(bar(selected),bar(current),18))
       throw Error('Selected Amber and tower target did not repeat');
     }
@@ -445,11 +547,13 @@
    budget(5200);
    if(api.aimed){
     for(let probe=0;probe<3&&base(current,api)&&selected(current,'Amber')&&samePose(anchor,current);probe++){
+     if(yieldToGuards())return;
      const seen=bar(current),target=bar(anchor);
      if(seen&&(associated(target,seen,60)||!sameEdge(target,seen,60)))break;
      await fresh(140);
     }
    }
+   if(yieldToGuards())return;
    if(!base(current,api)||!selected(current,'Amber')||!samePose(anchor,current)||!scan(current,'threat',1)||!associated(bar(anchor),bar(current),60))
     throw Error('Healthy active Amber and the same elevated hostile required');
    if(!api.aimed&&!aligned(current)){
@@ -491,7 +595,8 @@
     (recoilDamage(before,current,turn.actionId)?'tracked_red_fill_and_adjacent_gold_tail':'same_target_red_fill_loss'):
     result.assessment==='defeat'?'new_character_exp_and_clear_ground':null};
    result.impactFrameId=current.frameId;
-  }catch(e){result.error=String(e&&e.message||e);}
+  }
+  try{await engage();}catch(e){result.error=String(e&&e.message||e);}
   finally{
    if(result.switched||restoreActiveAmber){try{
     // An impact animation can hide the active name in one capture. Only observe until a
@@ -505,10 +610,19 @@
      for(let probe=0;probe<3;probe++){await fresh(probe?150:400);if(base(current,api)&&selected(current,'Kaeya'))break;}
     }
     result.restored=base(current,api)&&selected(current,'Kaeya');
+    // The platform label can be absent just after the party switch. Wait
+    // in place for a close guard only in a positively interrupted shot.
+    if(result.guardJoined&&result.restored){
+     result.guardJoined.restoredFrameId=current.frameId;
+     for(let probe=0;probe<3&&api.deadline-api.now()>=6000&&samePose(initial,current)&&!closeTargets(current,api,'Kaeya').length;probe++){
+      await fresh(140);
+      if(!base(current,api,.8)||!selected(current,'Kaeya'))break;
+     }
+    }
    }catch(e){result.error=result.error||String(e&&e.message||e);}}
   }
   return {current,turns,result};
  }
- root.GateTowerCombat={campPartyRows,candidate,firingLane,searchTurn,bowGround,defensiveEntry,closeTargets,base,party,bar,scan,samePose,aligned,aimMode,aimTarget,aimedVolley,feedback,run};
+ root.GateTowerCombat={campPartyRows,candidate,firingLane,searchTurn,bowGround,defensiveEntry,closeTargets,needsRepeat,repeatedMelee,base,party,bar,scan,samePose,aligned,aimMode,aimTarget,tryRelease,aimedVolley,feedback,run};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.GateTowerCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

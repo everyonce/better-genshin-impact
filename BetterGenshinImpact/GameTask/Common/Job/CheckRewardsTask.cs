@@ -1,4 +1,4 @@
-﻿using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
 using System;
 using System.Globalization;
@@ -16,7 +16,7 @@ using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Service.Notification;
 using BetterGenshinImpact.Service.Notification.Model.Enum;
-using Microsoft.Extensions.Localization;
+using BetterGenshinImpact.GameTask.I18n;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using SixLabors.ImageSharp;
@@ -56,11 +56,10 @@ public class CheckRewardsTask
     {
         _runtime = runtime;
         _config = config;
-        IStringLocalizer<CheckRewardsTask> stringLocalizer = App.GetService<IStringLocalizer<CheckRewardsTask>>() ?? throw new NullReferenceException();
-        CultureInfo cultureInfo = new CultureInfo(config.OtherConfig.GameCultureInfoName);
-        this._dailyRewardsClaimedLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "今日奖励已领取");
-        this._dailyCommissionRewardsString = stringLocalizer.WithCultureGet(cultureInfo, "每日委托奖励");
-        this._commissionsButtonString = stringLocalizer.WithCultureGet(cultureInfo, "委托");
+        var gameLanguage = config.OtherConfig.GameCultureInfoName;
+        this._dailyRewardsClaimedLocalizedString = GameTextService.Instance.Get(GameTextKeys.Rewards.DailyClaimed, gameLanguage);
+        this._dailyCommissionRewardsString = GameTextService.Instance.Get(GameTextKeys.Rewards.DailyCommissionRewards, gameLanguage);
+        this._commissionsButtonString = GameTextService.Instance.Get(GameTextKeys.Common.Commissions, gameLanguage);
     }
 
     public string Name => "检查奖励并通知的任务";
@@ -148,7 +147,7 @@ public class CheckRewardsTask
             var resinText = "Failed to recognize Resin";
             try
             {
-                await new TpTask(_runtime, _config, ct).OpenBigMapUi();
+                await Pluggable.Get<ITpTaskFactory>().Create(_runtime, _config, ct).OpenBigMapUi();
                 await _runtime.Delay(300, ct);
                 using var capture = _runtime.CaptureToRectArea();
                 var resin = ResinRecognition.RecognizeInBigMapTopBar(capture);

@@ -1,10 +1,28 @@
 using BetterGenshinImpact.Core.Script.Group;
 using BetterGenshinImpact.Service;
+using BetterGenshinImpact.Service.GameHosting;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace BetterGenshinImpact.UnitTest.ServiceTests;
 
 public class ScriptServiceStartupPolicyTests
 {
+    /// <summary>An abandoned request must be cancelled before reserving a worker or starting the game runtime.</summary>
+    [Fact]
+    public async Task CancelledGroupStartDoesNotAcquireWorker()
+    {
+        var activity = new WorkerActivity();
+        // A retired worker rejects Begin, making even a short-lived reservation observable.
+        Assert.True(activity.TryRetire(() => true));
+        var runner = new ScriptGroupRunner(null!, NullLogger<ScriptGroupRunner>.Instance, activity);
+        var token = new CancellationToken(canceled: true);
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runner.RunAsync([], requestToken: token));
+
+        Assert.Equal(token, error.CancellationToken);
+        Assert.False(activity.HasActiveWork);
+    }
+
     [Fact]
     public void ShouldWaitForMainUi_WhenDefaultOrEmpty()
     {

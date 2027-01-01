@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.Json;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Mask;
+using BetterGenshinImpact.GameTask.MapMask.Track;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Service.ExternalControl;
@@ -30,7 +31,8 @@ public sealed class AutomationConfiguredTriggerTests
         bool automationMode, BetterGiInstanceType instanceType, bool suppressed)
     {
         var config = new AllConfig(); config.AutoSkipConfig.Enabled = true;
-        var dispatcher = Create(config, automationMode, instanceType);
+        using var recorder = DispatcherTestRecorder.Create(config);
+        var dispatcher = Create(config, recorder, automationMode, instanceType);
         using var timer = Timer(dispatcher);
         var trigger = new RecordingTrigger(config); Install(dispatcher, trigger);
         Assert.Equal(suppressed, dispatcher.ConfiguredTriggersSuppressed);
@@ -49,7 +51,8 @@ public sealed class AutomationConfiguredTriggerTests
     public void TaskLeaseWorksButTaskEndAndReplacementSlotsRemainSuppressed()
     {
         var config = new AllConfig(); config.AutoSkipConfig.Enabled = true;
-        var dispatcher = Create(config, true, BetterGiInstanceType.ChildSession);
+        using var recorder = DispatcherTestRecorder.Create(config);
+        var dispatcher = Create(config, recorder, true, BetterGiInstanceType.ChildSession);
         using var timer = Timer(dispatcher);
         var first = new RecordingTrigger(config); Install(dispatcher, first);
         Assert.Empty(Sync(dispatcher)); Assert.Equal(0, first.Enabled);
@@ -79,7 +82,8 @@ public sealed class AutomationConfiguredTriggerTests
             template.MaskWindowDrawingBoard, template.MaskWindowMapState);
         var mask = new RecordingMaskHost();
         var config = new AllConfig(); config.AutoSkipConfig.Enabled = true;
-        var dispatcher = Create(config, true, BetterGiInstanceType.ChildSession, mask);
+        using var recorder = DispatcherTestRecorder.Create(config);
+        var dispatcher = Create(config, recorder, true, BetterGiInstanceType.ChildSession, mask);
         using var timer = Timer(dispatcher);
         Set(dispatcher, "_runtime", runtime);
         var trigger = new RecordingTrigger(config); Install(dispatcher, trigger);
@@ -99,7 +103,9 @@ public sealed class AutomationConfiguredTriggerTests
     [Fact]
     public void StatusProofRetainsTypedVersionAndPolicyWithoutInventingIdle()
     {
-        var dispatcher = Create(new AllConfig(), true, BetterGiInstanceType.ChildSession);
+        var config = new AllConfig();
+        using var recorder = DispatcherTestRecorder.Create(config);
+        var dispatcher = Create(config, recorder, true, BetterGiInstanceType.ChildSession);
         using var timer = Timer(dispatcher);
         var status = new ExternalControlStatus
         {
@@ -116,9 +122,9 @@ public sealed class AutomationConfiguredTriggerTests
     }
 
     /// <summary>Construct the actual dispatcher with explicit inert startup facts.</summary>
-    private static TaskTriggerDispatcher Create(AllConfig config, bool automationMode, BetterGiInstanceType type,
+    private static TaskTriggerDispatcher Create(AllConfig config, MapTrackRecorder recorder, bool automationMode, BetterGiInstanceType type,
         RecordingMaskHost? mask = null) =>
-        new(NullLogger<TaskTriggerDispatcher>.Instance, null!, mask ?? new RecordingMaskHost(), config, automationMode, type);
+        new(NullLogger<TaskTriggerDispatcher>.Instance, null!, mask ?? new RecordingMaskHost(), config, recorder, automationMode, type);
 
     /// <summary>Own and dispose the never-started timer without invoking production UI teardown.</summary>
     private static System.Timers.Timer Timer(TaskTriggerDispatcher dispatcher) =>
@@ -217,7 +223,7 @@ public sealed class AutomationConfiguredTriggerTests
         /// <inheritdoc />
         public event EventHandler<MaskWindowState>? StateChanged { add { } remove { } }
         /// <inheritdoc />
-        public void Attach(nint handle) { }
+        public void Attach(RECT gameBounds) { }
         /// <inheritdoc />
         public void Detach() { }
         /// <inheritdoc />

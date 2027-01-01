@@ -397,27 +397,45 @@ class SerializedStreamTests(unittest.TestCase):
                 self.assertTrue(bridge.released.is_set())
 
     def test_reused_source_waits_after_terminal_without_reset_or_inference(self):
-        with tempfile.TemporaryDirectory() as folder:
-            saved, repeats = [], []
-            bridge = HistoryBridge()
-            def reuse(row):
-                """Re-poll the same immutable source briefly after its action has completed."""
-                if not bridge.terminal_returned or row.get('receipts'):
-                    saved[:] = [copy.deepcopy(row)]
-                elif len(repeats) < 2:
-                    old = saved[0]
-                    row = copy.deepcopy(old)
-                    row['receipts'] = []
-                    row['serverNowMs'] = bridge.now()
-                    row['sourceFrameAgeMs'] = row['serverNowMs']-row['sourceFrame']['capturedAtMs']
-                    repeats.append(len(bridge.actions))
+        """A post-action image can authorize one inference even if we keep receiving it."""
+        bridge, policy = HistoryBridge(), HistoryPolicy()
+        saved, waited = [], []
+        terminal = bridge.terminal
+
+        def deliver_late(*, cancel=False):
+            # Each image was acquired one millisecond before the reply. Deliver
+            # the first completion with a view captured strictly after its horizon.
+            if (not cancel and bridge.pending and len(bridge.actions) == 1
+                    and bridge.now() <= bridge.pending['endedAtMs'] + 1):
+                return []
+            return terminal(cancel=cancel)
+
+        def reuse(row):
+            # Keep returning that exact source through the second completion.
+            # Receipts and the server clock belong to the current poll.
+            if not saved:
+                if row.get('receipts'):
+                    saved.append(copy.deepcopy(row))
                 return row
-            # Preserve the receipt-carrying source; repeat only subsequent polls.
-            bridge.user_transform = reuse
-            _, report, _, _, policy = run_fixture(folder, bridge)
-            self.assertEqual(repeats, [1, 1])
-            self.assertEqual(len(policy.images), 3)
-            self.assertEqual([event['history']['afterFrames'] for event in report['executedHistoryEvents']], [1, 2, 3])
+            if len(waited) == 2:
+                return row
+            if len(bridge.completed) >= 2:
+                waited.append((len(policy.images), len(bridge.actions)))
+            poll = copy.deepcopy(saved[0])
+            poll.update(receipts=row['receipts'], serverNowMs=row['serverNowMs'])
+            poll['sourceFrameAgeMs'] = poll['serverNowMs'] - poll['sourceFrame']['capturedAtMs']
+            return poll
+
+        bridge.user_transform = reuse
+        with tempfile.TemporaryDirectory() as folder, patch.object(bridge, 'terminal', deliver_late):
+            _, report, _, _, _ = run_fixture(folder, bridge, policy)
+        self.assertEqual(waited, [(2, 2), (2, 2)])
+        first, second, third = [a['frameId'] for a in bridge.actions]
+        self.assertLess(first, second)
+        self.assertEqual(second, saved[0]['frameId'])
+        self.assertGreater(third, second)
+        self.assertEqual(len(policy.images), 3)
+        self.assertEqual([event['history']['afterFrames'] for event in report['executedHistoryEvents']], [1, 2, 3])
 
     def test_hazard_while_prediction_is_in_flight_prevents_dispatch(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -3,7 +3,6 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 using BetterGenshinImpact.Core.Recognition.OCR.Engine.data;
-using BetterGenshinImpact.Core.Recognition.OpenCv;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using OpenCvSharp;
 using OpenCvSharp.Dnn;
@@ -12,40 +11,6 @@ namespace BetterGenshinImpact.Core.Recognition.OCR.Engine;
 
 public static class OcrUtils
 {
-    /// <summary>
-    ///     预处理速度比unsafe快5倍以上,且吃的资源还少
-    /// </summary>
-    /// <param name="inputImage">输入图像，若不是灰度图会转换</param>
-    /// <param name="tensorMemoryOwnser">tensor的Memory，用完需要释放</param>
-    /// <returns></returns>
-    public static Tensor<float> ToTensorYapDnn(Mat inputImage, out IMemoryOwner<float> tensorMemoryOwnser)
-    {
-        using var rt = new ResourcesTracker();
-        Mat dst;
-        // 221*32是个什么鬼
-        if (inputImage.Channels() > 1)
-        {
-            var resize = rt.T(ResizeHelper.ResizeTo(inputImage, 221, 32));
-            dst = rt.NewMat(resize.Size(), MatType.CV_8UC1, Scalar.Black);
-            Cv2.CvtColor(resize, dst, ColorConversionCodes.BGR2GRAY);
-        }
-        else
-        {
-            dst = rt.T(ResizeHelper.ResizeTo(inputImage, 221, 32));
-        }
-
-        // 填充到 384x32
-        var padded = rt.NewMat(new Size(384, 32), MatType.CV_8UC1, Scalar.Black);
-        padded[new Rect(0, 0, 221, 32)] = dst;
-        // 使用向量运算代替循环
-        var blob = rt.T(CvDnn.BlobFromImage(padded, 1.0 / 255.0, default, default, false, false));
-        var nCols = padded.Cols * padded.Rows;
-        tensorMemoryOwnser = MemoryPool<float>.Shared.Rent(nCols);
-        // 内存复制，如果直接传指针构建的话速度还不如多复制一份
-        blob.AsSpan<float>().CopyTo(tensorMemoryOwnser.Memory.Span);
-        return new DenseTensor<float>(tensorMemoryOwnser.Memory[..nCols], [1, 1, 32, 384]);
-    }
-
     /// <summary>
     ///     用于Det模型
     ///     归一化,标准化并返回Tensor。
@@ -191,4 +156,30 @@ public static class OcrUtils
         denseTensor.Buffer.Span.CopyTo(mat.AsSpan<float>());
         return mat;
     }
+
+    /// <summary>
+    ///     超小图（宽高和不足 64）先补黑边到至少 32x32，与 PaddleOCR Python 的 DetResizeForTest 一致。
+    ///     ONNX 与 ncnn 两条 det 预处理路径共用。
+    /// </summary>
+    public static Mat PrepareTinyImage(Mat src)
+    {
+        if (src.Width + src.Height >= 64) return src.Clone();
+        var newHeight = Math.Max(32, src.Height);
+        var newWidth = Math.Max(32, src.Width);
+        var padded = new Mat(newHeight, newWidth, src.Type(), Scalar.Black);
+        using var roi = padded[new Rect(0, 0, src.Width, src.Height)];
+        src.CopyTo(roi);
+        return padded;
+    }
+
+    /// <summary>按 limit_type（max / min / resize_long）规则计算缩放比，与 PaddleOCR Python 一致。</summary>
+    public static double CalculateResizeRatio(int width, int height, int limitSideLen, string limitType)
+        => limitType switch
+        {
+            "max" => Math.Max(height, width) > limitSideLen ? 1.0 * limitSideLen / Math.Max(height, width) : 1.0,
+            "min" => Math.Min(height, width) < limitSideLen ? 1.0 * limitSideLen / Math.Min(height, width) : 1.0,
+            "resize_long" => 1.0 * limitSideLen / Math.Max(height, width),
+            _ => throw new ArgumentOutOfRangeException(nameof(limitType), limitType,
+                "limitType only supports max/min/resize_long")
+        };
 }

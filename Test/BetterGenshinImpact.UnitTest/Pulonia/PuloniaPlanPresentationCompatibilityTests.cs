@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using BetterGenshinImpact.Pulonia.Models;
 using BetterGenshinImpact.Pulonia.Services;
@@ -18,6 +20,7 @@ public sealed class PuloniaPlanPresentationCompatibilityTests : IDisposable
     {
         var original = LegacyPlan();
         var expected = (JObject)original.DeepClone();
+        expected["schema_version"] = PuloniaTaskPlan.CurrentSchemaVersion;
         expected["root_task"]!["is_expanded"]!.Parent!.Remove();
         expected["root_task"]!["children"]![0]!["is_expanded"]!.Parent!.Remove();
         var bytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(original.ToString())).ToArray();
@@ -102,7 +105,10 @@ public sealed class PuloniaPlanPresentationCompatibilityTests : IDisposable
     {
         var bytes = Encoding.UTF8.GetBytes(LegacyPlan().ToString());
         var path = await WritePlanAsync(bytes);
-        Directory.CreateDirectory(Path.Combine(_directory, "plan-view-state.json"));
+        // Allow the sidecar read, then deny its atomic replacement after the originals are saved.
+        var sidecar = Path.Combine(_directory, "plan-view-state.json");
+        await File.WriteAllTextAsync(sidecar, PuloniaTaskJson.Write(new PuloniaTaskPlanViewState()));
+        using var locked = File.Open(sidecar, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var store = new PuloniaTaskStore(_directory);
         await Assert.ThrowsAsync<IOException>(() => store.LoadPlanAsync("legacy_plan"));
         Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
@@ -193,9 +199,7 @@ public sealed class PuloniaPlanPresentationCompatibilityTests : IDisposable
     [Fact]
     public async Task CurrentPlanReadRemainsReadOnly()
     {
-        var original = LegacyPlan();
-        original["root_task"]!["is_expanded"]!.Parent!.Remove();
-        original["root_task"]!["children"]![0]!["is_expanded"]!.Parent!.Remove();
+        var original = CurrentPlan();
         var bytes = Encoding.UTF8.GetBytes(original.ToString());
         var path = await WritePlanAsync(bytes);
         using var held = new FileStream(Path.Combine(_directory, ".writer.lock"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
@@ -210,10 +214,8 @@ public sealed class PuloniaPlanPresentationCompatibilityTests : IDisposable
     [Fact]
     public void CurrentPlanWithoutPresentationKeepsOrdinarySerializerBehavior()
     {
-        var json = LegacyPlan();
+        var json = CurrentPlan();
         var root = (JObject)json["root_task"]!;
-        root["is_expanded"]!.Parent!.Remove();
-        root["children"]![0]!["is_expanded"]!.Parent!.Remove();
         json.Remove("root_task"); json["ROOT_TASK"] = root;
         var loaded = PuloniaTaskJson.ReadPlan(json.ToString());
         Assert.Equal("root", loaded.RootTask.Id);
@@ -279,14 +281,11 @@ public sealed class PuloniaPlanPresentationCompatibilityTests : IDisposable
     public async Task LegacyLongIdsRoundTripWithoutReidentification()
     {
         var json = LegacyPlan(); var id = new string('p', 96); var taskId = new string('t', 96);
-        var accountId = "account_0123456789abcdef0123456789abcdef";
         json["id"] = id; json["root_task"]!["id"] = taskId;
-        json["accounts"] = new JArray(new JObject { ["account_id"] = accountId });
         await WritePlanAsync(Encoding.UTF8.GetBytes(json.ToString()), id);
         using var store = new PuloniaTaskStore(_directory);
         var loaded = await store.LoadPlanAsync(id);
         Assert.Equal(id, loaded!.Id); Assert.Equal(taskId, loaded.RootTask.Id);
-        Assert.Equal(accountId, Assert.Single(loaded.Accounts).AccountId);
         Assert.Equal(new[] { taskId }, (await store.LoadPlanViewStateAsync()).CollapsedTaskIds[id]);
         Assert.Throws<PuloniaTaskValidationException>(() => PuloniaTaskValidator.ValidateId(new string('a', 97), "legacy"));
     }
@@ -307,13 +306,106 @@ public sealed class PuloniaPlanPresentationCompatibilityTests : IDisposable
         else Assert.Throws<PuloniaTaskValidationException>(() => PuloniaTaskJson.ReadPlan(json.ToString()));
     }
 
+    /// <summary>Check the timeout and output that the old process runner actually used.</summary>
+    [Theory]
+    [InlineData(true, null, 60)]
+    [InlineData(true, 7, 7)]
+    [InlineData(false, 60, 0)]
+    public void UpgradedShellWouldRunWithTheSameOptions(bool custom, int? timeout, int effectiveTimeout)
+    {
+        var plan = LegacyPlan();
+        var task = (JObject)plan.SelectToken("$.root_task.children[0]")!;
+        task["task_type"] = "shell";
+        var parameters = new JObject { ["shell_config_enabled"] = custom };
+        if (timeout.HasValue) parameters["shell_timeout_seconds"] = timeout.Value;
+        task["parameters"] = parameters;
+        var upgraded = PuloniaTaskJson.ReadPlan(plan.ToString()).RootTask.Children.Single();
+
+        // Bind values into effective parameters exactly as the new executor does.
+        var options = PuloniaTaskCommonSettings.CreateDefaults("shell");
+        var bindings = PuloniaSettingCatalog.CreateBindings(PuloniaSettingCatalog.ShellCategory);
+        foreach (var setting in upgraded.Settings.Properties())
+            options[bindings[setting.Name]] = setting.Value.DeepClone();
+        var config = PuloniaTaskCommonSettings.FromParameters("shell", options);
+        Assert.Equal(effectiveTimeout, config.ShellConfig.Timeout);
+        Assert.Equal(custom, config.ShellConfig.Output);
+        Assert.True(config.ShellConfig.NoWindow);
+    }
+
+    /// <summary>A schema-only upgrade writes no editor state, even if that separate file needs repair.</summary>
+    [Fact]
+    public async Task UpgradingAVersionWithoutFoldsLeavesEditorStateAlone()
+    {
+        var plan = LegacyPlan();
+        var task = (JObject)plan.SelectToken("$.root_task.children[0]")!;
+        ((JObject)plan["root_task"]!).Remove("is_expanded");
+        task.Remove("is_expanded");
+        var path = await WritePlanAsync(Encoding.UTF8.GetBytes(plan.ToString()));
+        var view = Path.Combine(_directory, "plan-view-state.json");
+        await File.WriteAllTextAsync(view, "{} is not valid");
+
+        using var store = new PuloniaTaskStore(_directory);
+        var upgraded = await store.LoadPlanAsync("legacy_plan");
+        Assert.NotNull(upgraded);
+        Assert.Equal(PuloniaTaskPlan.CurrentSchemaVersion, upgraded!.SchemaVersion);
+        Assert.Equal("{} is not valid", await File.ReadAllTextAsync(view));
+        var published = await File.ReadAllBytesAsync(path);
+
+        using var reopened = new PuloniaTaskStore(_directory);
+        var again = await reopened.LoadPlanAsync("legacy_plan");
+        var parameters = Assert.Single(again!.RootTask.Children).Parameters;
+        Assert.True(JToken.DeepEquals(task["parameters"], parameters));
+        Assert.Equal(published, await File.ReadAllBytesAsync(path));
+        Assert.Equal("{} is not valid", await File.ReadAllTextAsync(view));
+    }
+
+    /// <summary>An actionable refusal leaves the executable plan, backup and editor state untouched.</summary>
+    [Theory]
+    [InlineData("accounts", "[{\"account_id\":\"account_0123456789abcdef0123456789abcdef\"}]")]
+    [InlineData("triggers", "[{\"kind\":\"cron\",\"enabled\":true,\"cron\":\"0 4 * * *\"}]")]
+    [InlineData("purpose", "\"one_dragon\"")]
+    [InlineData("root_task.children[0].task_type", "\"csharp\"")]
+    [InlineData("root_task.children[0].parameters.pathing_enabled", "false")]
+    [InlineData("root_task.children[0].preset_id", "\"shelved\"")]
+    [InlineData("root_task.children[0].parameter_overrides", "[{\"values\":{}}]")]
+    [InlineData("root_task.children[0].parameters.party_source", "\"team\"")]
+    [InlineData("root_task.children[0].settings", "{}")]
+    [InlineData("root_task.children[0].ID", "\"wrong\"")]
+    public async Task IncompatiblePlanIdentifiesTheChoiceAndLeavesAllFilesUnchanged(string field, string value)
+    {
+        var plan = LegacyPlan();
+        var end = field.LastIndexOf('.');
+        var owner = end < 0 ? plan : (JObject)plan.SelectToken(field[..end])!;
+        owner[field[(end + 1)..]] = JToken.Parse(value);
+
+        var bytes = Encoding.UTF8.GetBytes(plan.ToString());
+        var path = await WritePlanAsync(bytes);
+        await File.WriteAllTextAsync(path + ".bak", "existing backup");
+        var view = Path.Combine(_directory, "plan-view-state.json");
+        await File.WriteAllTextAsync(view, "previous editor state");
+
+        // Snapshot every file so unexpected sidecars and archived originals are caught too.
+        Dictionary<string, string> Snapshot() => Directory.EnumerateFiles(_directory, "*", SearchOption.AllDirectories)
+            .ToDictionary(p => p, p => Convert.ToHexString(File.ReadAllBytes(p)), StringComparer.Ordinal);
+
+        using var store = new PuloniaTaskStore(_directory);
+        var before = Snapshot();
+        var error = await Assert.ThrowsAsync<JsonSerializationException>(() => store.LoadPlanAsync("legacy_plan"));
+        Assert.Contains(field, error.Message);
+        Assert.Equal(before.OrderBy(p => p.Key), Snapshot().OrderBy(p => p.Key));
+    }
+
     /// <summary>Small explicit legacy writer-shaped fixture; parameters contain a namesake that must survive.</summary>
     private static JObject LegacyPlan() => JObject.Parse("""
         {"schema_version":2,"id":"legacy_plan","revision":7,"name":"Legacy",
          "root_task":{"id":"root","name":"Root","task_type":"group","is_expanded":false,
-          "children":[{"id":"leaf","name":"Leaf","task_type":"csharp","is_enabled":false,"is_expanded":true,
-           "parameters":{"operation":"sample.sum","values":[0],"is_expanded":false,"nested":{"is_expanded":null}}}]}}
+          "children":[{"id":"leaf","name":"Leaf","task_type":"javascript","path":"script","is_enabled":false,"is_expanded":true,
+           "parameters":{"values":[0],"is_expanded":false,"nested":{"is_expanded":null}}}]}}
         """);
+
+    /// <summary>Use the current plan writer so read-only tests never exercise the v2 migration by mistake.</summary>
+    private static JObject CurrentPlan() =>
+        JObject.Parse(PuloniaTaskJson.WritePlan(PuloniaTaskJson.ReadPlan(LegacyPlan().ToString())));
 
     /// <summary>Write only this test's synthetic input, preserving caller-supplied original bytes.</summary>
     private async Task<string> WritePlanAsync(byte[] bytes, string id = "legacy_plan")

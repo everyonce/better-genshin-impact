@@ -38,6 +38,9 @@ internal sealed class RdpActiveXHost : AxHost
     private bool _skipSavedCredentials;
     private int _savedCredentialsRevision = -1;
     private bool _inputBlocked;
+    private bool _credentialUsedForCurrentAttempt;
+
+    internal event EventHandler? ConnectionStarting;
 
     internal event EventHandler<ChildSessionConnectionFailedEventArgs>? ConnectionFailed;
 
@@ -55,10 +58,20 @@ internal sealed class RdpActiveXHost : AxHost
     /// <summary>Windows has yet to report either a completed sign-in or a disconnect.</summary>
     internal bool SigningIn => _connectionAttemptInProgress;
 
+    /// <summary>The server answered. Windows may still be waiting for interactive sign-in.</summary>
+    internal bool TransportConnected { get; private set; }
+
     internal int ConnectedState
     {
         get
         {
+            // Never reenter the ActiveX server while it is waiting on this
+            // dispatcher. Only publish a usable connection after LoginComplete.
+            if (SigningIn)
+            {
+                return 2;
+            }
+
             if (!IsHandleCreated)
             {
                 return 0;
@@ -135,12 +148,14 @@ internal sealed class RdpActiveXHost : AxHost
             extendedSettings.set_Property("ConnectToChildSession", ref connectToChildSession);
         });
 
+        TransportConnected = false;
         _connectionAttemptInProgress = true;
         _connectionFailureReported = false;
         _lastConnectionDiagnostic = null;
         _disconnectRequested = false;
         try
         {
+            ConnectionStarting?.Invoke(this, EventArgs.Empty);
             RunComStep(I18nService.Instance.Translate("调用 RDP Connect()"), () => InvokeComMethod(client, "Connect"));
         }
         catch
@@ -159,9 +174,14 @@ internal sealed class RdpActiveXHost : AxHost
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool UseVerifiedWindowsSignIn { get; set; }
 
+    /// <summary>Choose the interactive login saved by this installation before an upgrade.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool UseDesktopCloneCredential { get; set; }
+
     /// <summary>Select one sign-in method before connecting the native client.</summary>
     internal void ConfigureWindowsSignIn(object client)
     {
+        _credentialUsedForCurrentAttempt = false;
         if (UnattendedWindowsSignIn)
         {
             // Verify the installed native client can suppress prompts before it
@@ -211,7 +231,7 @@ internal sealed class RdpActiveXHost : AxHost
         ChildSessionCredential? credential;
         try
         {
-            credential = ChildSessionCredentials.Read();
+            credential = ChildSessionCredentials.ReadInteractive(UseDesktopCloneCredential);
         }
         catch
         {
@@ -237,6 +257,7 @@ internal sealed class RdpActiveXHost : AxHost
         SetComProperty(client, "Domain", domain);
         nonScriptable.put_ClearTextPassword(credential.Password);
         _savedCredentialsInUse = true;
+        _credentialUsedForCurrentAttempt = true;
     }
 
     private void StopRetryingSavedCredentials()
@@ -487,6 +508,7 @@ internal sealed class RdpActiveXHost : AxHost
 
     private void OnDisconnected(int disconnectReason)
     {
+        TransportConnected = false;
         var failedWhileConnecting = _connectionAttemptInProgress;
         _connectionAttemptInProgress = false;
 
@@ -533,7 +555,10 @@ internal sealed class RdpActiveXHost : AxHost
         ReportConnectionFailure(
             message,
             disconnectReason,
-            extendedDisconnectReason);
+            extendedDisconnectReason,
+            credentialRejected: failedWhileConnecting
+                                && _credentialUsedForCurrentAttempt
+                                && IsCredentialRejectedDisconnect(disconnectReason));
     }
 
     private async void ConnectPendingReconnect()
@@ -604,7 +629,9 @@ internal sealed class RdpActiveXHost : AxHost
                 I18nService.Instance.Translate("RDP 登录阶段："),
                 I18nService.Instance.Translate("RDP 登录失败："),
                 StringComparison.Ordinal),
-            errorCode);
+            errorCode,
+            credentialRejected: _credentialUsedForCurrentAttempt
+                                && IsCredentialRejectedLogonError(errorCode));
     }
 
     private int TryGetExtendedDisconnectReason()
@@ -648,7 +675,8 @@ internal sealed class RdpActiveXHost : AxHost
     private void ReportConnectionFailure(
         string message,
         int errorCode,
-        int? extendedErrorCode = null)
+        int? extendedErrorCode = null,
+        bool credentialRejected = false)
     {
         if (_connectionFailureReported)
         {
@@ -661,7 +689,19 @@ internal sealed class RdpActiveXHost : AxHost
             new ChildSessionConnectionFailedEventArgs(
                 message,
                 errorCode,
-                extendedErrorCode));
+                extendedErrorCode,
+                credentialRejected));
+    }
+
+    private static bool IsCredentialRejectedDisconnect(int disconnectReason)
+    {
+        // 0x807：登录失败（用户名或密码错误）；0xA07：用户不存在。
+        return disconnectReason is 0x807 or 0xA07;
+    }
+
+    private static bool IsCredentialRejectedLogonError(int errorCode)
+    {
+        return errorCode is 0 or unchecked((int)0xC000006D);
     }
 
     private static bool IsNormalDisconnect(
@@ -942,6 +982,7 @@ internal sealed class RdpActiveXHost : AxHost
 
         public void OnConnected()
         {
+            owner.TransportConnected = true;
         }
 
         public void OnLoginComplete()

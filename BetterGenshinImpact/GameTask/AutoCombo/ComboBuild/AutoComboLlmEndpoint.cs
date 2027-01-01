@@ -1,3 +1,5 @@
+using BetterGenshinImpact.Core.Llm;
+using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild.FishRelief;
 using System;
 
 namespace BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
@@ -10,27 +12,27 @@ namespace BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
 public static class AutoComboLlmEndpoint
 {
     /// <summary>
-    /// Anthropic 官方生产环境地址。
-    /// 这里不沿用 SDK 的 ANTHROPIC_BASE_URL 环境变量回退：否则用户机器上的环境变量会在界面上看不出来的情况下
-    /// 决定密钥发往哪个地址。
-    /// </summary>
-    public const string AnthropicDefaultBaseUrl = "https://api.anthropic.com";
-
-    /// <summary>
     /// 解析并校验服务地址。
+    /// 发鱼站始终使用内置网关地址（忽略配置中可能残留的地址，含历史本机联调地址）；
     /// OpenAI 兼容端点必填；Anthropic 允许留空（返回 null，表示使用官方地址）。
-    /// 地址非 HTTPS 且不是本机回环时直接报错：密钥会随每个请求明文发出。
+    /// 自定义公网端点必须使用 HTTPS。回环和内网地址允许使用 HTTP。请求发鱼站内置地址时不携带用户密钥。
     /// </summary>
     public static Uri? Resolve(string endpointText, string provider, out bool isLoopback)
     {
-        isLoopback = false;
+        if (provider == AutoComboLlmProvider.FishRelief)
+        {
+            // 发鱼站由客户端内置地址，用户无需填写；配置里的旧值保留但不再生效
+            return LlmEndpoint.Parse(FishReliefGateway.DefaultEndpoint, out isLoopback, allowsInsecure: true);
+        }
+
         if (string.IsNullOrWhiteSpace(endpointText))
         {
             if (provider == AutoComboLlmProvider.OpenAiCompatible)
             {
-                throw new Exception("请先在任务设置页的“自动连招”卡片中配置 LLM 服务地址");
+                throw new Exception("Enter an endpoint in Task Settings under Auto Combo.");
             }
 
+            isLoopback = false;
             return null;
         }
 
@@ -41,23 +43,38 @@ public static class AutoComboLlmEndpoint
         }
         catch (UriFormatException e)
         {
-            throw new Exception($"LLM 服务地址无效：{endpointText}", e);
+            throw new ArgumentException("Enter a valid absolute URL for the Auto Combo endpoint.", nameof(endpointText), e);
         }
 
         var error = AutoComboEndpointValidator.GetValidationError(endpoint, out isLoopback);
         if (error is not null)
-            throw new Exception($"Invalid LLM service URL: {error} ({endpointText})");
+            throw new InvalidOperationException($"This Auto Combo endpoint cannot be used because {error}.");
         return endpoint;
     }
 
     /// <summary>
-    /// 取 Anthropic 的服务根地址：留空时用官方地址，填写时去掉结尾斜杠，
-    /// 避免与 /v1/... 路径自行拼接时组成双斜杠。
+    /// 是否需要配置密钥：发鱼站由网关统一鉴权，客户端密钥可留空；本机回环地址同样豁免（本地中转/本地模型）。
     /// </summary>
-    public static string ResolveAnthropicBaseUrl(Uri? endpoint)
+    public static bool RequiresApiKey(string provider, bool isLoopback)
     {
-        return endpoint is null
-            ? AnthropicDefaultBaseUrl
-            : $"{endpoint.Scheme}://{endpoint.Authority}{endpoint.AbsolutePath.TrimEnd('/')}";
+        return provider != AutoComboLlmProvider.FishRelief && !isLoopback;
+    }
+
+    /// <summary>
+    /// Resolve the endpoint and its credential together for both chat and model discovery.
+    /// </summary>
+    internal static (string Provider, Uri? Endpoint, string ApiKey) ForRequest(
+        string provider, string endpointText, string configuredKey)
+    {
+        var normalized = AutoComboLlmProvider.Normalize(provider);
+        var endpoint = Resolve(endpointText, normalized, out var local);
+
+        // The built-in HTTP gateway is anonymous. Switching providers can
+        // leave a private API key in settings. Never forward it here.
+        var key = normalized == AutoComboLlmProvider.FishRelief ? string.Empty : configuredKey;
+        if (string.IsNullOrWhiteSpace(key) && RequiresApiKey(normalized, local))
+            throw new InvalidOperationException("Add an API key for this provider in Task Settings under Auto Combo.");
+
+        return (normalized, endpoint, key);
     }
 }

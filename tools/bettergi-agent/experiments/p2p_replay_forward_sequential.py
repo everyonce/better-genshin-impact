@@ -349,7 +349,8 @@ def main(argv=None):
         paths += [args.source/path for path in ('elefant/im_tokenizer/conv_tokenizer.py', 'elefant/torch/__init__.py',
                                                'elefant/torch/util.py', 'config/policy_model/150M.yaml')]
         paths += [base.TOOLS/name for name in ('p2p_loader.py', 'p2p_compat_attention.py', 'p2p_rotary.py',
-                                             'goal_embedding.py', 'observation_profiles.py', 'model_adapters.py', 'stream_client.py')]
+                                             'goal_embedding.py', 'observation_profiles.py', 'policy_rgb_archive.py',
+                                             'model_adapters.py', 'stream_client.py')]
         report['sourceEvidence'] = [base.digest(path) for path in paths]
         report['upstreamRevision'] = subprocess.run(['git', '-C', str(args.source), 'rev-parse', 'HEAD'],
                                                     capture_output=True, text=True, check=True).stdout.strip()

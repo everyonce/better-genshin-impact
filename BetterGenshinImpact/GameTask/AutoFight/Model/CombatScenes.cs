@@ -411,7 +411,7 @@ public class CombatScenes : IDisposable
         {
             var nameRect = nameRects?[i] ?? default;
             // 根据手动写的出招表来优化CD
-            var cd = Avatar.ParseActionSchedulerByCd(names[i], cdConfig);
+            var cd = Avatar.ReadPartyCooldown(names[i], cdConfig);
             avatars[i] = new Avatar(_runtime, _config, this, names[i], i + 1, nameRect, cd ?? -1)
             {
                 IndexRect = avatarIndexRectList[i]
@@ -431,7 +431,7 @@ public class CombatScenes : IDisposable
         List<string> names = [];
         foreach (var t in Avatars)
         {
-            var mCd = Avatar.ParseActionSchedulerByCd(t.Name, cdConfig);
+            var mCd = Avatar.ReadPartyCooldown(t.Name, cdConfig);
             t.ManualSkillCd = mCd ?? -1;
             if (mCd is null) continue;
             names.Add(t.Name);

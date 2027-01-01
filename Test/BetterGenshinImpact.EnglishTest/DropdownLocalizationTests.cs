@@ -1,14 +1,19 @@
+using System;
 using System.ComponentModel;
 using System.Globalization;
+using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Threading;
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.AutoSkip;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.View.Converters;
 using BetterGenshinImpact.View.Controls;
+using BetterGenshinImpact.ViewModel.Pages;
 using Wpf.Ui.Violeta.Controls;
 using Xunit;
 
@@ -16,6 +21,63 @@ namespace BetterGenshinImpact.EnglishTest;
 
 public sealed class DropdownLocalizationTests
 {
+    /// <summary>Switch language while an overlay section is open, without changing the user's settings.</summary>
+    [Fact]
+    public void ExpandedOverlaySettingsChangeLanguageInPlace() => RunSta(() =>
+    {
+        var i18n = I18nService.Instance;
+        var previous = i18n.CurrentLanguage;
+        try
+        {
+            // Create the actual settings while English is active to catch labels translated too early.
+            i18n.ChangeLanguage("en");
+            var edits = 0;
+            var groups = OverlayStyleSettingGroup.Create(new MaskWindowConfig(), new AutoSkipConfig(), () => edits++);
+            var summary = groups.Single(g => g.Kind == OverlayStyleSettingGroupKind.Synopsis);
+            var color = summary.Items.Single(item => item.DisplayName == "简介文字颜色");
+            summary.IsExpanded = true;
+            var heading = Bind(summary, nameof(summary.Name));
+            var label = Bind(color, nameof(color.DisplayName));
+            DrainBindings();
+            Assert.Equal("Story summary overlay", heading.Text);
+            Assert.Equal("Text color", label.Text);
+
+            i18n.ChangeLanguage("zh-Hans");
+            DrainBindings();
+            Assert.Equal("剧情简介遮罩", heading.Text);
+            Assert.Equal("简介文字颜色", label.Text);
+            Assert.True(summary.IsExpanded);
+            Assert.Equal(0, edits);
+        }
+        finally
+        {
+            i18n.ChangeLanguage(previous);
+        }
+
+        // Use the same one-way binding as i18n:TB in the settings page.
+        static TextBlock Bind(object model, string path)
+        {
+            var text = new TextBlock { DataContext = model };
+            text.SetBinding(TextBlock.TextProperty, OptionDisplay.CreateBinding(new Binding(path)));
+            return text;
+        }
+    });
+
+    /// <summary>The menu must select the same language that its label promises.</summary>
+    [Fact]
+    public void BuiltInLanguageChoicesHaveDistinctCodes()
+    {
+        var options = I18nService.Instance.Languages;
+        var english = Assert.Single(options, option => string.Equals(option.Code, "en", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("English", english.DisplayName);
+        Assert.Equal(english.Code, I18nService.DefaultLanguage);
+
+        var simplified = Assert.Single(options, option => option.DisplayName == "简体中文");
+        var traditional = Assert.Single(options, option => option.DisplayName == "繁體中文");
+        Assert.Equal("zh-Hans", simplified.Code);
+        Assert.Equal("zh-Hant", traditional.Code);
+    }
+
     private enum ExampleOption { [Description("启动")] Start }
 
     [Fact]

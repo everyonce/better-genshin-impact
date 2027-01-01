@@ -476,7 +476,7 @@ public class Duel
 
     private void LogScreenResolution()
     {
-        var gameScreenSize = SystemControl.GetGameScreenRect(_runtime.Window.Handle);
+        var gameScreenSize = _runtime.Window.Viewport;
         if (gameScreenSize.Width != 1920 || gameScreenSize.Height != 1080)
         {
             _logger.LogWarning("Game window resolution is not 1920x1080! Current resolution: {Width}x{Height}. Automated Genius Invokation may not work correctly at resolutions other than 1920x1080!", gameScreenSize.Width, gameScreenSize.Height);

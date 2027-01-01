@@ -40,6 +40,46 @@ function harness(options = {}) {
   return { api, events, stop: () => { stopped = true; }, focus: v => { liveFocus = v; }, setNow: v => { now = v; } };
 }
 
+// Reproduce the gate teleport where matching the vanishing minimap held up frame 14.
+function nativeFrame(id, capturedAt, timestamp, kind = null) {
+  return { ...frame(id, timestamp, 's', kind), hud: {
+    captureStamp: { source: 'game-capture-start', session: 's', frameId: id, capturedAt }
+  }};
+}
+
+test('leaves the journal open when the preceding world view arrives 2.5 seconds late', async () => {
+  const recording = [
+    nativeFrame(11, 10742, 10950), nativeFrame(12, 11301, 11501), nativeFrame(13, 11789, 11974),
+    nativeFrame(14, 12333, 14875),
+    // With Escape withheld, simulate the journal finishing its opening animation.
+    nativeFrame(15, 15242, 15731, 'journal')
+  ];
+  const h = harness();
+  h.api.pauseObserve = () => {
+    const o = recording.shift();
+    if (o) h.setNow(o.timestamp + 15);
+    return o;
+  };
+  const proof = await pause.ensure({ session: 's', afterFrameId: 9, requireCaptureStamp: true }, h.api);
+  assert.deepEqual(h.events.filter(e => e[0] === 'key').map(e => [e[1], e[3]]),
+    [['VK_B', 11], ['VK_J', 13]]);
+  assert.equal(proof.pauseFrameId, 15);
+  assert.equal(proof.kind, 'journal');
+});
+
+test('native pause refuses menu proof with a missing, stale or mismatched exposure', async () => {
+  for (const stamp of [undefined, null, {capturedAt: NaN}, {capturedAt: 10001}, {source: 'other'},
+                       {session: 'foreign'}, {frameId: 0}, {capturedAt: 8999}]) {
+    const invalid = nativeFrame(1, 9800, 10000, 'journal');
+    invalid.hud.captureStamp = stamp ? {...invalid.hud.captureStamp, ...stamp} : stamp;
+    const h = harness({frames: [nativeFrame(2, 9700, 10000, 'journal')]});
+    const proof = await pause.ensure({session: 's', afterFrameId: 0, initialObservation: invalid,
+                                      requireCaptureStamp: true}, h.api);
+    assert.equal(proof.pauseFrameId, 2);
+    assert.ok(!h.events.some(e => e[0] === 'key'));
+  }
+});
+
 test('fresh post-action seed requests pause before the next capture, then independently verifies Inventory',async()=>{
  const h=harness({frames:[frame(2,10650,'s','inventory')]});
  const proof=await pause.ensure({session:'s',afterFrameId:0,initialObservation:frame(1,10000)},h.api);

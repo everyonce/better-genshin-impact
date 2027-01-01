@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterGenshinImpact.Service.GameHosting;
 
 namespace BetterGenshinImpact.GameTask.SoloTask.Execution;
 
@@ -11,6 +12,9 @@ namespace BetterGenshinImpact.GameTask.SoloTask.Execution;
 /// </summary>
 public sealed class SoloTaskExecutionService
 {
+    /// <summary>Keep the worker alive while accepting, running or reporting a task.</summary>
+    private readonly WorkerActivity _activity;
+
     /// <summary>
     /// 实际运行一个任务请求的入口，测试可替换为可控执行器。
     /// </summary>
@@ -70,8 +74,10 @@ public sealed class SoloTaskExecutionService
     public SoloTaskExecutionService(
         SoloTaskRegistry registry,
         IConfigService configService,
-        ILogger<SoloTaskExecutionService> logger)
+        ILogger<SoloTaskExecutionService> logger,
+        WorkerActivity activity)
     {
+        _activity = activity;
         _registry = registry;
         _logger = logger;
         _taskExecutor = (request, cancellationToken, markRunning) =>
@@ -91,8 +97,10 @@ public sealed class SoloTaskExecutionService
     /// </summary>
     internal SoloTaskExecutionService(
         Func<SoloTaskStartRequest, CancellationToken, Action, Task<SoloTaskRunResult>> taskExecutor,
-        ILogger<SoloTaskExecutionService> logger)
+        ILogger<SoloTaskExecutionService> logger,
+        WorkerActivity? activity = null)
     {
+        _activity = activity ?? new WorkerActivity();
         _taskExecutor = taskExecutor;
         _logger = logger;
     }
@@ -113,6 +121,7 @@ public sealed class SoloTaskExecutionService
     /// </summary>
     public Task<SoloTaskOperationResponse> StartAsync(SoloTaskStartRequest request)
     {
+        using var activityScope = _activity.Begin();
         ArgumentNullException.ThrowIfNull(request);
         ActiveRun run;
         SoloTaskStatusSnapshot status;
@@ -127,7 +136,7 @@ public sealed class SoloTaskExecutionService
 
                 return Task.FromResult(Reject(
                     active.Status,
-                    $"当前实例正在运行“{GetDisplayName(active.Request.TaskId)}”"));
+                    $"正在运行“{GetDisplayName(active.Request.TaskId)}”"));
             }
 
             if (request.RunId == Guid.Empty)
@@ -169,7 +178,7 @@ public sealed class SoloTaskExecutionService
 
             if (_activeRun.Request.RunId != request.RunId)
             {
-                return Task.FromResult(Reject(_activeRun.Status, "目标运行已经发生变化，请刷新实例状态"));
+                return Task.FromResult(Reject(_activeRun.Status, "目标运行已经发生变化，请刷新状态"));
             }
 
             if (_activeRun.Status.State == SoloTaskRunState.Stopping)
@@ -192,6 +201,7 @@ public sealed class SoloTaskExecutionService
     /// </summary>
     private async Task ExecuteAsync(ActiveRun run)
     {
+        using var activityScope = _activity.Begin();
         SoloTaskRunResult result;
         try
         {
@@ -202,7 +212,7 @@ public sealed class SoloTaskExecutionService
         }
         catch (Exception exception)
         {
-            _logger.LogError(exception, "多实例独立任务运行协调器发生未处理异常");
+            _logger.LogError(exception, "独立任务运行协调器发生未处理异常");
             result = new SoloTaskRunResult
             {
                 Outcome = SoloTaskRunOutcome.Faulted,

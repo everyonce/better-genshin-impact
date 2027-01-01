@@ -13,7 +13,7 @@ test('outer protector does not swallow exhaustion and restart the capture loop',
   const original=f.context.file.readTextSync;
   let loaded=0;
   f.context.file.readTextSync=p=>p==='local-pause.js'?
-    (loaded++,'var ActOneLocalPause={ensure:async function(){var e=new Error("Pause is UNVERIFIED");e.code="PAUSE_PROTECTION_EXHAUSTED";throw e;}};'):
+    (loaded++,'var ActOneLocalPause={usableImage:function(){throw Error("No image expected");},ensure:async function(){var e=new Error("Pause is UNVERIFIED");e.code="PAUSE_PROTECTION_EXHAUSTED";throw e;}};'):
     original(p);
   await assert.rejects(()=>f.run(),
     e=>e.code==='PAUSE_PROTECTION_EXHAUSTED');

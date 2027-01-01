@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Pulonia.Services;
 using BetterGenshinImpact.Service.ChildSession;
+using BetterGenshinImpact.Service.GameHosting;
 using BetterGenshinImpact.Service.Instance;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -28,7 +29,7 @@ public sealed partial class ExternalControlService
     private InstanceEndpoint RequireUpgradeChild(UpgradeSessionBinding binding)
     {
         binding.VerifyExisting(ChildSessionNativeMethods.TryGetChildSessionId());
-        var children = _instances.GetConnectedChildInstances()
+        var children = _serviceProvider.GetRequiredService<BackgroundProcessHub>().GetConnected()
             .Where(x => x.InstanceType == BetterGiInstanceType.ChildSession).ToArray();
         if (children.Length != 1 || children[0].WindowsSessionId != binding.SessionId)
             throw new InvalidOperationException("Exactly one final child must remain authenticated in the preserved session.");
@@ -56,12 +57,14 @@ public sealed partial class ExternalControlService
                 || process.StartTime.ToUniversalTime() != child.StartedAt.UtcDateTime
                 || !string.Equals(process.MainModule?.FileName, Path.Combine(AppContext.BaseDirectory, "BetterGI.exe"), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("The connected child does not belong to the final package/lifetime.");
-            if ((await _instances.RefreshSoloTaskStatusAsync(child, token).ConfigureAwait(false)).IsActive)
+            var processes = _serviceProvider.GetRequiredService<BackgroundProcessHub>();
+            if (!await processes.IsUpgradeChildIdleAsync(child, token).ConfigureAwait(false))
                 throw new InvalidOperationException("The child has active task ownership.");
             await UpgradeCoordinator(_serviceProvider).PrepareUpgradeResumeAsync(token).ConfigureAwait(false);
+            await _serviceProvider.GetRequiredService<AccountRunScheduler>().VerifyForResumeAsync(token).ConfigureAwait(false);
             var current = RequireUpgradeChild(binding);
-            if (process.HasExited || current.ProcessId != child.ProcessId || current.StartedAt != child.StartedAt
-                || (await _instances.RefreshSoloTaskStatusAsync(current, token).ConfigureAwait(false)).IsActive)
+            if (process.HasExited || !ReferenceEquals(current, child) || current.ProcessId != child.ProcessId || current.StartedAt != child.StartedAt
+                || !await processes.IsUpgradeChildIdleAsync(current, token).ConfigureAwait(false))
                 throw new InvalidOperationException("The final child changed or became busy during state initialization.");
             var dispatcher = System.Windows.Application.Current?.Dispatcher
                 ?? throw new InvalidOperationException("The lifecycle dispatcher is unavailable.");
@@ -73,7 +76,7 @@ public sealed partial class ExternalControlService
                 if (IsRestartBusy() || !hold.IsHeld || binding.IsReleased)
                     throw new InvalidOperationException("Root admission changed before explicit release.");
                 var finalChild = RequireUpgradeChild(binding);
-                if (process.HasExited || finalChild.ProcessId != child.ProcessId || finalChild.StartedAt != child.StartedAt)
+                if (process.HasExited || !ReferenceEquals(finalChild, child))
                     throw new InvalidOperationException("The child changed before explicit release.");
                 // The durable completion belongs to explicit resume, not to copy/launch success.
                 binding.CompleteStartupFile();

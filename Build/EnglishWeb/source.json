@@ -18,10 +18,10 @@
     "package": "bgi-bsw@1.0.1",
     "license": "GPL-3.0",
     "patch": "patches/script-web-english.patch",
-    "patchSha256": "543D81BAD8F4415D8B9ABBE5489CDE0706A3D7FED23A93A8CA3601367D81E95E",
+    "patchSha256": "6E79BEE5A8D9E317EB29BF23D33F3659E994BF3F00DD6AE6ADA66ADA9541EBD0",
     "buildCommand": "npm run build",
     "buildOutput": "dist/Web/ScriptRepo/index.html",
-    "knownBuildSha256": "CF8EA9E151BCC6636B411BF15345DBDFCD45CC186C16D7B5100F80999A977F38",
+    "knownBuildSha256": "D7872C3D16168A55DE08824C2C99255A37D630601710636D9EF3A0491711598D",
     "knownBuildOutputBytes": 7401602
   }
 }

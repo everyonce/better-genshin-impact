@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -8,6 +9,7 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Monitor;
+using BetterGenshinImpact.Service.Instance.MessageHandlers;
 using Microsoft.Win32.SafeHandles;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
@@ -17,7 +19,7 @@ namespace BetterGenshinImpact.Service.Instance;
 internal sealed class InstanceConnection : IAsyncDisposable
 {
     private readonly PipeStream _stream;
-    private readonly InstanceService _owner;
+    private readonly IInstanceConnectionOwner _owner;
     private readonly ILogger _logger;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly ConcurrentDictionary<Guid, TaskCompletionSource<InstanceIpcEnvelope>> _pendingRequests = new();
@@ -41,7 +43,7 @@ internal sealed class InstanceConnection : IAsyncDisposable
     private int _disposed;
     private int _receiveLoopExited;
 
-    internal InstanceConnection(PipeStream stream, InstanceService owner, ILogger logger)
+    internal InstanceConnection(PipeStream stream, IInstanceConnectionOwner owner, ILogger logger)
     {
         _stream = stream;
         _owner = owner;
@@ -54,6 +56,21 @@ internal sealed class InstanceConnection : IAsyncDisposable
         {
             ClientProcessId = processId;
             ClientSessionId = sessionId;
+
+            // Keep accepting connections if an unverified client exits or
+            // denies access. It cannot register as an account worker.
+            if (processId > 0)
+            {
+                try
+                {
+                    using var peer = InstanceProcess.Open(processId);
+                    ClientStartedAt = peer?.Created;
+                }
+                catch (Win32Exception exception)
+                {
+                    logger.LogDebug(exception, "Could not identify this pipe client.");
+                }
+            }
         }
     }
 
@@ -67,6 +84,9 @@ internal sealed class InstanceConnection : IAsyncDisposable
     internal int? ClientProcessId { get; }
 
     internal int? ClientSessionId { get; }
+
+    /// <summary>Creation time of the Windows pipe client when we accepted the connection.</summary>
+    internal DateTimeOffset? ClientStartedAt { get; }
 
     internal Task Completion => _receiveTask ?? Task.CompletedTask;
 
@@ -234,19 +254,15 @@ internal sealed class InstanceConnection : IAsyncDisposable
                     continue;
                 }
 
-                var response = await _owner.HandleRequestAsync(
-                    this,
-                    envelope,
-                    linkedCancellationTokenSource.Token).ConfigureAwait(false);
-                if (response is not null)
+                if (envelope.Operation == InstanceOperations.Invoke)
                 {
-                    await WriteJsonAsync(response, linkedCancellationTokenSource.Token).ConfigureAwait(false);
-                    if (envelope.Operation == InstanceOperations.ApplicationShutdown
-                        && response.Success == true)
-                    {
-                        // 必须先完整写回成功响应再退出，避免根实例把正常关闭误判为管道断开。
-                        InstanceService.RequestApplicationShutdownAfterResponse();
-                    }
+                    // 执行操作可能需要很久，不能占住接收循环，否则期间收不到其他消息和响应
+                    _ = RespondAsync(envelope, linkedCancellationTokenSource.Token);
+                }
+                else
+                {
+                    // 其余消息很快完成，依次处理以保证状态和日志的顺序
+                    await RespondAsync(envelope, linkedCancellationTokenSource.Token).ConfigureAwait(false);
                 }
             }
         }
@@ -268,6 +284,27 @@ internal sealed class InstanceConnection : IAsyncDisposable
             FailPendingRequests(new IOException("The named pipe receive loop has ended."));
             Interlocked.Exchange(ref _receiveLoopExited, 1);
             _owner.ConnectionClosed(this);
+        }
+    }
+
+    /// <summary>
+    /// 处理一条请求并写回响应；连接在处理期间关闭时不再写回。
+    /// </summary>
+    private async Task RespondAsync(InstanceIpcEnvelope request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var response = await _owner.HandleRequestAsync(this, request, cancellationToken).ConfigureAwait(false);
+            await WriteJsonAsync(response, cancellationToken).ConfigureAwait(false);
+            if (request.Operation == InstanceOperations.Exit && response.Success == true)
+            {
+                // 必须先完整写回成功响应再退出，避免主程序把正常结束误判为断开
+                RootProcessClient.ShutdownApplication();
+            }
+        }
+        catch (Exception exception) when (exception is IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            _logger.LogDebug(exception, "连接已关闭，没有写回响应：{Operation}", request.Operation);
         }
     }
 

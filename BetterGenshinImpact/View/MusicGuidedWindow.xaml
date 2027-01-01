@@ -78,7 +78,7 @@
                                            FontSize="{Binding FontSize}"
                                            FontWeight="Bold"
                                            Foreground="{Binding Foreground}"
-                                           Text="{Binding Text}" />
+                                           Text="{Binding Text, Mode=OneWay}" />
                             </Border>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
@@ -100,13 +100,13 @@
                 <TextBlock x:Name="DetectionText"
                            Margin="0,4,0,0"
                            FontSize="11"
-                           Foreground="#80B9E8FF"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                            TextWrapping="Wrap"
                            Text="" />
                 <TextBlock x:Name="UnmappedText"
                            Margin="0,4,0,0"
                            FontSize="11"
-                           Foreground="#99FFB4B4"
+                           Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                            Text=""
                            Visibility="Collapsed" />
             </StackPanel>

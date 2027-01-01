@@ -10,6 +10,79 @@ const mission=require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/missi
 const original=o=>o.ocr.some(r=>r.x>1600&&r.y>1020&&r.text.includes('693306810'));
 const ctx=o=>({now:()=>o.timestamp,session:o.session,original});
 
+const guards=require('./fixtures/gate-guards-joining.json');
+const campAccount=o=>o.ocr.some(r=>r.text.includes('600000000'));
+const camp=o=>({...ctx(o),original:campAccount,aimed:true});
+
+test('guards approaching from the camp have to reach Kaeya before he can fight them',()=>{
+ const ready=guards.filter(o=>tower.closeTargets(o,camp(o),'Kaeya').length);
+ assert.deepEqual(ready.map(o=>o.frameId),[52,53]);
+ const [first,next]=ready;
+ assert.equal(tower.repeatedMelee(first,next,camp(next)).length,2);
+ const reject=edit=>{
+  const frame=JSON.parse(JSON.stringify(next));edit(frame);
+  assert.deepEqual(tower.repeatedMelee(first,frame,camp(next)),[]);
+ };
+ reject(f=>f.session='other');
+ reject(f=>f.hud.health.current=1000);
+ reject(f=>f.map.cameraAngle=270);
+ reject(f=>f.map.x+=10);
+ reject(f=>f.hud.captureStamp=first.hud.captureStamp);
+ reject(f=>f.hud.enemyBarDiagnostic.overloaded=true);
+ reject(f=>f.hud.enemyBars.find(b=>b.y<360).x+=100);
+ reject(f=>f.hud.enemyBars.filter(b=>b.y>=360).forEach(b=>b.x=200));
+});
+
+// Replay through the first proposed sword input. After a switch to Kaeya,
+// use only frames captured after the real switch (frame 50 onwards).
+async function approachGuards(firstFrame,frames=guards){
+ let cursor=frames.findIndex(f=>f.frameId===firstFrame);
+ const initial=frames[cursor],inputs=[];
+ let time=initial.timestamp;
+ const api={...camp(initial),now:()=>time,sleep:ms=>time+=ms,checkStop(){},
+  deadline:time+35000,encounterDeadline:time+35000,actionId:i=>'rotation:'+i,
+  observe(){
+   const next=frames[++cursor];
+   if(!next)throw Error('End of recording');
+   time=Math.max(time,next.timestamp);
+   return next;
+  },
+  key(key,o){
+   inputs.push([key,o.frameId]);
+   if(key==='VK_3')cursor=Math.max(cursor,frames.findIndex(f=>f.frameId===49));
+  },
+  run(o,index){
+   inputs.push(['sword',o.frameId,index]);
+   throw Error('End of recording');
+  }
+ };
+ const close=o=>tower.closeTargets(o,api,'Kaeya'),candidate=o=>tower.candidate(o,api);
+ Object.assign(api,{
+  eligible:o=>candidate(o)||close(o).length||native.encounter(o,time,api.session,api.original,false,true),
+  closeTargets:close,needsRepeat:tower.needsRepeat,repeatedMelee:(a,b)=>tower.repeatedMelee(a,b,api),
+  emptyField:o=>native.emptyField(o,time,api.session,api.original),
+  towerCandidate:candidate,runTower:(o,i)=>tower.run(o,i,api)
+ });
+ return {receipt:await native.fieldSequence(initial,api),inputs};
+}
+
+test('a guard joins while Amber is being selected',async()=>{
+ const {receipt,inputs}=await approachGuards(43);
+ assert.deepEqual(inputs,[['VK_2',44],['VK_3',46],['sword',53,0]]);
+ assert.deepEqual(receipt.guardHandoff,{towerFrameId:44,rushFrameId:45,restoredFrameId:52});
+ assert.equal(receipt.towerResult,null);
+ assert.equal(receipt.turns[0].closeWitnessFrameId,52);
+});
+
+test('resuming beside the guards requires a new observation',async()=>{
+ const {inputs}=await approachGuards(52);
+ assert.deepEqual(inputs,[['sword',53,0]]);
+ const stale=JSON.parse(JSON.stringify(guards));
+ stale.at(-1).hud.captureStamp.capturedAt=stale.at(-2).hud.captureStamp.capturedAt;
+ const rejected=await approachGuards(52,stale);
+ assert.deepEqual(rejected.inputs,[]);
+});
+
 test('a level-one label crossing the quest crop requires an isolated camp threat',()=>{
  const {campLevelLabel}=require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js');
  const row={text:'Lv.1',x:186,y:248,width:40,height:20};
@@ -519,7 +592,7 @@ test('approach from the road locates the elevated bar across different headings'
  }
 });
 
-function watchtowerReplay(edit=()=>{}){
+function watchtowerReplay(edit=()=>{},changed=()=>false){
  const source=structuredClone(missBefore),events=[];
  const rails=[[838,148,66,6],[920,249,64,4],[929,341,64,4],[937,427.5,63,5],
   [920,487.5,64,5],[917,491,63,4],null];
@@ -527,7 +600,10 @@ function watchtowerReplay(edit=()=>{}){
  source.frameId=frame;source.hud.captureStamp.frameId=frame;
  const api={now:()=>now,deadline:now+35000,session:source.session,original:()=>true,
   checkStop(){},sleep:async ms=>{now+=ms;},key:async key=>events.push(key),
-  look:(x,y)=>events.push([x,y]),shoot:async f=>events.push('shot-'+f.frameId),
+  look:(x,y)=>events.push([x,y]),shoot:async(f,target)=>{
+   if(changed(f,target))return false;
+   events.push('shot-'+f.frameId);
+  },
   observe:async()=>{
    const rail=rails.shift(),f=structuredClone(source);
    f.frameId=++frame;
@@ -540,6 +616,13 @@ function watchtowerReplay(edit=()=>{}){
   }};
  return tower.aimedVolley(source,api).then(out=>({out,events}));
 }
+
+test('a veto takes a new full observation before the next charged arrow',async()=>{
+ const {out,events}=await watchtowerReplay(undefined,f=>f.frameId===13);
+ assert.deepEqual(events.filter(x=>String(x).startsWith('shot-')),['shot-14']);
+ assert.deepEqual(out.aim.shots.map(s=>s.frameId),[14]);
+ assert.equal(out.aim.samples.find(s=>s.frameId===13).releaseVetoed,true);
+});
 
 test('the returning archer requires four corrections before the single charged shot',async()=>{
  const {out,events}=await watchtowerReplay();

@@ -1,3 +1,4 @@
+using BetterGenshinImpact.GameTask.Common.Combat;
 using BetterGenshinImpact.GameTask.Common.Resin;
 using BetterGenshinImpact.GameTask.AutoFight.Strategy;
 using BetterGenshinImpact.Core.Input;
@@ -55,7 +56,7 @@ namespace BetterGenshinImpact.GameTask.AutoLeyLineOutcrop;
 /// <summary>
 /// 自动地脉花：按冒险之证定位地脉花，沿节点路线前往、战斗并领取奖励。
 /// </summary>
-[SoloTaskInfo(TaskId, "自动地脉花", Group = "树脂与战斗", Order = 240, OneDragonOrder = 6)]
+[SoloTaskInfo(TaskId, "自动地脉花", Group = "树脂与战斗", Order = 240)]
 [SoloTaskSettingsView(typeof(AutoLeyLineOutcropSettingsView), typeof(AutoLeyLineOutcropSettingsViewModel))]
 public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinClaimData>
 {
@@ -63,6 +64,12 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
     private const string CombatFailureMessage = "Combat failed";
     /// <summary>本任务支持的树脂使用方式、种类、档位及默认设置。</summary>
     public static ResinUsageCapability ResinCapability => ResinCapabilities.LeyLineOutcrop;
+
+    /// <summary>自动地脉花支持的战斗策略与打法。</summary>
+    public static CombatSetupCapability CombatCapability => CombatCapabilities.LeyLineOutcrop;
+
+    /// <summary>自动地脉花支持的国家。</summary>
+    public static IReadOnlyList<string> SupportedCountries { get; } = ["蒙德", "璃月", "稻妻", "须弥", "枫丹", "纳塔", "挪德卡莱", "至冬"];
 
     /// <summary>
     /// 独立任务稳定标识。
@@ -110,7 +117,7 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
     /// 本次运行中是否出现过“未找到对应的地脉花策略”。
     /// </summary>
     private bool _routeStrategyNotFound;
-    private TpTask _tpTask = null!;
+    private ITpTask _tpTask = null!;
 
     /// <summary>
     /// 背包摩拉扫描器
@@ -207,6 +214,7 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
     public async Task<SoloTaskResult<ResinClaimData>> RunAsync(AutoLeyLineOutcropParam param, CancellationToken ct)
     {
         param.ResolveResinUsage();
+        param.ResolveFightConfig();
         if (param.ResinUsage.Validate(ResinCapability) is { } problem)
             return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, problem);
         _selector = new ResinClaimSelector(param.ResinUsage, ResinCapability);
@@ -221,6 +229,11 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
             return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, invalidReason);
         }
 
+        if (!CombatStrategyResolver.Parse(param.Combat.Strategy).Exists)
+        {
+            return SoloTaskResult.Failed(SoloTaskReasons.StrategyNotFound, $"战斗策略不存在：{param.Combat.Strategy}");
+        }
+
         // 2. 保存本次运行的参数（原构造函数参数）
         _taskParam = param;
         _oneDragonMode = param.OneDragonMode;
@@ -230,6 +243,7 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         _expBaseline = null;
         _moraBaseline = null;
         Notify.Event(NotificationEvent.LeyLineStart).Success($"{TaskName}启动");
+        _logger.LogInformation("{Name}：{Combat}", TaskName, CombatSetupText.Summary(param.Combat));
 
         try
         {
@@ -304,12 +318,14 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
     private void Initialize()
     {
         _systemInfo = _runtime.SystemInfo;
-        _tpTask = new TpTask(_runtime, _config, _ct);
+        _tpTask = Pluggable.Get<ITpTaskFactory>().Create(_runtime, _config, _ct);
         _moraFromInventoryScanner = new MoraFromInventoryScanner(_runtime, _logger);
-        NormalizeSettings();
         LoadConfigData();
         LoadRecognitionObjects();
     }
+
+    /// <summary>配置了好感队却没有战斗队伍名时的提示；领奖后要切回战斗队伍，没有队伍名就无法切回。</summary>
+    public const string FriendshipTeamRequiresParty = "配置好感队时必须配置战斗队伍";
 
     /// <summary>
     /// 校验本次运行的业务参数（次数、类型、国家、队伍与材料目标）。
@@ -339,9 +355,14 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
             return "国家未配置";
         }
 
-        if (!string.IsNullOrWhiteSpace(param.FriendshipTeam) && string.IsNullOrWhiteSpace(param.Team))
+        if (!string.IsNullOrWhiteSpace(param.FriendshipTeam) && string.IsNullOrWhiteSpace(param.Combat.PartyName))
         {
-            return "配置好感队时必须配置战斗队伍";
+            return FriendshipTeamRequiresParty;
+        }
+
+        if (param.Combat.Validate(CombatCapability) is { } combatProblem)
+        {
+            return combatProblem;
         }
 
         if (param.TargetItems.Count > 0)
@@ -357,28 +378,6 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         }
 
         return null;
-    }
-
-    /// <summary>
-    /// 规范化本次参数中的战斗配置与超时（参数已通过 <see cref="ValidateParam"/> 校验）。
-    /// </summary>
-    private void NormalizeSettings()
-    {
-        _taskParam.FightConfig ??= new AutoLeyLineOutcropFightConfig();
-
-        if (string.IsNullOrWhiteSpace(_taskParam.FightConfig.StrategyName) && _taskParam.Timeout > 0)
-        {
-            _taskParam.FightConfig.Timeout = _taskParam.Timeout;
-        }
-
-        if (_taskParam.FightConfig.Timeout <= 0)
-        {
-            _taskParam.FightConfig.Timeout = _taskParam.Timeout > 0 ? _taskParam.Timeout : 120;
-        }
-        else
-        {
-            _taskParam.Timeout = _taskParam.FightConfig.Timeout;
-        }
     }
 
     private void LoadConfigData()
@@ -406,7 +405,8 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
 
         _ocrRo1 = RecognitionObject.Ocr(ScaleTo1080(800), ScaleTo1080(200), ScaleTo1080(300), ScaleTo1080(100));
         _ocrRo2 = RecognitionObject.Ocr(ScaleTo1080(0), ScaleTo1080(200), ScaleTo1080(300), ScaleTo1080(300));
-        _ocrRo3 = RecognitionObject.Ocr(ScaleTo1080(1200), ScaleTo1080(520), ScaleTo1080(300), ScaleTo1080(300));
+        // 其他玩家放置的造物会额外增加“拆除”等选项，将“接触地脉溢口”向上顶出原识别区。
+        _ocrRo3 = RecognitionObject.Ocr(ScaleTo1080(1200), ScaleTo1080(300), ScaleTo1080(300), ScaleTo1080(520));
     }
 
     private static int ScaleTo1080(int value)
@@ -473,9 +473,9 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
             await _tpTask.TpToStatueOfTheSeven();
         }
 
-        if (!string.IsNullOrWhiteSpace(_taskParam.Team))
+        if (!string.IsNullOrWhiteSpace(_taskParam.Combat.PartyName))
         {
-            await TrySwitchPartyAndSync(_taskParam.Team);
+            await TrySwitchPartyAndSync(_taskParam.Combat.PartyName);
         }
 
         _autoPickLease?.Dispose();
@@ -806,7 +806,7 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         var targetRoute = BuildTargetRoute(lastRoute);
         var rerunRoute = BuildRerunRoute(lastRoute);
         var fromTeleportStart = "teleport".Equals(path.StartNode.Type, StringComparison.OrdinalIgnoreCase);
-        await ProcessLeyLineOutcrop(_taskParam.FightConfig.Timeout, targetRoute, rerunRoute, fromTeleportStart);
+        await ProcessLeyLineOutcrop(_taskParam.Timeout, targetRoute, rerunRoute, fromTeleportStart);
 
         var rewardSuccess = await AttemptReward();
         if (!rewardSuccess)
@@ -1260,7 +1260,7 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
 
     private async Task TryCollectDropsAfterFight()
     {
-        if (!_taskParam.FightConfig.KazuhaPickupEnabled)
+        if (!_taskParam.KazuhaPickupEnabled)
         {
             return;
         }
@@ -1383,8 +1383,8 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
 
     private async Task TryQinCollect(CombatScenes combatScenes, Avatar qin)
     {
-        _logger.LogInformation("Post-combat grouping pickup: using Jean's held Elemental Skill to collect drops");
-        var find = _taskParam.FightConfig.QinDoublePickUp;
+        _logger.LogInformation("Holding Jean's Elemental Skill to gather the drops");
+        var find = _taskParam.QinDoublePickUp;
         await _runtime.Delay(150, _ct);
         if (qin.TrySwitch(10))
         {
@@ -1476,7 +1476,6 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
     private async Task<bool> AutoFight(int timeoutSeconds)
     {
         var fightCts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
-        using var autoFightConfigScope = UseLeyLineAutoFightConfigScope();
         // 地脉花战斗拆成两条并行链路：
         // 1. AutoFightTask 持续执行战斗脚本，不负责任何结束判定。
         // 2. RecognizeTextInRegion 只通过 OCR 判定胜负，并在轮询间隙补一次内部寻敌辅助。
@@ -1503,74 +1502,16 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         return fightResult;
     }
 
+    /// <summary>
+    /// 启动只负责出招的自动战斗：胜负由 <see cref="RecognizeTextInRegion"/> 识别，识别到后取消令牌结束战斗。
+    /// </summary>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>战斗任务；结果不参与胜负判断。</returns>
     private Task StartAutoFightWithoutFinishDetect(CancellationToken ct)
     {
-        var autoFightConfig = BuildLeyLineAutoFightConfig();
-        var strategyPath = BuildAutoFightStrategyPath(autoFightConfig);
-
-        if (CombatStrategyResolver.Parse(strategyPath).Kind is not (CombatStrategyKind.Txt or CombatStrategyKind.AutoSelect))
-        {
-            var jsonParam = new AutoFightParam
-            {
-                CombatStrategyPath = strategyPath,
-                FightFinishDetectEnabled = false,
-                ExpBasedPickupEnabled = false,
-                KazuhaPickupEnabled = false,
-                PickDropsAfterFightEnabled = false,
-                Timeout = autoFightConfig.Timeout > 0 ? autoFightConfig.Timeout : 600,
-            };
-            // 战斗结束由 OCR 判定后取消 ct 控制，子任务结果不参与判断
-            return new AutoFightEntryTask(_runtime, _config).RunAsync(jsonParam, ct);
-        }
-        else
-        {
-            var taskParam = new AutoFightParam(strategyPath, autoFightConfig)
-            {
-                FightFinishDetectEnabled = false,
-                CheckBeforeBurst = false
-            };
-            taskParam.FinishDetectConfig.FastCheckEnabled = false;
-            taskParam.FinishDetectConfig.RotateFindEnemyEnabled = false;
-            taskParam.PickDropsAfterFightEnabled = false;
-            taskParam.KazuhaPickupEnabled = false;
-            taskParam.QinDoublePickUp = false;
-            taskParam.OnlyPickEliteDropsMode = "DisableAutoPickupForNonElite";
-            return new AutoFightEntryTask(_runtime, _config).RunAsync(taskParam, ct);
-        }
-    }
-
-    private IDisposable UseLeyLineAutoFightConfigScope()
-    {
-        var allConfig = _config;
-        var original = allConfig.AutoFightConfig;
-        allConfig.AutoFightConfig = BuildLeyLineAutoFightConfig();
-        return new AutoFightConfigScope(allConfig, original);
-    }
-
-    private AutoFightConfig BuildLeyLineAutoFightConfig()
-    {
-        var globalAutoFightConfig = _config.AutoFightConfig;
-        var fightConfig = _taskParam.FightConfig;
-        if (string.IsNullOrWhiteSpace(fightConfig.StrategyName))
-        {
-            fightConfig.CopyFromAutoFightConfig(globalAutoFightConfig);
-        }
-
-        if (fightConfig.Timeout <= 0)
-        {
-            fightConfig.Timeout = _taskParam.Timeout > 0 ? _taskParam.Timeout : Math.Max(globalAutoFightConfig.Timeout, 1);
-        }
-
-        _taskParam.Timeout = fightConfig.Timeout;
-        return fightConfig.ToAutoFightConfig();
-    }
-
-    private static string BuildAutoFightStrategyPath(AutoFightConfig config)
-    {
-        var strategy = CombatStrategyResolver.Resolve(config.StrategyName);
-        if (strategy.Kind == CombatStrategyKind.Combo)
-            throw new InvalidOperationException("地脉花不支持自动连招策略");
-        return strategy.Path;
+        var fightParam = AutoFightParamFactory.Create(_taskParam.Combat, _config.AutoFightConfig,
+            CombatFinishMode.External, _taskParam.Timeout);
+        return new AutoFightEntryTask(_runtime, _config).RunAsync(fightParam, ct);
     }
 
     private async Task<bool> RecognizeTextInRegion(int timeoutMs)
@@ -1580,10 +1521,10 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         var fightTextDetectedAt = DateTime.MinValue;
         var lastSeekAssistAt = DateTime.MinValue;
         // 键鼠宏独占输入和录制视角，外部的寻敌辅助也不能并发操作。
-        var seekEnemyEnabled = _taskParam.FightConfig.SeekEnemyEnabled
-            && CombatStrategyResolver.Parse(_taskParam.FightConfig.StrategyName).Kind != CombatStrategyKind.KeyMouse;
-        var seekEnemyInterval = TimeSpan.FromSeconds(Math.Clamp(_taskParam.FightConfig.SeekEnemyIntervalSeconds, 1, 60));
-        var seekEnemyRotaryFactor = Math.Clamp(_taskParam.FightConfig.SeekEnemyRotaryFactor, 1, 13);
+        var seekEnemyEnabled = _taskParam.SeekEnemyEnabled
+            && CombatStrategyResolver.Parse(_taskParam.Combat.Strategy).Kind != CombatStrategyKind.KeyMouse;
+        var seekEnemyInterval = TimeSpan.FromSeconds(Math.Clamp(_taskParam.SeekEnemyIntervalSeconds, 1, 60));
+        var seekEnemyRotaryFactor = Math.Clamp(_taskParam.SeekEnemyRotaryFactor, 1, 13);
         var successKeywords = new[] { "挑战达成", "战斗胜利", "挑战成功" };
         var failureKeywords = new[] { "挑战失败" };
 
@@ -1907,13 +1848,13 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
 
     private async Task SwitchBackToCombatTeam()
     {
-        if (!_friendshipTeamSwitched || string.IsNullOrWhiteSpace(_taskParam.Team))
+        if (!_friendshipTeamSwitched || string.IsNullOrWhiteSpace(_taskParam.Combat.PartyName))
         {
             return;
         }
 
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-        await TrySwitchPartyAndSync(_taskParam.Team);
+        await TrySwitchPartyAndSync(_taskParam.Combat.PartyName);
         _friendshipTeamSwitched = false;
     }
 
@@ -2787,22 +2728,6 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         public int CondensedResinTimes { get; set; }
         public int TransientResinTimes { get; set; }
         public int FragileResinTimes { get; set; }
-    }
-
-    private sealed class AutoFightConfigScope(AllConfig allConfig, AutoFightConfig originalConfig) : IDisposable
-    {
-        private bool _disposed;
-
-        public void Dispose()
-        {
-            if (_disposed)
-            {
-                return;
-            }
-
-            _disposed = true;
-            allConfig.AutoFightConfig = originalConfig;
-        }
     }
 
 }

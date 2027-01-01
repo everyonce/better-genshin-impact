@@ -318,6 +318,9 @@ def execute(job, *, identity_reader=windows_identity):
             if process.poll() is None:
                 process.kill()
             process.wait(timeout=5)
+            # A rejected suspended child may have no drain threads to close its pipes.
+            for stream in (process.stdout, process.stderr)[len(threads):]:
+                stream.close()
         for thread in threads:
             thread.join(timeout=5)
     return {'success': process.returncode == 0 and not timed_out,

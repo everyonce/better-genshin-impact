@@ -6,6 +6,7 @@ using System.Linq;
 using BetterGenshinImpact.Pulonia.Services;
 using BetterGenshinImpact.GameTask.Common.Resin;
 using BetterGenshinImpact.GameTask.SoloTask;
+using BetterGenshinImpact.ViewModel.Combat;
 using BetterGenshinImpact.ViewModel.Resin;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Newtonsoft.Json;
@@ -36,8 +37,14 @@ public enum PuloniaTaskParameterEditorKind
     /// <summary>统一战斗策略选择器。</summary>
     CombatStrategy,
 
+    /// <summary>秘境级联选择框，只列出可手动刷取的秘境，值为秘境名称。</summary>
+    Domain,
+
     /// <summary>公共树脂入口卡片，确认后整体替换嵌套对象。</summary>
     ResinUsage,
+
+    /// <summary>战斗队伍卡片，选择默认、某支战斗队伍或单独设置。</summary>
+    CombatTeam,
 
     /// <summary>
     /// JSON 数组或对象编辑器。
@@ -97,6 +104,10 @@ public partial class PuloniaTaskParameterFieldViewModel : ObservableObject
 
     /// <summary>是否显示统一战斗策略选择器。</summary>
     public bool IsCombatStrategyEditor => EditorKind == PuloniaTaskParameterEditorKind.CombatStrategy;
+    /// <summary>是否显示秘境级联选择框。</summary>
+    public bool IsDomainEditor => EditorKind == PuloniaTaskParameterEditorKind.Domain;
+    /// <summary>秘境选择框的选项列表类型（见 TrainingGuideDomainOptions）；非秘境字段为 null。</summary>
+    public string? DomainPicker { get; }
     /// <summary>是否使用树脂入口，其他标量与 JSON 编辑器均不显示。</summary>
     public bool IsResinUsageEditor => EditorKind == PuloniaTaskParameterEditorKind.ResinUsage;
     /// <summary>树脂字段的独立草稿入口，非树脂字段为 null。</summary>
@@ -105,6 +116,8 @@ public partial class PuloniaTaskParameterFieldViewModel : ObservableObject
     private readonly ResinUsage? _initialResin;
     /// <summary>树脂值是否相对初始草稿发生结构变化。</summary>
     internal bool HasResinChanges => Resin is not null && Resin.Value != _initialResin;
+    /// <summary>战斗队伍草稿，非战斗设置字段为 null。</summary>
+    public CombatTeamEntryViewModel? CombatTeam { get; }
     /// <summary>当前任务可使用的策略类型。</summary>
     public CombatStrategyKind AllowedStrategyKinds { get; }
 
@@ -161,7 +174,7 @@ public partial class PuloniaTaskParameterFieldViewModel : ObservableObject
     /// 根据字段 Schema 和能力默认值建立编辑字段。
     /// </summary>
     public PuloniaTaskParameterFieldViewModel(string name, JObject schema, JToken? defaultValue,
-        bool hasDefaultValue, bool isRequired, IResinSettingsDialogs? dialogs = null)
+        bool hasDefaultValue, bool isRequired, IResinSettingsDialogs? dialogs = null, ICombatTeamService? combatTeams = null)
     {
         Name = name;
         DisplayName = PuloniaTaskFieldNames.GetDisplayName(name);
@@ -178,6 +191,12 @@ public partial class PuloniaTaskParameterFieldViewModel : ObservableObject
             Resin.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(Resin.Value)) OnPropertyChanged(nameof(Resin)); };
         }
 
+        if (CombatCapabilityRegistry.Find(schema.Value<string>("x-combat-team")) is { } capability)
+        {
+            CombatTeam = new CombatTeamEntryViewModel(capability, defaultValue, combatTeams);
+            CombatTeam.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(CombatTeam.Value)) OnPropertyChanged(nameof(CombatTeam)); };
+        }
+
         var types = schema["type"] is JArray typeArray
             ? typeArray.Values<string>().Where(type => type is not null).Cast<string>().ToList()
             : [schema.Value<string>("type") ?? "string"];
@@ -189,7 +208,12 @@ public partial class PuloniaTaskParameterFieldViewModel : ObservableObject
         Choices = _choiceValues.Keys.ToArray();
         AllowedStrategyKinds = (CombatStrategyKind)(schema.Value<int?>("x-combat-strategy-kinds") ?? (int)CombatStrategyKind.WithoutCombo);
         var isCombatStrategy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower.ConvertName(name) is "strategy_name" or "combat_strategy_path";
-        EditorKind = Resin is not null ? PuloniaTaskParameterEditorKind.ResinUsage : isCombatStrategy ? PuloniaTaskParameterEditorKind.CombatStrategy : Choices.Count > 0
+        // 秘境选择框由界面 Schema 标记启用，标记值为选项列表类型；值仍按普通字符串保存在 TextValue 中。
+        DomainPicker = schema["x-domain-picker"] is JValue { Type: JTokenType.String } picker ? picker.Value<string>() : null;
+        var isDomain = DomainPicker is not null;
+        EditorKind = Resin is not null ? PuloniaTaskParameterEditorKind.ResinUsage
+            : CombatTeam is not null ? PuloniaTaskParameterEditorKind.CombatTeam : isCombatStrategy ? PuloniaTaskParameterEditorKind.CombatStrategy
+            : isDomain ? PuloniaTaskParameterEditorKind.Domain : Choices.Count > 0
             ? PuloniaTaskParameterEditorKind.Choice
             : _valueType switch
             {
@@ -198,7 +222,7 @@ public partial class PuloniaTaskParameterFieldViewModel : ObservableObject
                 _ => PuloniaTaskParameterEditorKind.Text
             };
 
-        if (IsResinUsageEditor) return;
+        if (IsResinUsageEditor || CombatTeam is not null) return;
         var initialValue = defaultValue ?? JValue.CreateNull();
         if (EditorKind == PuloniaTaskParameterEditorKind.Boolean)
             BooleanValue = initialValue.Value<bool?>() ?? false;
@@ -219,6 +243,8 @@ public partial class PuloniaTaskParameterFieldViewModel : ObservableObject
     {
         if (Resin is not null)
             return HasResinChanges ? JObject.Parse(SoloTaskJson.Serialize(Resin.Value)) : _defaultValue?.DeepClone() ?? JValue.CreateNull();
+        if (CombatTeam is not null)
+            return CombatTeam.Value?.DeepClone() ?? JValue.CreateNull();
         if (EditorKind == PuloniaTaskParameterEditorKind.Boolean)
             return new JValue(BooleanValue);
         if (EditorKind == PuloniaTaskParameterEditorKind.Choice)
@@ -273,7 +299,7 @@ public partial class PuloniaTaskParameterFieldViewModel : ObservableObject
     /// </summary>
     public bool ShouldPersist(JToken value)
     {
-        if (IsResinUsageEditor && !HasResinChanges) return false;
+        if (IsResinUsageEditor && !HasResinChanges || CombatTeam is { HasChanges: false }) return false;
         if (_hasDefaultValue)
             return !JToken.DeepEquals(_defaultValue, value);
         return IsRequired || value.Type != JTokenType.Null;
@@ -306,9 +332,6 @@ public partial class PuloniaTaskParameterFieldViewModel : ObservableObject
         "file_name" => "例如 cmd.exe、powershell.exe 或一个可执行文件路径。",
         "arguments" => "填写 JSON 字符串数组，例如 [\"/d\", \"/c\", \"echo hello\"]。",
         "working_directory" => "可选；留空时使用 BetterGI 程序目录。",
-        "operation" => "必须是当前进程中显式注册的稳定操作名。",
-        "values" => "填写 JSON 数字数组。",
-        "delay_milliseconds" => "用于延迟执行；当前样例允许 0—600000。",
         "country" => "选择任务要前往的国家。",
         _ => "参数键：" + name
     };

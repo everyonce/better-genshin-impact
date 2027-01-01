@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -7,7 +8,10 @@ using System.Threading.Tasks;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Pulonia.Models;
 using BetterGenshinImpact.Pulonia.Services;
+using BetterGenshinImpact.Service;
+using BetterGenshinImpact.ViewModel.Pages.Pulonia;
 using BetterGenshinImpact.ViewModel.Windows.Pulonia;
+using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -110,6 +114,58 @@ public sealed class PuloniaLegacyAccountImageTests : IDisposable
         Assert.Equal("abc", await File.ReadAllTextAsync(Path.Combine(_root, "account-images", "legacy.png")));
     }
 
+    /// <summary>A rename preserves the saved image. An explicit replacement publishes a new one without touching the vault.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SavingInCurrentEditorPreservesUntouchedProfileData(bool replacePhoto)
+    {
+        await SeedAsync(hasLogin: true);
+        using var store = Store();
+        var accounts = new PuloniaAccountService(store, new PuloniaInstanceKeyProvider(PuloniaInstanceKey.Primary));
+        var original = (await accounts.LoadAccountsAsync()).Accounts.Single(a => a.Id == LegacyId);
+        Assert.Equal(Pin, original.ImageVersion);
+        Assert.Equal(PuloniaTaskStore.GetCredentialTarget(LegacyId), original.CredentialReference);
+
+        await using var service = PuloniaAccountsWindowTests.CreateService(store, accounts);
+        var editor = PuloniaAccountsWindowTests.CreateViewModel(store, accounts, service);
+        try
+        {
+            await editor.LoadAsync(force: false);
+            var item = editor.Accounts.Single(a => a.Id == LegacyId);
+            // Capture the legacy file before a replacement, so publication cannot silently overwrite it.
+            var originalPath = store.GetAccountImagePath(original.ImagePath!);
+            var legacyContent = await File.ReadAllBytesAsync(originalPath);
+            byte[] photo = [4, 5, 6];
+            item.Name = "Renamed in the current editor";
+            if (replacePhoto)
+            {
+                item.ImagePath = await store.CreateAccountImageAsync(item.Id, photo);
+                Assert.NotEqual(original.ImagePath, item.ImagePath);
+                original.ImagePath = item.ImagePath;
+                original.ImageVersion = null;
+            }
+
+            Assert.True(editor.SaveCommand.CanExecute(null));
+            await editor.SaveCommand.ExecuteAsync(null);
+
+            var saved = (await store.LoadAccountSettingsAsync()).Accounts.Single(a => a.Id == LegacyId);
+            var actual = JObject.FromObject(saved);
+            Assert.Equal(item.Name, saved.Name);
+            // Only the requested name and optional photo changes are expected in the stored profile.
+            original.Name = item.Name;
+            Assert.True(JToken.DeepEquals(JObject.FromObject(original), actual));
+            Assert.Equal(legacyContent, await File.ReadAllBytesAsync(originalPath));
+            if (replacePhoto)
+                Assert.Equal(photo, await File.ReadAllBytesAsync(store.GetAccountImagePath(saved.ImagePath!)));
+            Assert.Equal(0, _vault.Calls);
+        }
+        finally
+        {
+            editor.Close();
+        }
+    }
+
     /// <summary>An older editor cannot remove provenance by omitting it, including equivalent Windows path spellings.</summary>
     [Theory]
     [InlineData("account-images/legacy.png")]
@@ -164,71 +220,109 @@ public sealed class PuloniaLegacyAccountImageTests : IDisposable
         Assert.Equal("abc", await File.ReadAllTextAsync(Path.Combine(_root, "account-images", "legacy.png")));
     }
 
-    /// <summary>Catalog admission rejects orphan pins and pins attached to the default account.</summary>
+    /// <summary>Catalog admission rejects orphan pins even if the path field is present but blank.</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void InvalidAccountPinBindingIsRejected(bool defaultAccount)
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    public void InvalidAccountPinBindingIsRejected(string? path)
     {
-        var profile = defaultAccount ? PuloniaGenshinAccountProfile.CreateDefault() : Profile();
-        profile.ImageVersion = Pin; profile.ImagePath = defaultAccount ? "account-images/legacy.png" : null;
-        var settings = new PuloniaGenshinAccountSettings();
-        if (defaultAccount) settings.Accounts[0] = profile; else settings.Accounts.Add(profile);
+        var profile = Profile();
+        profile.ImagePath = path;
+        var settings = new PuloniaGenshinAccountSettings { Accounts = [profile] };
         Assert.Throws<InvalidOperationException>(() => PuloniaTaskStore.ValidateAccountSettings(settings));
     }
 
-    /// <summary>Real editor selection and save commands retain a legacy pin without invoking image/runtime services.</summary>
+    /// <summary>Editing a second account and returning to the first preserves each account's image policy.</summary>
     [Fact]
     public async Task EditorMetadataAndSelectionKeepPin()
     {
-        await SeedAsync(); using var store = Store(); using var editor = Editor(store); await editor.LoadAsync();
-        var account = editor.Accounts.Single(a => a.Id == LegacyId); editor.SelectedAccount = account;
-        editor.AccountName = "Editor name"; editor.ListText = "full masked text";
-        editor.SelectedAccount = editor.Accounts.Single(a => a.IsDefault); editor.SelectedAccount = account;
-        Assert.Equal(Pin, account.ImageVersion); Assert.Equal("Editor name", editor.AccountName);
-        await editor.SaveCommand.ExecuteAsync(null);
-        Assert.Equal(Pin, account.ImageVersion);
-        var saved = (await store.LoadAccountSettingsAsync()).Accounts.Single(a => a.Id == LegacyId);
-        Assert.Equal("Editor name", saved.Name); Assert.Equal(Pin, saved.ImageVersion);
+        var other = new PuloniaGenshinAccountProfile { Name = "Second account", Uid = "100000002" };
+        await WithEditorAsync(async (store, editor) =>
+        {
+            var account = editor.Accounts.Single(a => a.Id == LegacyId);
+            editor.SelectedAccount = account;
+            account.Name = "Editor name";
+            account.ListText = "full masked text";
+            var second = editor.Accounts.Single(a => a.Id == other.Id);
+            editor.SelectedAccount = second;
+            second.Name = "Second edit";
+            editor.SelectedAccount = account;
+            Assert.Equal("Editor name", editor.SelectedAccount?.Name);
+
+            await editor.SaveCommand.ExecuteAsync(null);
+
+            var saved = (await store.LoadAccountSettingsAsync()).Accounts;
+            Assert.Equal("Editor name", saved.Single(a => a.Id == LegacyId).Name);
+            Assert.Equal(Pin, saved.Single(a => a.Id == LegacyId).ImageVersion);
+            Assert.Equal("Second edit", saved.Single(a => a.Id == other.Id).Name);
+            Assert.Null(saved.Single(a => a.Id == other.Id).ImageVersion);
+        }, other);
     }
 
-    /// <summary>The editor's success-only replacement transition clears only the new draft's pin.</summary>
+    /// <summary>Only a successful save of the new image changes which bytes the account will trust.</summary>
     [Fact]
-    public async Task EditorCreatedImageTransitionAdoptsNewPolicy()
+    public Task EditorCreatedImageTransitionAdoptsNewPolicy() => WithEditorAsync(async (store, editor) =>
     {
-        await SeedAsync(); using var store = Store(); using var editor = Editor(store); await editor.LoadAsync();
-        var account = editor.Accounts.Single(a => a.Id == LegacyId); editor.SelectedAccount = account;
+        var account = editor.Accounts.Single(a => a.Id == LegacyId);
         var created = await store.CreateAccountImageAsync(LegacyId, [8, 9]);
-        editor.ApplyCreatedImagePath(created);
-        Assert.Equal(Pin, account.ImageVersion); // Editing the draft does not rewrite the retained profile before save/selection.
-        await editor.SaveCommand.ExecuteAsync(null);
-        Assert.Null(account.ImageVersion); Assert.Equal(created, account.ImagePath);
-        var saved = (await store.LoadAccountSettingsAsync()).Accounts.Single(a => a.Id == LegacyId);
-        Assert.Null(saved.ImageVersion); Assert.Equal(created, saved.ImagePath);
-        editor.AccountName = "Second metadata edit"; await editor.SaveCommand.ExecuteAsync(null);
-        Assert.Null((await store.LoadAccountSettingsAsync()).Accounts.Single(a => a.Id == LegacyId).ImageVersion);
-        Assert.Equal("abc", await File.ReadAllTextAsync(Path.Combine(_root, "account-images", "legacy.png")));
-    }
+        account.ImagePath = created;
+        // An unsaved path edit leaves the original profile and its content pin intact.
+        Assert.Equal(Pin, (await SavedProfileAsync(store)).ImageVersion);
 
-    /// <summary>A failed creation cannot reach the draft transition or discard the pin during a later metadata save.</summary>
+        await editor.SaveCommand.ExecuteAsync(null);
+
+        var saved = await SavedProfileAsync(store);
+        Assert.Null(saved.ImageVersion);
+        Assert.Equal(created, saved.ImagePath);
+        account.Name = "Second metadata edit";
+        await editor.SaveCommand.ExecuteAsync(null);
+        saved = await SavedProfileAsync(store);
+        Assert.Equal("Second metadata edit", saved.Name);
+        Assert.Null(saved.ImageVersion);
+        Assert.Equal("abc", await File.ReadAllTextAsync(Path.Combine(_root, "account-images", "legacy.png")));
+    });
+
+    /// <summary>A failed creation cannot discard the pin during a later metadata save.</summary>
     [Fact]
-    public async Task FailedCreationLeavesEditorPinUntouched()
+    public Task FailedCreationLeavesEditorPinUntouched() => WithEditorAsync(async (store, editor) =>
     {
-        await SeedAsync(); using var store = Store(); using var editor = Editor(store); await editor.LoadAsync();
-        editor.SelectedAccount = editor.Accounts.Single(a => a.Id == LegacyId);
-        using var canceled = new CancellationTokenSource(); canceled.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => store.CreateAccountImageAsync(LegacyId, [8], canceled.Token));
-        editor.AccountName = "After failed creation"; await editor.SaveCommand.ExecuteAsync(null);
-        Assert.Equal(Pin, (await store.LoadAccountSettingsAsync()).Accounts.Single(a => a.Id == LegacyId).ImageVersion);
+        var canceled = new CancellationToken(canceled: true);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => store.CreateAccountImageAsync(LegacyId, [8], canceled));
+        editor.Accounts.Single(a => a.Id == LegacyId).Name = "After failed creation";
+        await editor.SaveCommand.ExecuteAsync(null);
+        var saved = await SavedProfileAsync(store);
+        Assert.Equal("After failed creation", saved.Name);
+        Assert.Equal(Pin, saved.ImageVersion);
         Assert.Single(Directory.GetFiles(Path.Combine(_root, "account-images")));
-    }
+    });
 
     /// <summary>The catalog path is always inside this test's private temporary root.</summary>
     private string AccountFile => Path.Combine(_root, "accounts.json");
     /// <summary>Construct a store with a fail-fast fake vault; the native credential implementation is never called.</summary>
     private PuloniaTaskStore Store() => new(_root) { CredentialVault = _vault };
-    /// <summary>No runtime coordinator is supplied, and the substitute switcher refuses every operation.</summary>
-    private PuloniaGenshinAccountsViewModel Editor(PuloniaTaskStore store) => new(store, null!, _switcher);
+
+    /// <summary>Exercise the actual save command against the temporary store without starting a window, account monitor, or game.</summary>
+    private async Task WithEditorAsync(Func<PuloniaTaskStore, PuloniaAccountsViewModel, Task> edit,
+        PuloniaGenshinAccountProfile? other = null)
+    {
+        await SeedAsync(other);
+        using var store = Store();
+        var accounts = new PuloniaAccountService(store, new PuloniaInstanceKeyProvider(PuloniaInstanceKey.Primary));
+        var coordinator = new PuloniaGameTaskCoordinator(null!);
+        await using var service = new PuloniaTaskService(store, new PuloniaTaskBuilder(store), [], coordinator,
+            new TaskStopService(NullLogger<TaskStopService>.Instance), accountService: accounts);
+        var session = new PuloniaPlanEditingSession(store, new PuloniaTaskClipboardService(), service,
+            new PuloniaTaskResourceCatalog(), accounts);
+        var editor = new PuloniaAccountsViewModel(accounts, store, coordinator, _switcher, session);
+        await editor.LoadAsync(force: true);
+        await edit(store, editor);
+    }
+
+    /// <summary>Read back from disk so an assertion cannot pass on an unsaved draft.</summary>
+    private static async Task<PuloniaGenshinAccountProfile> SavedProfileAsync(PuloniaTaskStore store)
+        => (await store.LoadAccountSettingsAsync()).Accounts.Single(a => a.Id == LegacyId);
+
     /// <summary>Create the legacy profile with an exact 40-character identity and synthetic image pin.</summary>
     private static PuloniaGenshinAccountProfile Profile() => new()
     {
@@ -236,11 +330,14 @@ public sealed class PuloniaLegacyAccountImageTests : IDisposable
         ImagePath = "account-images/legacy.png", ImageVersion = Pin
     };
     /// <summary>Seed only owned synthetic metadata and three bytes; no image is decoded.</summary>
-    private async Task SeedAsync()
+    private async Task SeedAsync(PuloniaGenshinAccountProfile? other = null, bool hasLogin = false)
     {
         Directory.CreateDirectory(Path.Combine(_root, "account-images"));
         await File.WriteAllBytesAsync(Path.Combine(_root, "account-images", "legacy.png"), Encoding.ASCII.GetBytes("abc"));
-        var settings = new PuloniaGenshinAccountSettings { Revision = 4 }; settings.Accounts.Add(Profile());
+        var settings = new PuloniaGenshinAccountSettings { Revision = 4, Accounts = [Profile()] };
+        if (hasLogin)
+            settings.Accounts.Single().CredentialReference = PuloniaTaskStore.GetCredentialTarget(LegacyId);
+        if (other is not null) settings.Accounts.Add(other);
         await File.WriteAllTextAsync(AccountFile, PuloniaTaskJson.Write(settings), new UTF8Encoding(false));
     }
 
@@ -270,6 +367,9 @@ public sealed class PuloniaLegacyAccountImageTests : IDisposable
         /// <inheritdoc />
         public Task<string> PrepareAsync(GameRuntime runtime, PuloniaGenshinAccountProfile account, CancellationToken ct)
         { Calls++; throw new InvalidOperationException("Forbidden runtime preparation."); }
+        /// <inheritdoc />
+        public Task<string?> TryReadUidAsync(GameRuntime runtime, IReadOnlyCollection<string> knownUids, CancellationToken ct)
+        { Calls++; throw new InvalidOperationException("Forbidden UID read."); }
         /// <inheritdoc />
         public Task VerifyAsync(GameRuntime runtime, string expectedUid, CancellationToken ct)
         { Calls++; throw new InvalidOperationException("Forbidden runtime verification."); }

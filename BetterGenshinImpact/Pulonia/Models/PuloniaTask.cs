@@ -35,19 +35,13 @@ public sealed class PuloniaTask
     [JsonProperty("path")]
     public string? Path { get; set; }
 
-    /// <summary>远程资源的明确来源与已确认仓库版本；旧 path 引用继续兼容读取。</summary>
+    /// <summary>仓库资源的定位，执行时读取本机仓库的当前内容；本地文件使用 path。</summary>
     [JsonProperty("resource", NullValueHandling = NullValueHandling.Ignore)]
     public ScriptResourceReference? Resource { get; set; }
 
-    /// <summary>参数与预设匹配使用的资源身份，远程来源包含仓库 ID。</summary>
+    /// <summary>能力说明匹配使用的资源身份，远程来源包含仓库 ID。</summary>
     [JsonIgnore]
     public string? ResourceKey => Resource?.ScopeKey ?? Path;
-
-    /// <summary>
-    /// 创建或显式更新时固定的资源内容指纹；资源发生变化时拒绝静默执行。
-    /// </summary>
-    [JsonProperty("resource_version")]
-    public string? ResourceVersion { get; set; }
 
     /// <summary>
     /// 节点自身开关；关闭父组不修改子节点开关。
@@ -56,10 +50,16 @@ public sealed class PuloniaTask
     public bool IsEnabled { get; set; } = true;
 
     /// <summary>
-    /// 本节点参数；保留缺省、null、false、0 和集合的区别。
+    /// 只属于本任务、不向下传播的任务参数；保留缺省、null、false、0 和集合的区别。分组保持空对象。
     /// </summary>
     [JsonProperty("parameters", Required = Required.DisallowNull)]
     public JObject Parameters { get; set; } = new();
+
+    /// <summary>
+    /// 本节点的共享设置覆盖：设置项 ID 到值的稀疏集合，任意节点可写，向下传播；空对象表示全部继承。
+    /// </summary>
+    [JsonProperty("settings", Required = Required.DisallowNull)]
+    public JObject Settings { get; set; } = new();
 
     /// <summary>
     /// 子任务顺序即执行顺序，叶子任务必须为空。
@@ -74,12 +74,6 @@ public sealed class PuloniaTask
     public int? RepeatCount { get; set; }
 
     /// <summary>
-    /// 选用的共享预设 ID；账号绑定可以替换选择。
-    /// </summary>
-    [JsonProperty("preset_id")]
-    public string? PresetId { get; set; }
-
-    /// <summary>
     /// 可继承的执行策略，未填写字段继续继承。
     /// </summary>
     [JsonProperty("policy", Required = Required.DisallowNull)]
@@ -90,12 +84,6 @@ public sealed class PuloniaTask
     /// </summary>
     [JsonProperty("source")]
     public PuloniaTaskSource? Source { get; set; }
-
-    /// <summary>
-    /// 分组为指定类型和资源提供的公共参数，避免不同能力串用配置。
-    /// </summary>
-    [JsonProperty("parameter_overrides", Required = Required.DisallowNull)]
-    public List<PuloniaTaskParameterOverride> ParameterOverrides { get; set; } = [];
 
     // 树视图展开状态不属于计划，存于编辑器的 plan-view-state.json。
 }

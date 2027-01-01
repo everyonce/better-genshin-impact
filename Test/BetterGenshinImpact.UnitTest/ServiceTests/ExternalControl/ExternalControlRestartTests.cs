@@ -31,29 +31,37 @@ public sealed class ExternalControlRestartTests : IDisposable
         }));
     }
 
+    /// <summary>Reject an update which would launch a child with no owning account.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    public void MissingProfileCannotBeRestarted(string? accountId) =>
+        Assert.Throws<InvalidOperationException>(() => ExternalControlRestart.Prepare(Current, 1234, accountId));
+
     [Fact]
     public void ValidatedSiblingStartsOnlyBetterGiChildAndWaitsForOldPid()
     {
-        var start = ExternalControlRestart.Prepare(Current, 1234);
+        var start = ExternalControlRestart.Prepare(Current, 1234, "test-account");
         Assert.Equal(Path.Combine(Target, "BetterGI.exe"), start.FileName);
         Assert.Equal(Target, start.WorkingDirectory);
         Assert.False(start.UseShellExecute);
-        Assert.Equal(new[] { "--instance", "childsession", "--restart-from-pid", "1234" }, start.ArgumentList);
+        Assert.Equal(new[] { "--instance", "childsession", "--instance-account", "test-account", "--restart-from-pid", "1234" }, start.ArgumentList);
     }
 
     [Fact]
     public void ModifiedReplacementAssemblyIsRejected()
     {
         File.AppendAllText(Path.Combine(Target, "BetterGI.dll"), " changed");
-        Assert.Throws<InvalidOperationException>(() => ExternalControlRestart.Prepare(Current, 1234));
+        Assert.Throws<InvalidOperationException>(() => ExternalControlRestart.Prepare(Current, 1234, "test-account"));
     }
 
     /// <summary>Automation survives replacement and reattaches the game after the old child exits.</summary>
     [Fact]
     public void AutomationReplacementRetainsItsModeAndGameStartup()
     {
-        var start = ExternalControlRestart.Prepare(Current, 1234, automationMode: true);
-        Assert.Equal(new[] { "--instance", "childsession", "--restart-from-pid", "1234", "--automation", "start" }, start.ArgumentList);
+        var start = ExternalControlRestart.Prepare(Current, 1234, "test-account", automationMode: true);
+        Assert.Equal(new[] { "--instance", "childsession", "--instance-account", "test-account", "--restart-from-pid", "1234", "--automation", "start" }, start.ArgumentList);
     }
 
     [Theory]
@@ -63,14 +71,14 @@ public sealed class ExternalControlRestartTests : IDisposable
     public void ArbitraryTargetsAreRejected(string target)
     {
         WriteManifest(target);
-        Assert.Throws<InvalidOperationException>(() => ExternalControlRestart.Prepare(Current, 1234));
+        Assert.Throws<InvalidOperationException>(() => ExternalControlRestart.Prepare(Current, 1234, "test-account"));
     }
 
     [Fact]
     public void ReplacementMustHaveExternalControlEnabled()
     {
         File.WriteAllText(Path.Combine(Target, "User", "ExternalControl", "enable-quest-control.json"), "{\"version\":1,\"enabled\":false}");
-        Assert.Throws<InvalidOperationException>(() => ExternalControlRestart.Prepare(Current, 1234));
+        Assert.Throws<InvalidOperationException>(() => ExternalControlRestart.Prepare(Current, 1234, "test-account"));
     }
 
     public void Dispose() => Directory.Delete(_root, recursive: true);

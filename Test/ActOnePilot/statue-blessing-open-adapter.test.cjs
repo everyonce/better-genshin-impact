@@ -167,3 +167,19 @@ test('resume the lake conversation and verify who is at the statue before healin
     // Without a field view, leave the portrait alone.
     assert.deepEqual(x.calls.map(c => [c.x, c.y]), [[1411, 588]]);
 });
+
+test('read the small party slot only if his name is missing by the statue', () => {
+    const find = actual().f.context.actOneFindKaeyaAtStatue;
+    const prompt = [row('Statue of The Seven', 1216, 524, 277, 29)];
+    const hp = {current:3716, max:4015};
+    const name = row('Kaeya', (1664 - 1640) * 3, (441 - 425) * 3, 240, 90);
+    const found = find(prompt, hp, () => [name]);
+    assert.deepEqual(JSON.parse(JSON.stringify(found[1])), row('Kaeya', 1664, 441, 80, 30));
+
+    const unnecessary = () => assert.fail('name crop was unnecessary');
+    assert.equal(find(found, hp, unnecessary), found);
+    assert.equal(find([], hp, unnecessary).length, 0);
+    assert.equal(find(panel(), null, unnecessary).length, panel().length);
+    for (const crop of [[], [{...name, text:'Lisa'}], [{...name, y:250}], [name, name]])
+        assert.equal(find(prompt, hp, () => crop), prompt);
+});

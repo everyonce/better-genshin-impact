@@ -1985,6 +1985,22 @@ function actOneGroundControlEvidence(rows) {
     return controls.some(function(r){return /^(E|Q)$/.test(String(r.text||'').trim());})&&
         !controls.some(function(r){return String(r.text||'').trim()==='Space';});
 }
+// Only revisit the party name when Kaeya is injured or his full health
+// needs confirming at the statue. Read the missing name in the same image.
+function actOneFindKaeyaAtStatue(rows, health, readName) {
+    const inSlot = r => r.text?.trim() === 'Kaeya' &&
+        r.x >= 1630 && r.x <= 1740 && r.y >= 420 && r.y <= 470;
+    if (health?.max !== 4015 || rows.some(inSlot) ||
+        !rows.some(r => r.text?.trim() === 'Statue of The Seven' &&
+            r.x >= 1150 && r.x <= 1350 && r.y >= 400 && r.y <= 620)) return rows;
+
+    const left = 1640, top = 425;
+    const local = readName(left, top, 125, 65).filter(r => r.text?.trim() === 'Kaeya');
+    if (local.length !== 1) return rows;
+    const names = actOneMergeControlCropRows([], local, left, top).filter(inSlot);
+    return names.length === 1 ? rows.concat(names) : rows;
+}
+
 function actOneMergeMissingLisaParty(fullRows,cropRows) {
     function label(text){return actOneKaeyaPartyLabel(text)?'Kaeya':String(text||'').trim()==='Amber'?'Amber':null;}
     var missing=['Amber','Kaeya'].filter(function(name){return !fullRows.some(function(r){
@@ -12582,6 +12598,13 @@ function createActOneAdapter(sessionId,options) {
                     if(interactionF) rows=rows.concat([interactionF]);
                     if(request&&request.step==='actTwoHqEnter')rows=actOneMergeControlCropRows(rows,scaledRows(img,1200,495,360,85),1200,495);
                     interactionOcrMs=Date.now()-interaction0;ocrMs=Date.now()-o0;
+                }
+                if (request?.mission === 'questStep' && request.step === 'receiveStarfellBlessing') {
+                    rows = actOneFindKaeyaAtStatue(rows, hp, (x, y, w, h) => {
+                        const names = scaledRows(img, x, y, w, h);
+                        ocrMs = Date.now() - o0;
+                        return names;
+                    });
                 }
                 var wolfOpenDoorScreen={world:false,groundControls:actOneGroundControlEvidence(rows),auto:auto,journal:journal,bigMap:bigMap,
                     dialogueReady:dialogueReady,choice:auto&&choice,climbing:climbing,objectiveChanged:objectiveChanged,tutorialStep:tutorialStep,

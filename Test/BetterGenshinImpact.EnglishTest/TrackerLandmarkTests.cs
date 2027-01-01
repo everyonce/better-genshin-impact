@@ -11,7 +11,8 @@ namespace BetterGenshinImpact.EnglishTest;
 /// <summary>
 /// Exercises BetterGI’s native matcher on the recorded tracker crops.
 /// The first two show a teleporter misread as “C”. The third is real
-/// quest text. The last two show the Guild emblem misread as “4” and “a”.
+/// quest text. The next four show the Guild emblem misread
+/// as “4”, “a” and twice as “Q”. The final crop shows an idle gate.
 /// </summary>
 public sealed class TrackerLandmarkTests : IDisposable
 {
@@ -33,6 +34,10 @@ public sealed class TrackerLandmarkTests : IDisposable
         Digit,
         /// <summary>Guild emblem misread as a letter.</summary>
         Letter,
+        /// <summary>First Q as the character arrived on the street.</summary>
+        GuildApproach,
+        /// <summary>Second Q, seen while checking the street before a camera turn.</summary>
+        RefusedCameraTurn,
         /// <summary>Stationary gate view that read as U on the ninth walk.</summary>
         IdleGate
     }
@@ -43,7 +48,7 @@ public sealed class TrackerLandmarkTests : IDisposable
         using var stream = GetType().Assembly.GetManifestResourceStream("TrackerLandmarkViews.png");
         _views = Mat.FromStream(stream!, ImreadModes.Color);
         var pilot = Path.Combine(AppContext.BaseDirectory, "User/JsScript/ActOnePilot");
-        foreach (var asset in new[] { "gate-teleporter-ring.png", "guild-emblem.png", "journal-icon.png" })
+        foreach (var asset in new[] { "gate-teleporter-ring.png", "guild-emblem.png", "guild-emblem-entrance.png", "journal-icon.png" })
         {
             Assert.True(File.Exists(Path.Combine(pilot, "assets", asset)), $"Missing task image {asset}.");
         }
@@ -117,6 +122,50 @@ public sealed class TrackerLandmarkTests : IDisposable
             Object.assign(rows[0], {text:'a', x:216, width:30, height:34});
             hud.objectives = ['a'];
             """, atGuild: true));
+    }
+
+    /// <summary>OCR output and pose from frame 902, when the second stationary view prevented a camera turn.</summary>
+    private const string NightApproach = """
+        Object.assign(pos, {x:-938.34, y:2226.91, cameraAngle:219.5});
+        Object.assign(rows[0], {text:'Q', x:337, y:245, width:49, height:54});
+        full.push({text:'B', x:32, y:171, width:57, height:60});
+        hud.objectives = ['Q'];
+        """;
+
+    /// <summary>Match two misread views using a reference from a third frame where the tracker read blank.</summary>
+    [Fact]
+    public void GuildApproachAtNight()
+    {
+        using var first = Screen(View.GuildApproach);
+        using var refused = Screen(View.RefusedCameraTurn);
+        Assert.True(Removed(first, NightApproach + "Object.assign(rows[0], {x:338, width:47, height:52})", atGuild: true));
+        Assert.True(Removed(refused, NightApproach, atGuild: true));
+    }
+
+    /// <summary>A second tracker label, different pose or unsafe field must still prevent removal.</summary>
+    [Theory]
+    [InlineData("full.push(full[1])")]
+    [InlineData("full[1].height++")]
+    [InlineData("rows[0].x -= 5")]
+    [InlineData("pos.cameraAngle++")]
+    [InlineData("pos.x += 2")]
+    [InlineData("hud.objectives[0] = rows[0].text = 'R'")]
+    [InlineData("hud.hostileDirectionArrow = {}")]
+    public void KeepUncertainNightReadings(string change)
+    {
+        using var refused = Screen(View.RefusedCameraTurn);
+        Assert.False(Removed(refused, NightApproach + change, atGuild: true));
+    }
+
+    /// <summary>Even a single bright pixel outside the emblem's silhouette could be quest text.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(255)]
+    public void KeepQuestDistanceAndTitleOnNightApproach(byte blue)
+    {
+        using var refused = Screen(View.RefusedCameraTurn);
+        refused.Set(260, 620, new Vec3b(blue, 255, 255));
+        Assert.False(Removed(refused, NightApproach, atGuild: true));
     }
 
     /// <summary>Do not ignore a quest, hazard, missing scan or change of position.</summary>

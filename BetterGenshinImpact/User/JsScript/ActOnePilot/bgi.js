@@ -145,50 +145,71 @@ function measureGateTrackerCrystal(img,rows,screen,pos,dispose){
 // approach pose. This does not change how we handle quest text elsewhere.
 function guildEmblemCandidate(rows,screen,pos){
     if(!pos||pos.map!=='Teyvat'||![pos.x,pos.y,pos.cameraAngle].every(Number.isFinite)||
-        Math.hypot(pos.x+938.28,pos.y-2226.87)>1||Math.abs(pos.cameraAngle-225)>2||
-        !Array.isArray(rows)||rows.length!==1||!fullScreenTrackerEmpty(screen))return false;
+        Math.hypot(pos.x+938.28,pos.y-2226.87)>1||!Array.isArray(rows)||rows.length!==1)return null;
     const box=rows[0];
-    return !!box&&[box.x,box.y,box.width,box.height].every(Number.isFinite)&&
-        typeof box.text==='string'&&/^[a-z0-9]$/i.test(box.text)&&
-        box.x>=213&&box.x<=220&&box.y>=244&&box.y<=250&&
-        box.width>=27&&box.width<=33&&box.height>=31&&box.height<=37;
+    if(!box||![box.x,box.y,box.width,box.height].every(Number.isFinite)||
+        typeof box.text!=='string'||!/^[a-z0-9]$/i.test(box.text))return null;
+
+    // At each heading we saw a different sign size and position.
+    // Search up to four pixels either side of its measured position.
+    if(Math.abs(pos.cameraAngle-225)<=2&&box.x>=213&&box.x<=220&&box.y>=244&&box.y<=250&&
+        box.width>=27&&box.width<=33&&box.height>=31&&box.height<=37&&fullScreenTrackerEmpty(screen))
+        return {x:207,y:240,minLit:100,maxLit:125};
+
+    if(Math.abs(pos.cameraAngle-219.5)>.5||box.text!=='Q'||Math.abs(box.x-338)>2||Math.abs(box.y-245)>2||
+        Math.abs(box.width-48)>3||Math.abs(box.height-53)>3)return null;
+
+    // The journal button at the left edge overlapped the crop by one pixel.
+    // As at the gate, no second overlapping OCR box qualifies.
+    let journal=false;
+    if(!fullScreenTrackerEmpty(screen,row=>{
+        if(journal||row.y+row.height>231||typeof ActOneMission==='undefined'||
+            !ActOneMission.isJournalButton?.(row))return false;
+        journal=true;
+        return true;
+    }))return null;
+    return {reference:'assets/guild-emblem-entrance.png',x:337,y:246,minLit:72,maxLit:84};
 }
 
 // The emblem itself is white, so simply looking for white in this crop
 // would always reject it. Every bright pixel in the tracker must lie on
 // this specific shape. Yellow quest distances also veto the match.
 function measureGuildEmblem(img,rows,screen,pos,dispose){
-    if(!guildEmblemCandidate(rows,screen,pos))return null;
+    const view=guildEmblemCandidate(rows,screen,pos);
+    if(!view)return null;
     const cv=OpenCvSharp.OpenCvSharp,started=Date.now();
-    let tracker,gold,white,emblem,template,matches,icon,lit,shape;
+    let tracker,gold,white,emblem,reference,template,matches,icon,lit,shape;
     try {
         tracker=img.deriveCrop(65,230,630,85);
         const high=new cv.Scalar(255,255,255,255),bright=new cv.Scalar(225,225,225);
         gold=tracker.srcMat.inRange(new cv.Scalar(0,205,223),new cv.Scalar(89,255,255,255));
         if(Number(cv.Cv2.countNonZero(gold))!==0)return null;
         emblem=file.readImageMatSync('assets/guild-emblem.png');
-        template=RecognitionObject.TemplateMatch(emblem,203,236,56,56);
+        if(view.reference)reference=file.readImageMatSync(view.reference);
+        template=RecognitionObject.TemplateMatch(view.reference?reference:emblem,view.x-4,view.y-4,56,56);
         template.threshold=.95;
         template.use3Channels=false;
         matches=img.findMulti(template);
         if(Number(matches.count)!==1)return null;
         const m=matches[0],x=Number(m.x),y=Number(m.y),score=Number(m.matchScore);
-        if(!(score>=.95&&score<=1&&x>=203&&x<=211&&y>=236&&y<=244&&
+        if(!(score>=.95&&score<=1&&Math.abs(x-view.x)<=4&&Math.abs(y-view.y)<=4&&
             Number(m.width)===48&&Number(m.height)===48))return null;
 
         icon=img.deriveCrop(x,y,48,48);
+        // Use the original silhouette for both views. A match on the
+        // buildings behind the emblem can't explain white quest text.
         shape=emblem.inRange(new cv.Scalar(125,125,125),high);
         lit=icon.srcMat.inRange(bright,high);
         cv.Cv2.bitwiseAnd(lit,shape,lit);
         white=tracker.srcMat.inRange(bright,high);
         const onIcon=Number(cv.Cv2.countNonZero(lit));
-        if(!(onIcon>=100&&onIcon<=125&&Number(cv.Cv2.countNonZero(white))===onIcon))return null;
+        if(!(onIcon>=view.minLit&&onIcon<=view.maxLit&&Number(cv.Cv2.countNonZero(white))===onIcon))return null;
         return {x,y,score,onIcon,durationMs:Date.now()-started};
     }catch(_){
         // Keep the original OCR reading if the asset or match is unavailable.
         return null;
     }finally{
-        [shape,lit,icon,matches,template,emblem,white,gold,tracker].forEach(dispose);
+        [shape,lit,icon,matches,template,reference,emblem,white,gold,tracker].forEach(dispose);
     }
 }
 

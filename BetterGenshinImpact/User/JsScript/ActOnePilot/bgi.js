@@ -925,6 +925,22 @@ function actOneInDiagonalWarningBand(dx, dy) {
         Math.abs(Math.hypot(dx, dy) - 495) <= 50;
 }
 
+// Check the fragments' shape before using them to turn the camera.
+function actOneReadCampWarnings(pos, parts, read) {
+    const hill = pos.map === 'Teyvat' && Math.hypot(pos.x + 1478.27, pos.y - 2195.04) <= 35;
+    const origin = actOneWarningCluster(parts);
+    if (origin) {
+        // The hill has sharp transitions between sun and shade. Try
+        // the mask we've found more reliable there before the narrow one.
+        const wide = hill && read(origin, parts, true);
+        if (wide?.arrow) return wide;
+        const narrow = read(origin, parts, false);
+        if (narrow) return narrow;
+    }
+    if (!hill || parts.length < 2) return null;
+    return actOneWarningsAgree(parts, read);
+}
+
 // Corroborate a warning on the side of the screen with a chevron
 // on a diagonal. This reading alone never permits a turn.
 function actOneDiagonalWarning(origin, shapes, polygon) {
@@ -13107,17 +13123,8 @@ function createActOneAdapter(sessionId,options) {
                                     var arrow=parts.length===1&&readHostileDirection(img,parts[0]);
                                     if(arrow)hud.hostileDirectionArrow=arrow;
                                     else{
-                                        var origin=actOneWarningCluster(parts);
-                                        var joined=origin&&readHostileDirection(img,origin,parts);
-                                        // By the hill camp there may be several off-screen
-                                        // warnings. Use an isolated one for the camera bearing
-                                        // only if the others agree. Keep the scan ambiguous.
-                                        if (!joined && parts.length >= 2 && pos.map === 'Teyvat' &&
-                                            Math.hypot(pos.x + 1478.27, pos.y - 2195.04) <= 35) {
-                                            joined = actOneWarningsAgree(parts, (p, cluster, wide) =>
-                                                readHostileDirection(img, p, cluster, wide));
-                                            if (joined) enemyBarDiagnostic.warnings = joined.readings;
-                                        }
+                                        var joined = actOneReadCampWarnings(pos, parts, (p, fragments, wide) =>
+                                            readHostileDirection(img, p, fragments, wide));
                                         if(joined){
                                             enemyBarDiagnostic.warningFragments=parts;
                                             enemyBarDiagnostic.fieldCandidates=[joined.diamond];

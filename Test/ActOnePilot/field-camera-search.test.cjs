@@ -437,3 +437,41 @@ test('turn back toward the clearing from the steps', () => {
     view.map.y = hut.y - 4;
     assert.equal(ctx.actOneHutBearing(view, hut), null);
 });
+
+test('see the single warning against the tree on the approach to the fire', () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+
+    const pos = {map:'Teyvat', x:-1490, y:2170};
+    const parts = [
+        [1469.5, 563, 23, 16],
+        [1465, 549, 10, 12],
+        [1459, 555.5, 12, 5]
+    ].map(([x,y,width,height]) => ({x,y,width,height}));
+    const bright = [
+        [12, 19, 16, 10, 69],
+        [18, 10, 26, 29, 183]
+    ].map(([x,y,width,height,area]) => ({x,y,width,height,area}));
+
+    let masks = [];
+    function look() {
+        return ctx.actOneReadCampWarnings(pos, parts, (origin, pieces, wide) => {
+            masks.push(wide);
+            return ctx.actOneJoinedWarning(pieces, origin, wide ? bright : []);
+        });
+    }
+
+    assert.equal(look().arrow.side, 'right');
+    assert.deepEqual(masks, [true]);
+
+    masks = [];
+    pos.y += 100;
+    assert.equal(look(), null);
+    assert.deepEqual(masks, [false]);
+
+    masks = [];
+    pos.y -= 100;
+    parts[0].width = 64;
+    assert.equal(look(), null);
+    assert.deepEqual(masks, []);
+});

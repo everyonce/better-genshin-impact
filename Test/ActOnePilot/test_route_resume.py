@@ -2072,7 +2072,10 @@ class SupervisedRouteControllerTests(unittest.TestCase):
     def test_look_for_another_attacker_by_the_hut_after_a_kill(self):
         self.check_search_after_defeat(hill=True)
 
-    def check_search_after_defeat(self, hill):
+    def test_new_attacker_appears_after_the_ground_at_the_torch_was_clear(self):
+        self.check_search_after_defeat(hill=False, by_torch=True)
+
+    def check_search_after_defeat(self, hill, by_torch=False):
         self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
         enemy, inv = controller_scene(objective='', enemies=True), controller_scene('inventory')
         arrow = controller_scene(objective='')
@@ -2092,11 +2095,22 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 dict(x=1459, y=555.5)
             ]
 
+        if by_torch:
+            arrow['map'].update(x=-1298.4, y=2102.6)
+
         pause = dict(mission='questStep', source=inv, result=dict(pausedInventory=True))
         action = dict(mission='questStep', status='stopped', source=inv, frames=5, result=dict(nativeGroup=False,
             nativeAttempted=True, nativeReturned=True, beforeFrameId=4, afterFrameId=5,
             pauseVerified=True, pauseProof=dict(session='route-session', verified=True, kind='inventory'), chunks=[{}]))
-        pilot = ReplayPilot(self.clock, [pause, action, dict(mission='questStep', source=arrow,
+        # The torch looked clear after the fight. A second enemy
+        # fired at Kaeya as he tried to continue along the road.
+        next_steps = []
+        if by_torch:
+            halt = dict(status='stopped', reason='Ground enemy scan did not establish clear ground',
+                        nextWaypointIndex=0, pauseVerified=True,
+                        pauseProof=dict(verified=True, kind='inventory', session='route-session'))
+            next_steps.append(dict(mission='navigation', status='stopped', source=inv, result=halt))
+        pilot = ReplayPilot(self.clock, [pause, action, *next_steps, dict(mission='questStep', source=arrow,
             result=dict(worldVisible=True)), dict(mission='questStep', source=arrow, result=dict(turnSent=True))],
             source=enemy)
         pilot.archived_frame = mock.Mock()
@@ -2116,12 +2130,14 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         pilot.execute = measured
         def earned(record, uid, archived):
             return dict(requestId=record['request']['id'], rewardFrameId=5, pauseSourceFrameId=6,
-                        minimumDefeated=1, measuredClear=False)
+                        minimumDefeated=1, measuredClear=by_torch)
         with mock.patch.object(route_tool, 'field_combat_feedback', side_effect=earned):
             result = self.run_controller(pilot, allow_field_combat=True)
         self.assertEqual(result['status'], 'waiting')
+        after_fight = ['observe', 'navigation'] if by_torch else []
         self.assertEqual([r.get('step', r['mission']) for r in pilot.calls],
-            ['observe', 'worldInventory', 'observe', 'actTwoFieldCombat', 'observe', 'worldInventoryClose',
+            ['observe', 'worldInventory', 'observe', 'actTwoFieldCombat', *after_fight,
+             'observe', 'worldInventoryClose',
              'observe', 'actTwoFaceRemainingEnemy', 'observe'])
         self.assertEqual(len(result['fieldCameraSearches']), 1)
         self.assertIs(result['fieldCameraSearches'][0]['turnSent'], True)

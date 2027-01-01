@@ -64,18 +64,22 @@ function fullScreenTrackerEmpty(screen,onOverlap){
 // The optional red badge is outside this template.
 // The archer we saw shooting Kaeya had no health bar until we
 // approached. Look for "Lv." above him in the direction of the shot.
-function actOneReadEnemyLevel(img, dispose) {
+function actOneReadEnemyLevel(img, dispose, tracked) {
+    const {asset, left, top, width, height, threshold} = tracked || {
+        asset:'enemy-level', left:592, top:288, width:736, height:256, threshold:.78
+    };
+
     var letters, crop, template, matches;
     try {
-        letters = file.readImageMatSync('assets/enemy-level.png');
-        crop = img.deriveCrop(592, 288, 736, 256);
-        template = RecognitionObject.TemplateMatch(letters, 0, 0, 736, 256);
-        template.threshold = .78;
+        letters = file.readImageMatSync('assets/' + asset + '.png');
+        crop = img.deriveCrop(left, top, width, height);
+        template = RecognitionObject.TemplateMatch(letters, 0, 0, width, height);
+        template.threshold = threshold;
         template.use3Channels = false;
         matches = crop.findMulti(template);
         if (Number(matches.count) === 1) {
             const hit = matches[0];
-            return {x: Number(hit.x) + 592, y: Number(hit.y) + 288, score: Number(hit.matchScore)};
+            return {x: Number(hit.x) + left, y: Number(hit.y) + top, score: Number(hit.matchScore)};
         }
     } catch {
         // With no match the pilot can still use bars for field combat.
@@ -7167,7 +7171,17 @@ function createActOneAdapter(sessionId,options) {
                             var region=null,mat=null,left=Math.round(x-80),top=Math.round(y-27);
                             try{
                                 mat=file.readImageMatSync(png);region=new ImageRegion(mat,0,0);
-                                var label=native.localLevel(scaledRows(region,left,top,160,54),left,top,expected);
+                                // On both hillsides the archer's bar disappears
+                                // while Kaeya is looking directly at him. Track
+                                // the full "Lv. 9" badge in that small region.
+                                let label = null;
+                                if ((expected === undefined || expected === 9) && native.inSurveyedCamp(o.map)) {
+                                    const nine = actOneReadEnemyLevel(region, dispose, {
+                                        asset:'shooter-nine', left, top, width:160, height:54, threshold:.80
+                                    });
+                                    if (nine?.score >= .80) label = {level:9, x:nine.x + 21, y:nine.y + 7};
+                                }
+                                if (!label) label=native.localLevel(scaledRows(region,left,top,160,54),left,top,expected);
                                 if(label)result.approach.push({action:'observeLevel',frameId:o.frameId,level:label.level,x:label.x,y:label.y});
                                 return label;
                             }finally{if(region)dispose(region);else dispose(mat);}

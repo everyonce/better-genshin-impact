@@ -1907,6 +1907,11 @@ def enemy_search_options(look, source, points):
     return {}
 
 
+def at_roadside_torch(pos):
+    """The surveyed camp below the lookout on the road to the hut."""
+    return pos.get('map') == 'Teyvat' and math.hypot(pos['x'] + 1291, pos['y'] - 2098) <= 12
+
+
 def field_search_reward(source, expected_uid, now_ms, state, points=()):
     """Face a residual enemy once per recent verified EXP receipt."""
     rewards = state.get('fieldCombatRewards')
@@ -1917,13 +1922,19 @@ def field_search_reward(source, expected_uid, now_ms, state, points=()):
         return None
     reward = rewards[-1]
     hp = source['hud'].get('health', {})
-    # A melee kill can look clear while the tower archer is out of view.
-    # Only a new elevated warning in the surveyed camp may reuse that EXP proof.
-    pos = source['map']
-    tower_warning = ('lookAt' not in look and reward.get('measuredClear') is True and pos.get('map') == 'Teyvat'
-                     and math.hypot(pos['x'] + 1183, pos['y'] - 2198) <= 11
-                     and source['hud']['hostileDirectionArrow']['y'] < 500)
-    if (reward.get('minimumDefeated') != 1 or (reward.get('measuredClear') is not False and not tower_warning)
+    if reward.get('measuredClear') is True:
+        # A new shot can come from the lookout even after a clear
+        # scan by the torch. At the tower it can come from above.
+        if 'lookAt' in look:
+            return None
+        pos = source['map']
+        tower = (pos.get('map') == 'Teyvat' and math.hypot(pos['x'] + 1183, pos['y'] - 2198) <= 11
+                 and source['hud']['hostileDirectionArrow']['y'] < 500)
+        if not (tower or at_roadside_torch(pos)):
+            return None
+    elif reward.get('measuredClear') is not False:
+        return None
+    if (reward.get('minimumDefeated') != 1
             or any(value.strip() for value in source['hud']['objectives'])
             or hp.get('current', 0) < .85 * hp.get('max', 1)
             or any(row['combatRequestId'] == reward['requestId'] for row in state.get('fieldCameraSearches', []))):

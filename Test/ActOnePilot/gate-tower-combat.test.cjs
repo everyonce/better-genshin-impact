@@ -35,7 +35,7 @@ test('guards approaching from the camp have to reach Kaeya before he can fight t
 
 // Replay through the first proposed sword input. After a switch to Kaeya,
 // use only frames captured after the real switch (frame 50 onwards).
-async function approachGuards(firstFrame,frames=guards){
+async function approachGuards(firstFrame,frames=guards,meleeFirst=false){
  let cursor=frames.findIndex(f=>f.frameId===firstFrame);
  const initial=frames[cursor],inputs=[];
  let time=initial.timestamp;
@@ -53,11 +53,13 @@ async function approachGuards(firstFrame,frames=guards){
   },
   run(o,index){
    inputs.push(['sword',o.frameId,index]);
+   if(meleeFirst&&index===0)return {nativeReturned:true};
    throw Error('End of recording');
   }
  };
  const close=o=>tower.closeTargets(o,api,'Kaeya'),candidate=o=>tower.candidate(o,api);
  Object.assign(api,{
+  shootAfterMelee:meleeFirst,fieldReady:o=>candidate(o)||close(o).length,
   eligible:o=>candidate(o)||close(o).length||native.encounter(o,time,api.session,api.original,false,true),
   closeTargets:close,needsRepeat:tower.needsRepeat,repeatedMelee:(a,b)=>tower.repeatedMelee(a,b,api),
   emptyField:o=>native.emptyField(o,time,api.session,api.original),
@@ -72,6 +74,23 @@ test('a guard joins while Amber is being selected',async()=>{
  assert.deepEqual(receipt.guardHandoff,{towerFrameId:44,rushFrameId:45,restoredFrameId:52});
  assert.equal(receipt.towerResult,null);
  assert.equal(receipt.turns[0].closeWitnessFrameId,52);
+});
+
+test('when another guard rushes in after melee, Kaeya takes the unused bow turn',async()=>{
+ // Add one close guard immediately before the recorded rush.
+ const initial=structuredClone(guards.find(f=>f.frameId===43));
+ initial.frameId=42;initial.timestamp-=650;
+ for(const stamp of [initial.hud.captureStamp,initial.hud.enemyBarObservation]){
+  stamp.frameId=42;stamp.capturedAt-=650;
+ }
+ const bar={x:550,y:480,width:100,height:10,rectangularity:1};
+ initial.hud.enemyBars=[bar];initial.hud.enemyBarDiagnostic.fieldCandidates=[bar];
+ Object.assign(initial.hud.enemyBarObservation,{state:'threat',acceptedCount:1,candidateCount:1});
+ const {receipt,inputs}=await approachGuards(42,[initial,...guards.filter(f=>f.frameId>=43)],true);
+
+ assert.deepEqual(inputs,[['sword',42,0],['VK_2',44],['VK_3',46],['sword',53,1]]);
+ assert.equal(receipt.towerResult,null);
+ assert.equal(receipt.turns[1].closeWitnessFrameId,52);
 });
 
 test('resuming beside the guards requires a new observation',async()=>{
@@ -285,6 +304,46 @@ test('ordinary field sequence hands off on the recorded elevated frame without a
  assert.equal(handoffs,1);assert.equal(result.towerResult.assessment,'unconfirmed');
  assert.equal(result.approachBudget.steps,0);assert.equal(result.turns.length,1);
 });
+
+test('switch to Amber after melee and wait for the guards’ EXP to fade before shooting',async()=>{
+ // The same XP row appears for the melee kills and for the archer.
+ const xp={text:'Character EXP × 12',x:100,y:526};
+ async function visit({limit=30000,damage=false}={}){
+  const h=harness(()=>{},o=>{
+   if(o.frameId===112 || o.frameId===114)o.ocr.push(xp);
+   if(o.frameId===113 && damage)o.hud.health.current--;
+   if(o.frameId===114){
+    o.hud.enemyBars=[];o.hud.enemyBarDiagnostic.fieldCandidates=[];
+    Object.assign(o.hud.enemyBarObservation,{state:'clear',candidateCount:0,acceptedCount:0});
+   }
+  });
+  h.api.aimed=true;
+  const melee=next(109,'Kaeya');
+  const result=await native.fieldSequence(melee,{
+   ...h.api,shootAfterMelee:true,encounterDeadline:h.api.now()+limit,
+   closeTargets:o=>o===melee?o.hud.enemyBars:[],fieldReady:()=>true,
+   eligible:o=>tower.candidate(o,h.api),towerCandidate:o=>tower.candidate(o,h.api),
+   run:async()=>({nativeReturned:true}),observe:async()=>h.start,
+   runTower:(o,i,deadline)=>tower.run(o,i,{...h.api,deadline})
+  });
+  return {result,inputs:h.inputs};
+ }
+ const full=await visit();
+ assert.equal(full.result.reason,'Gate tower shot: defeat');
+ assert.deepEqual(full.result.turns.map(x=>x.actionId),['a:0','a:1']);
+ assert.equal(full.result.turns[1].beforeFrameId,113);
+ assert.equal(full.result.towerResult.impactFrameId,114);
+ assert.equal(full.result.towerResult.restored,true);
+
+ const hurt=await visit({damage:true});
+ assert.match(hurt.result.error,/Lost a safe shot/);
+ assert.ok(!hurt.inputs.includes('native-arrow'));
+
+ const late=await visit({limit:15000});
+ assert.equal(late.result.reason,'tower_ready_after_melee');
+ assert.deepEqual(late.inputs,[]);
+});
+
 test('frames acquired before switch/shot completion cannot attest to a later action',async()=>{
  const h=harness(()=>{},o=>{o.hud.captureStamp.capturedAt-=350;});
  const r=await tower.run(h.start,0,h.api);assert.equal(h.inputs.includes('native-arrow'),false);assert.match(r.result.error,/New tower observation/);

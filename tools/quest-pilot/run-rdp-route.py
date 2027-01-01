@@ -1001,8 +1001,8 @@ def archived_tower_defeat(directory, row, expected_uid, route_cli, receipt_bytes
     """Recheck the retained native before, XP and clear frames when the live capture ring has expired."""
     req = row['request']
     result = (row['receipt'].get('details') or {}).get('result') or {}
-    chunks = result.get('chunks') or []
-    if len(chunks) != 1 or (result.get('gateTower') or {}).get('assessment') != 'defeat':
+    volley = ENCOUNTERS.tower_turn(req, row['receipt'])
+    if not volley:
         return None
     if not (directory/'encounter-evidence.json').is_file():
         return None
@@ -1012,7 +1012,7 @@ def archived_tower_defeat(directory, row, expected_uid, route_cli, receipt_bytes
                  any(u.get('requestId') == req['id'] and u.get('receiptSha256') == digest for u in e['uses'])}
     end = result['pauseProof']['sourceFrameId']
     clear = end if end in available else result['afterFrameId']
-    needed = {chunks[0]['beforeFrameId'],chunks[0]['afterFrameId'],clear}
+    needed = {volley['beforeFrameId'],volley['afterFrameId'],clear}
     if ENCOUNTERS.camp_interruption(req, row['receipt']):
         needed.update((result['interruptedWalk']['fieldFrameId'], result['entryFrameId']))
     if not needed.issubset(available):
@@ -1108,7 +1108,7 @@ def verify_gate_circuit(config, state, output, pilot, route_cli, *, require_arch
         witness = archived_tower_defeat(output, fight, uid, route_cli, raw)
         require(witness is not None, 'Tower EXP and a measured clear field were not retained.')
         defeat, _ = witness
-        volley = result(fight)['chunks'][0]['aim']
+        volley = ENCOUNTERS.tower_turn(fight['request'], fight['receipt'])['aim']
         releases = [s['frameId'] for s in volley['shots']]
         keys = [e['frameId'] for e in fight['receipt']['details']['inputEvents'] if e.get('key') == 'VK_LBUTTON']
         require(1 <= len(releases) <= 3 and releases == sorted(set(releases)) and keys == releases,

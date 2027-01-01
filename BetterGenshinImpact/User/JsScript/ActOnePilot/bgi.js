@@ -6259,6 +6259,7 @@ function createActOneAdapter(sessionId,options) {
                         observe:tower.firingLane(current.map,9)?observeTower:observe,run:runChunk,closeTargets:closeKaeyaTargets,
                         needsRepeat:tower.needsRepeat,repeatedMelee:(a,b)=>tower.repeatedMelee(a,b,towerContext),
                         actionId:function(index){return request.id+':rotation:'+index;},
+                        shootAfterMelee:worldEntry,
                         towerCandidate:towerCandidate,
                         runTower:function(o,index,deadline,followLabel){return tower.run(o,index,{now:Date.now,session:request.session,original:original,aimed:true,
                             followLabel:followLabel,

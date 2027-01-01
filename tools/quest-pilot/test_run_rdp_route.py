@@ -840,6 +840,22 @@ class LauncherTests(unittest.TestCase):
             witness,position=launcher.archived_tower_defeat(root,row,'123456789',api,raw)
             self.assertTrue(witness['measuredClear']);self.assertEqual(position['x'],3)
             self.assertEqual(api.field_combat_feedback.call_args.kwargs['retained_clear_frame'],3)
+
+            # The archive can contain Kaeya's rotations before Amber's shot.
+            req.update(createdAt=100, expectedFrameId=0)
+            swing = dict(actionId='r:rotation:0', beforeFrameId=0, afterFrameId=1,
+                         startedAt=200, finishedAt=300, nativeReturned=True)
+            arrow = result['chunks'][0]
+            arrow.update(actionId='r:rotation:1', startedAt=400, finishedAt=500,
+                         nativeReturned=True, aim=dict(shots=[dict(frameId=2)]))
+            result['chunks'].insert(0, swing)
+            result['gateTower']['impactFrameId'] = 2
+            row['receipt']['id'] = req['id']
+            row['receipt']['details']['inputEvents'] = [
+                dict(type='actTwoNativeCombat', frameId=c['beforeFrameId'], **c)
+                for c in result['chunks']]
+            witness, position = launcher.archived_tower_defeat(root, row, '123456789', api, raw)
+            self.assertEqual(position['x'], 3)
             self.assertIsNone(launcher.archived_tower_defeat(root,row,'123456789',api,b'other'))
             (root/entries[1]['png']).write_bytes(b'changed')
             with self.assertRaisesRegex(RuntimeError,'hash changed'):

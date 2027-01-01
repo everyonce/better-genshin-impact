@@ -167,18 +167,21 @@
     if(!api.eligible(current)){reason='encounter_or_health_guard';break;}
     if(deadline-api.now()<4500){reason='native_drain_headroom';break;}
     if(!close.length&&api.towerCandidate&&api.towerCandidate(current)){
-     // A separate ranged receipt keeps the archer's EXP distinct from the nearby melee defeats.
-     if(turns.length){reason='tower_ready_after_melee';break;}
+     // After melee, keep the archer in view. The volley gets its own numbered
+     // attack and fresh EXP check. With less time, keep the separate encounter.
+     if(turns.length && (!api.shootAfterMelee || deadline-api.now()<20000)){
+      reason='tower_ready_after_melee';break;
+     }
      // Reuse this encounter's approach budget and leave time for a confirmed volley.
      const followLabel=(before,missing,bar,canFollow,observe,verifyTarget)=>followTurnLabel(before,missing,bar,{
       ...scope,observe,verifyTarget,deadline:deadline-7000,emptyField:o=>api.emptyField(o)&&canFollow(o)
      });
      const ranged=await api.runTower(current,index,deadline,followLabel);
      turns.push(...ranged.turns);current=ranged.current;
-     // A confirmed switch back with no shot leaves rotation 0 unused.
+     // A confirmed switch back without firing leaves this rotation unused.
      // Permit one such transition. Re-enter through the normal melee guards.
      const joined=ranged.result.guardJoined;
-     if(joined&&!guardHandoff&&!ranged.result.error&&ranged.result.restored&&!turns.length&&
+     if(joined&&!guardHandoff&&!ranged.result.error&&ranged.result.restored&&!ranged.turns.length&&
       api.closeTargets&&api.closeTargets(current).length){
       guardHandoff=joined;
       continue;

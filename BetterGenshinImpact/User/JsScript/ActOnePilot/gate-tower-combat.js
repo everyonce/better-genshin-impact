@@ -582,6 +582,22 @@
      throw Error('Calibrated tower firing alignment did not repeat on a new capture');
     budget(5200);
    }
+   // Let the melee EXP fade while we line up the shot. If it is still visible,
+   // hold aim and track the target. Never credit the guards' EXP to the archer.
+   const hasXp=o=>o.ocr.some(r=>r.x>=0&&r.x<650&&r.y>300&&r.y<850&&/character exp/i.test(r.text));
+   if(index>0 && api.aimed && hasXp(current)){
+    const aimed=current, until=api.now()+3000;
+    while(hasXp(current)){
+     budget(9000);
+     if(api.now()>=until)throw Error('Previous EXP still visible before tower shot');
+     await fresh(250);
+     if(!candidate(current,api)||!selected(current,'Amber')||!scan(current,'threat',1)||
+        !samePose(aimed,current)||current.hud.health.max!==aimed.hud.health.max||
+        current.hud.health.current<aimed.hud.health.current||
+        !associated(bar(aimed),bar(current),18))
+       throw Error('Lost a safe shot while waiting for melee EXP to fade');
+    }
+   }
    const before=current,turn={actionId:api.actionId(index),beforeFrameId:before.frameId,beforeHealth:before.hud.health,
     beforeBars:[bar(before)],nativeAttempted:true,nativeReturned:false,startedAt:api.now()};turns.push(turn);
    try{Object.assign(turn,await api.fire(before,index));}finally{turn.finishedAt=api.now();}

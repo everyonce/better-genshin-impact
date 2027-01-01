@@ -1915,19 +1915,24 @@ def field_combat_feedback(record, expected_uid, frame_at, *, retained_clear_fram
         return o
 
     try:
-        session, first = request['session'], chunks[0]
+        session = request['session']
+        archer = (result.get('gateTower') or {}).get('assessment') == 'defeat'
+        attack = ENCOUNTERS.tower_turn(request, receipt) if archer else chunks[0]
+        if not attack:
+            return None
+        rotation = len(chunks) - 1 if archer else 0
         proof = result['pauseProof']
         if (not ENCOUNTERS.field_combat(request, receipt) or receipt['status'] != 'stopped'
                 or request['id'] != receipt['id'] or receipt['session'] != session or proof['session'] != session
                 or proof.get('kind') != 'inventory' or proof.get('verified') is not True
                 or result.get('nativeReturned') is not True or result.get('pauseVerified') is not True):
             return None
-        before, after, end = first['beforeFrameId'], first['afterFrameId'], proof['sourceFrameId']
+        before, after, end = attack['beforeFrameId'], attack['afterFrameId'], proof['sourceFrameId']
         if (not request['expectedFrameId'] < before < after <= end < proof['pauseFrameId'] <= receipt['frameId']
-                or end - before > 64 or first.get('nativeReturned') is not True):
+                or end - before > 64 or attack.get('nativeReturned') is not True):
             return None
         actions = [e for e in events if e['type'] == 'actTwoNativeCombat' and e.get('frameId') == before
-                   and e.get('actionId') == first['actionId'] == request['id'] + ':rotation:0']
+                   and e.get('actionId') == attack['actionId'] == f"{request['id']}:rotation:{rotation}"]
         keys = [e for e in events if e['type'] == 'pauseProtectionKey' and e.get('key') == 'VK_B'
                 and e.get('frameId') == end]
         if len(actions) != 1 or len(keys) != 1:
@@ -1941,9 +1946,9 @@ def field_combat_feedback(record, expected_uid, frame_at, *, retained_clear_fram
         if retained_clear_frame is not None:
             # Old bounded archives keep impact and the final ground frame, sometimes one
             # capture before parking. Both must belong to the same confirmed aimed defeat.
-            if (len(chunks) != 1 or (result.get('gateTower') or {}).get('assessment') != 'defeat' or
-                    first.get('assessment', {}).get('evidence') != 'new_character_exp_and_clear_ground' or
-                    first['afterFrameId'] != result['gateTower'].get('impactFrameId') or not after < retained_clear_frame <= end or
+            if (not archer or
+                    attack.get('assessment', {}).get('evidence') != 'new_character_exp_and_clear_ground' or
+                    attack['afterFrameId'] != result['gateTower'].get('impactFrameId') or not after < retained_clear_frame <= end or
                     retained_clear_frame not in (end, result.get('afterFrameId')) or end-retained_clear_frame > 1):
                 return None
             inspected = (after,retained_clear_frame)

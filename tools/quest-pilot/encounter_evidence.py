@@ -86,6 +86,49 @@ def field_combat(request, receipt):
     return camp_interruption(request, receipt)
 
 
+def tower_turn(request, receipt):
+    """Find the shot that defeated the archer, including after melee rotations."""
+    result = (receipt.get('details') or {}).get('result') or {}
+    tower = result.get('gateTower') or {}
+    chunks = result.get('chunks')
+    if tower.get('assessment') != 'defeat' or not isinstance(chunks, list) or not 1 <= len(chunks) <= 6:
+        return None
+    if len(chunks) == 1:
+        return chunks[0]  # Existing single-shot archives predate the combined fight.
+
+    # The one aimed volley must follow every returned melee action. Neither
+    # a missing rotation nor a melee reward can establish the archer's defeat.
+    events = receipt['details'].get('inputEvents') or []
+    attacks = [e for e in events if e.get('type') == 'actTwoNativeCombat']
+    if len(attacks) != len(chunks) or receipt.get('id') != request.get('id'):
+        return None
+    frame, clock = request.get('expectedFrameId'), request.get('createdAt')
+    if type(frame) is not int or type(clock) is not int:
+        return None
+    for i, (chunk, event) in enumerate(zip(chunks, attacks)):
+        if not isinstance(chunk, dict) or chunk.get('actionId') != f"{request.get('id')}:rotation:{i}":
+            return None
+        if (chunk.get('aim') is not None) != (i == len(chunks) - 1):
+            return None
+        before, after = chunk.get('beforeFrameId'), chunk.get('afterFrameId')
+        start, end = chunk.get('startedAt'), chunk.get('finishedAt')
+        pressed, returned = event.get('startedAt'), event.get('finishedAt')
+        if not all(type(n) is int for n in (before, after, start, end, pressed, returned)):
+            return None
+        if not (frame <= before < after and clock <= start <= pressed < returned <= end):
+            return None
+        if event.get('frameId') != before or event.get('actionId') != chunk['actionId']:
+            return None
+        if chunk.get('nativeReturned') is not True or event.get('nativeReturned') is not True:
+            return None
+        frame, clock = after, end
+
+    last = chunks[-1]
+    if last['afterFrameId'] == tower.get('impactFrameId') and isinstance(last['aim'], dict) and last['aim'].get('shots'):
+        return last
+    return None
+
+
 def _selected(request, receipt, rewards):
     """Select bounded combat action pairs, verified reward evidence and named dialogue transitions."""
     result = receipt['details']['result']
@@ -118,11 +161,16 @@ def _selected(request, receipt, rewards):
     for role, key in [('combat-before', 'beforeFrameId'), ('combat-after', 'afterFrameId')]:
         if result.get(key) is not None:
             yield role, result[key]
+    volley = tower_turn(request, receipt)
+    rewarded_attack = volley or result
+    if volley and len(result['chunks']) > 1:
+        yield 'tower-before', volley['beforeFrameId']
+        yield 'tower-impact', volley['afterFrameId']
     if (result.get('gateTower') or {}).get('assessment') == 'defeat' and (result.get('pauseProof') or {}).get('verified'):
         yield 'tower-pause-source', result['pauseProof']['sourceFrameId']
     for reward in rewards:
         if reward.get('requestId') == request['id']:
-            if reward.get('attackFrameId') != result.get('beforeFrameId') or not isinstance(reward.get('rewardText'), str):
+            if reward.get('attackFrameId') != rewarded_attack.get('beforeFrameId') or not isinstance(reward.get('rewardText'), str):
                 raise ValueError('reward differs from the combat request')
             yield 'combat-reward', reward['rewardFrameId']
     for i, chunk in enumerate(result.get('chunks', [])[:8]):

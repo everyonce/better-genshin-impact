@@ -1777,6 +1777,55 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                        details=dict(inputEvents=[event, key], result=result))
         return dict(request=request, receipt=receipt), frames
 
+    def test_attribute_the_second_defeat_to_ambers_volley(self):
+        record, frames = self.combat_reward_frames()
+        request, receipt = record['request'], record['receipt']
+        request.update(createdAt=1000, deadlineMs=30000)
+        events = receipt['details']['inputEvents']
+        result = receipt['details']['result']
+        result.update(nativeAttempted=True, beforeFrameId=19, afterFrameId=24)
+        events[0]['nativeReturned'] = True
+        result['chunks'][0].update(startedAt=1901, finishedAt=1990)
+
+        # Kaeya earns EXP. A frame later he hands off to Amber.
+        xp = dict(text='Character EXP × 15', x=160, y=465)
+        frames[20]['ocr'].append(xp)
+        timed = dict(actionId='battle:rotation:1', startedAt=2101,
+                     finishedAt=2190, nativeReturned=True)
+        volley = dict(beforeFrameId=21, afterFrameId=23,
+                      assessment=dict(status='defeat', evidence='new_character_exp_and_clear_ground'),
+                      aim=dict(shots=[dict(frameId=22)]), **timed)
+        result['chunks'].append(volley)
+        events.insert(1, dict(type='actTwoNativeCombat', frameId=21, **timed))
+        result['gateTower'] = dict(assessment='defeat', impactFrameId=23)
+
+        def earned(**options):
+            return route_tool.field_combat_feedback(record, '693306810', frames.__getitem__, **options)
+
+        self.assertIsNone(earned())  # Kaeya's reward cannot establish the archer kill.
+        frames[23]['ocr'].append(dict(xp))
+        reward = earned()
+        self.assertEqual((21, 23), (reward['attackFrameId'], reward['rewardFrameId']))
+        self.assertTrue(reward['measuredClear'])
+        self.assertEqual(dict(reward, clearFrameId=24, source='retained-native-captures'),
+                         earned(retained_clear_frame=24))
+        retained = dict(route_tool.ENCOUNTERS._selected(request, receipt, [reward]))
+        self.assertEqual((21, 23), (retained['tower-before'], retained['combat-reward']))
+
+        # No new award if it was already there when Amber took aim.
+        frames[21]['ocr'].append(xp)
+        self.assertIsNone(earned())
+        frames[21]['ocr'].remove(xp)
+        for obj, key, invalid in [(events[0], 'nativeReturned', False),
+                                  (volley, 'actionId', 'battle:rotation:0'),
+                                  (events[0], 'finishedAt', 2102),
+                                  (result['gateTower'], 'impactFrameId', 20)]:
+            with self.subTest(field=key):
+                value = obj[key]
+                obj[key] = invalid
+                self.assertIsNone(earned())
+                obj[key] = value
+
     def test_late_combat_exp_is_joined_to_attack_and_clear_parking_frame(self):
         record, frames = self.combat_reward_frames()
         frames[23]['ocr'].append(dict(text='Character EXP × 15', x=160, y=465))

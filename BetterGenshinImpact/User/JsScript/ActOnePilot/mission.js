@@ -1207,26 +1207,26 @@ var ActOneMission = (function () {
         var amberExam=request&&request.objective==='Talk to Amber'&&Array.isArray(request.waypoints)&&request.waypoints.length>0&&request.waypoints.every(p=>p.map==='Teyvat'&&p.x>=-1340&&p.x<=-1280&&p.y>=1690&&p.y<=1750);
         return !!(amberCity||amberExam||request&&["Go to the exam point","Check the suspicious location and eliminate any threats","Explore for Adventure Rank","Purchase Fisherman's Toast",'Offer the Anemoculus to the Statue','Give the Chicken-Mushroom Skewer to Lynn','Speak to Lynn','Talk to Katheryne for more details','Talk to Wagner the blacksmith','Collect three Iron Chunks and give them to Wagner','Talk to Kaeya','Talk to Kaeya at the meeting spot','Report to Kaeya','Meet with the informant at the designated location','Talk to the informant','Solve the mystery (Go to Kaeya at the Knights of Favonius HQ for a hint)',"Go to the Adventurers' Guild and listen to their report"].indexOf(request.objective)>=0);
     }
+    // This predicate is called only by the native adapter on independently captured field frames.
+    function measuredField(request,frame,now) {
+        var h=frame&&frame.hud, hp=h&&h.health, p=frame&&frame.map;
+        return !!(frame && frame.session===request.session && frame.frameId>request.expectedFrameId && p &&
+            p.map==='Teyvat' && Number.isFinite(p.x) && Number.isFinite(p.y) && !frame.mapPositionInherited &&
+            h && h.world===true && h.groundControls===true && !h.climbing && !h.swimming && !h.auto &&
+            !h.loading && !h.unknownHud && !h.lowHealth && !h.journal && !h.bigMap && !h.dialogueReady &&
+            !h.choice && !h.tutorialStep && validHealth(hp) && hp.current/hp.max>=.85 &&
+            !h.aerialBossVisible && !h.hostileDirectionArrow && namedDialogueAccount(frame,request.expectedUid) &&
+            matchingGroundScanIdentity(frame,now) && !measuredGroundIssue(h));
+    }
+    function continuousGround(request,frame,now) {
+        return measuredField(request,frame,now) && now-frame.hud.captureStamp.capturedAt<=1000;
+    }
     async function runNavigation(request, observation, api, observe, protectedLisa) {
         var exploring=request&&request.objective==='Explore for Adventure Rank';
-        // This predicate is called only by the native adapter on independently captured entry/arrival frames.
-        function measuredField(frame,now) {
-            var h=frame&&frame.hud, hp=h&&h.health, p=frame&&frame.map;
-            return !!(frame && frame.session===request.session && frame.frameId>request.expectedFrameId && p &&
-                p.map==='Teyvat' && Number.isFinite(p.x) && Number.isFinite(p.y) && !frame.mapPositionInherited &&
-                h && h.world===true && h.groundControls===true && !h.climbing && !h.swimming && !h.auto &&
-                !h.loading && !h.unknownHud && !h.lowHealth && !h.journal && !h.bigMap && !h.dialogueReady &&
-                !h.choice && !h.tutorialStep && validHealth(hp) && hp.current/hp.max>=.85 &&
-                !h.aerialBossVisible && !h.hostileDirectionArrow && namedDialogueAccount(frame,request.expectedUid) &&
-                matchingGroundScanIdentity(frame,now) && !measuredGroundIssue(h));
-        }
-        function continuousGround(frame,now) {
-            return measuredField(frame,now) && now-frame.hud.captureStamp.capturedAt<=1000;
-        }
         // The field can be correctly measured but already old when the
         // detector returns. This can only request a new stationary capture.
         function lateEntry(frame,now) {
-            if (!measuredField(frame,now)) return false;
+            if (!measuredField(request,frame,now)) return false;
             if (now-frame.timestamp<=1000) return true;
             // A slow write of the immutable observation can delay its delivery.
             // If this capture belongs to the pending request, use the remaining
@@ -1245,7 +1245,7 @@ var ActOneMission = (function () {
                 typeof api.runActTwoNavigationWithPause!=='function')
                 return {status:'stopped',reason:'Finite Act II navigation and pause wrapper required'};
             return api.runActTwoNavigationWithPause(observation,observe,function(field){return runNavigation(request,field,api,observe,true);},
-                request.groundHandoff ? continuousGround : null, fieldNeedsRelook, lateEntry);
+                request.groundHandoff ? continuousGround.bind(null,request) : null, fieldNeedsRelook, lateEntry);
         }
         var lisaObjective=request&&request.objective==='Meet Lisa at the temple';
         if(lisaObjective&&!protectedLisa) {
@@ -1377,7 +1377,7 @@ var ActOneMission = (function () {
             if (issue) return issue;
             if (!refreshableField(current,target) || (!lastMeasured && !stillAtEntry(current,now)))
                 return 'Ground refresh left the verified navigation scene';
-            if (delayed && (!measuredField(current,now) ||
+            if (delayed && (!measuredField(request,current,now) ||
                     current.hud.health.max!==previous.hud.health.max || current.hud.health.current!==previous.hud.health.current ||
                     Math.hypot(current.map.x-previous.map.x,current.map.y-previous.map.y)>1))
                 return 'Ground refresh left the verified navigation scene';
@@ -3809,6 +3809,6 @@ var ActOneMission = (function () {
             if(current&&current.hud&&current.hud.climbing) grounded=0;
         }
     }
-    return { namedDialogueAccount:namedDialogueAccount, isJournalButton:isJournalButton, shortGateLabel:shortGateLabel, needsArrivalImage:needsArrivalImage, pauseAtArrival:pauseAtArrival, keyboardFarewell:keyboardFarewell, guildNavigationFromInventory:guildNavigationFromInventory, travelHoldMs:travelHoldMs, reviewedClimbRelease:reviewedClimbRelease, settledClimbLanding:settledClimbLanding, statueHealingApproach:statueHealingApproach, navigationTurnPixels: navigationTurnPixels, runNavigation: runNavigation, runDialogue: runDialogue, runQuestStep:runQuestStep, bearing: bearing, objectiveMatches: objectiveMatches, selectDialogueChoice: selectDialogueChoice };
+    return { namedDialogueAccount:namedDialogueAccount, isJournalButton:isJournalButton, shortGateLabel:shortGateLabel, needsArrivalImage:needsArrivalImage, pauseAtArrival:pauseAtArrival, continuousGround:continuousGround, keyboardFarewell:keyboardFarewell, guildNavigationFromInventory:guildNavigationFromInventory, travelHoldMs:travelHoldMs, reviewedClimbRelease:reviewedClimbRelease, settledClimbLanding:settledClimbLanding, statueHealingApproach:statueHealingApproach, navigationTurnPixels: navigationTurnPixels, runNavigation: runNavigation, runDialogue: runDialogue, runQuestStep:runQuestStep, bearing: bearing, objectiveMatches: objectiveMatches, selectDialogueChoice: selectDialogueChoice };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = ActOneMission;

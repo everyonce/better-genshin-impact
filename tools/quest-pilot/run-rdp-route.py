@@ -1010,9 +1010,14 @@ def archived_tower_defeat(directory, row, expected_uid, route_cli, receipt_bytes
     digest = hashlib.sha256(receipt_bytes).hexdigest()
     available = {e['frameId']:e for e in manifest['frames'] if e['session'] == req['session'] and
                  any(u.get('requestId') == req['id'] and u.get('receiptSha256') == digest for u in e['uses'])}
-    end = result['pauseProof']['sourceFrameId']
-    clear = end if end in available else result['afterFrameId']
-    needed = {volley['beforeFrameId'],volley['afterFrameId'],clear}
+    needed = {volley['beforeFrameId'], volley['afterFrameId']}
+    if 'clearAfterTower' in result:
+        clear = row['receipt']['frameId']
+        needed.add(result['afterFrameId'])
+    else:
+        end = result['pauseProof']['sourceFrameId']
+        clear = end if end in available else result['afterFrameId']
+    needed.add(clear)
     if ENCOUNTERS.camp_interruption(req, row['receipt']):
         needed.update((result['interruptedWalk']['fieldFrameId'], result['entryFrameId']))
     if not needed.issubset(available):

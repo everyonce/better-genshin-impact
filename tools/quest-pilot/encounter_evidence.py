@@ -166,6 +166,8 @@ def _selected(request, receipt, rewards):
     if volley and len(result['chunks']) > 1:
         yield 'tower-before', volley['beforeFrameId']
         yield 'tower-impact', volley['afterFrameId']
+    if volley and result.get('clearAfterTower'):
+        yield 'tower-road', receipt['frameId']
     if (result.get('gateTower') or {}).get('assessment') == 'defeat' and (result.get('pauseProof') or {}).get('verified'):
         yield 'tower-pause-source', result['pauseProof']['sourceFrameId']
     for reward in rewards:

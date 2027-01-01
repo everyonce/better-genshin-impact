@@ -5,9 +5,10 @@ const path=require('node:path');
 const vm=require('node:vm');
 
 async function approach(directory, frames, options={}) {
-    const files=new Map(), ids=[], inputs=[], held=new Set(), session='camp-walk', uid='1'.repeat(9);
+    const files=new Map(), ids=[], inputs=[], held=new Set();
+    const {session='camp-walk',expectedUid:uid='1'.repeat(9)}=options.request||{};
     const goal={map:'Teyvat',x:-1178.748,y:2208.9365};
-    let now=Date.now();
+    let now=options.request?.createdAt??Date.now();
     const req=Object.assign({id:'mission-'+'c'.repeat(32),mission:'navigation',session,
         objective:'Explore for Adventure Rank',requireMeasuredGround:true,waypoints:[goal],groundHandoff:'world',
         expectedFrameId:0,expectedUid:uid,deadlineMs:45000,createdAt:now,fightOnContact:true},options.request);
@@ -16,7 +17,7 @@ async function approach(directory, frames, options={}) {
     // Run the original account checks against a synthetic account in memory.
     files.set('navigation-safety.js',read('navigation-safety.js').replace(/\d{9,10}(?=\$\/)/g,uid));
     if(options.approval!=='absent'){
-        const reviewed={reviewed:true,requestId:req.id,session,frameId:0,witnessFrameId:0,
+        const reviewed={reviewed:true,requestId:req.id,session,frameId:req.expectedFrameId,witnessFrameId:req.expectedFrameId,
             createdAt:now-1,route:{waypoints:req.waypoints,objective:req.objective}};
         if(options.approval==='used')reviewed.usedAt=now;
         files.set('navigation-safety-request.json',JSON.stringify(reviewed));
@@ -69,6 +70,8 @@ async function approach(directory, frames, options={}) {
     api.pinObservation=()=>{};
     api.write=file.writeTextSync;
     const runner=runtime.ActOnePilot.create(api,{session,enableInput:true});
+    // The Python route test pipes its actual request through this runner.
+    while(runner.getFrame()<req.expectedFrameId)await runner.observe();
     const status=await runner.process(req,()=>runtime.ActOneMission).catch(error=>{
         // A protected interruption reports a failed walk with its pause proof.
         // Only the caller can decide whether that is an expected outcome.
@@ -81,4 +84,62 @@ async function approach(directory, frames, options={}) {
     return {status,request:req,receipt:JSON.parse(files.get('receipt.json')),inputs,ids,held:[...held],observations};
 }
 
-module.exports={approach};
+const row=(text,x,y,width=200,height=32)=>({text,x,y,width,height});
+
+// Kaeya faces a close melee target until the fake game receives an attack.
+// Only an inventory input changes the scene to the verified Weapons screen.
+function camp(i,inputs){
+    const inventory=inputs.includes('VK_B'), alive=!inventory&&!inputs.includes('attack');
+    const enemyBars=alive?[{x:890,y:495,width:106,height:8,rectangularity:.97}]:[];
+    const screen=inventory?[
+        row('Weapons',140,30,98),row('Weapons 10/2000',1600,30),row('Dull Blade',1400,120)
+    ]:[row('Kaeya',1675,445)];
+    if(!alive&&!inventory)screen.push(row('Character EXP × 10',300,500));
+    return {
+        frameId:i,map:inventory?null:{map:'Teyvat',x:-1177,y:2200,cameraAngle:0},
+        ocr:[...screen,row('UID: '+'1'.repeat(9),1770,1060)],
+        hud:{
+            world:!inventory,health:inventory?null:{current:4015,max:4015},
+            dialogueReady:false,choice:false,journal:false,bigMap:false,climbing:false,auto:false,
+            groundControls:!inventory,objectives:[],captureStamp:{source:'game-capture-start'},
+            enemyBars,enemyBarDiagnostic:{fieldCandidates:enemyBars},
+            enemyBarObservation:{version:1,kind:'normal-ground-enemy-observation-v1',
+                state:alive?'threat':'clear',acceptedCount:enemyBars.length,candidateCount:enemyBars.length}
+        }
+    };
+}
+
+// Use the surveyed firing position, party rows and centered bow sight.
+// Apply each input to the scene so the real pilot can play the encounter
+// from contact with the guard through the walk's terminal capture.
+function towerFight(){
+    let lastGuardXp;
+    return function(i,inputs){
+        const o=camp(i,inputs);
+        if(!o.hud.world)return o;
+        const h=o.hud, guard=!inputs.includes('attack'), archer=!inputs.includes('VK_LBUTTON');
+        if(!guard && lastGuardXp===undefined)lastGuardXp=i+3;
+        const amber=inputs.lastIndexOf('VK_2')>inputs.lastIndexOf('VK_3');
+        const aiming=amber&&inputs.filter(k=>k==='VK_R').length%2===1;
+        Object.assign(o.map,{x:-1181.26,y:2204.8,cameraAngle:aiming?313:316.5});
+
+        o.ocr=o.ocr.filter(r=>r.text.startsWith('UID'));
+        if(amber){
+            h.health={current:1809,max:1809};
+            o.ocr.push(row('Amber',1662,355),row('Kaeya',1692,437),row('3',1854,445),
+                row('R',aiming?1712:1588,1024));
+        }else o.ocr.push(row('Amber',1690,349),row('Kaeya',1664,441),row('2',1852,349));
+        if(i<=lastGuardXp || !archer)o.ocr.push(row('Character EXP × 10',300,500));
+
+        const elevated={x:955,y:amber?174:191,width:66,height:4,rectangularity:.977};
+        if(archer&&!aiming)h.enemyBars.push(elevated);
+        h.enemyBarDiagnostic.fieldCandidates=h.enemyBars;
+        const count=h.enemyBars.length;
+        h.groundControls=!aiming;
+        h.bowAimBars=aiming&&archer?[{left:924,y:479,width:62,height:4}]:[];
+        Object.assign(h.enemyBarObservation,{state:count?'threat':'clear',acceptedCount:count,candidateCount:count});
+        return o;
+    };
+}
+
+module.exports={approach,camp,towerFight};

@@ -3442,7 +3442,7 @@ function createActOneAdapter(sessionId,options) {
     // Navigation can see the enemy long before the external controller reads
     // its receipt. Once explicitly authorized, take combat's fresh entry
     // frame here. Do not park first, reset the clock, or issue a new mission.
-    async function fightIfReady(api,walk,seen,observe){
+    async function fightIfReady(api,walk,seen,observe,walkable){
         if(!request.fightOnContact||request.mission!=='navigation'||!['world','park'].includes(request.groundHandoff)||
             !walk||walk.status!=='stopped'||walk.reason!=='Enemy observed during exploration'||
             !Number.isInteger(walk.nextWaypointIndex)||walk.nextWaypointIndex<0||
@@ -3483,7 +3483,7 @@ function createActOneAdapter(sessionId,options) {
                 entry.fastSample||entry.mapPositionInherited||entry.hud.health.current<entry.hud.health.max*.85||
                 entry.hud.captureStamp.capturedAt<now||Date.now()-now>2000)return null;
 
-            var result=await api.runActTwoNativeCombat(entry,observe);
+            var result=await api.runActTwoNativeCombat(entry,observe,travel.resumeAfterTower===true ? walkable : null);
             result.interruptedWalk=Object.assign({},walk,{fieldFrameId:seen.frameId});
             return result;
         }finally{request=travel;}
@@ -6101,7 +6101,7 @@ function createActOneAdapter(sessionId,options) {
             moveMouseBy(dx,0);await sleep(250);var after=await observe();
             return {status:'completed',turnSent:true,side:side,dx:dx,frameId:after.frameId};
         },
-        runActTwoNativeCombat: async function(initial,observe){
+        runActTwoNativeCombat: async function(initial,observe,walkable){
             var gate=eval(file.readTextSync('world-inventory.js')+'\nactOneWorldInventoryClosePermission;');
             var native=eval(file.readTextSync('act-two-native-combat.js')+'\nActTwoNativeCombat;');
             var worldEntry=request.step==='actTwoFieldCombat'&&request.entryScene==='world';
@@ -6111,7 +6111,7 @@ function createActOneAdapter(sessionId,options) {
             if(finishing){permit=JSON.parse(file.readTextSync('act-two-native-finish-request.json'));if(!/^mission-[a-f0-9]{32}$/.test(permit.priorId))throw new Error('Invalid prior combat receipt');prior=JSON.parse(file.readTextSync('receipts/'+request.session+'/'+permit.priorId+'.json'));var wf=prior.details&&prior.details.result&&prior.details.result.afterFrameId;if(!Number.isInteger(wf))throw new Error('Missing prior combat frame');witness=JSON.parse(file.readTextSync('observations/'+request.session+'/frame-'+String(wf).padStart(4,'0')+'.json'));}
             var pack=request.step==='actTwoFieldCombat',probing=request.step==='actTwoNativeDeadlineProbe',group=!probing&&!pack&&request.step!=='actTwoNativeCombat',current=initial,result={status:'stopped',nativeGroup:group,nativeAttempted:false,damageConfirmed:false,defeatConfirmed:false},error=null;
             var tower=pack?eval(file.readTextSync('gate-tower-combat.js')+'\nGateTowerCombat;'):null;
-            var towerContext={now:Date.now,session:request.session,original:original,aimed:true};
+            var shotPosition,towerContext={now:Date.now,session:request.session,original:original,aimed:true};
             function towerCandidate(o){return !!tower&&tower.candidate(o,towerContext);}
             function closeKaeyaTargets(o){return tower?tower.closeTargets(o,towerContext,'Kaeya'):[];}
             function campEntry(o){return towerCandidate(o)||closeKaeyaTargets(o).length>0||tower&&tower.closeTargets(o,towerContext,'Amber').length>0;}
@@ -6262,7 +6262,7 @@ function createActOneAdapter(sessionId,options) {
                         shootAfterMelee:worldEntry,
                         towerCandidate:towerCandidate,
                         runTower:function(o,index,deadline,followLabel){return tower.run(o,index,{now:Date.now,session:request.session,original:original,aimed:true,
-                            followLabel:followLabel,
+                            followLabel:followLabel,requireClearBaseline:!!walkable,
                             checkStop:function(){checkStop();ready();if(Date.now()>=deadline)throw Error('Tower encounter deadline reached');},
                             deadline:deadline,sleep:sleep,observe:observeTower,rewards:native.rewardFeedback,
                             actionId:function(i){return request.id+':rotation:'+i;},
@@ -6276,6 +6276,7 @@ function createActOneAdapter(sessionId,options) {
                             },
                             fire:async function(frame,i){
                                 checkStop();ready();
+                                shotPosition=frame.map;
                                 var actionId=request.id+':rotation:'+i;
                                 var event={type:'actTwoNativeCombat',engine:'BetterGI aimed bow',strategy:'charged aimed shot',
                                     avatar:'Amber',chunkIndex:i,actionId:actionId,frameId:frame.frameId,startedAt:Date.now()};
@@ -6356,6 +6357,21 @@ function createActOneAdapter(sessionId,options) {
             }catch(e){error=String(e&&e.message||e);result.reason=error;if(current&&current.acquisition&&current.hud.world&&Date.now()-current.timestamp<=1000){await boundedKey('VK_B',60,null);result.acquisitionPauseRequested=true;await sleep(650);}}
             finally{release();if(Number.isFinite(result.nativeInvocationMs))result.nativeMs=result.nativeInvocationMs;}
             try{
+                // The restored Kaeya view is the first half of a possible field return.
+                // The engine will either confirm it on the receipt image or park.
+                if(walkable&&worldEntry&&pack&&!error&&result.nativeReturned&&result.defeatConfirmed&&result.gateTower.restored){
+                    try{
+                        checkStop();
+                        var releasedAt=Date.now();
+                        var last=events[events.length-1];
+                        if(last&&last.type==='key'&&last.key==='VK_3'&&last.frameId>=result.gateTower.impactFrameId&&
+                           last.finishedAt<current.hud.captureStamp.capturedAt&&held===null&&releasedAt+1000<result.sequenceDeadline&&
+                           current.frameId>result.gateTower.impactFrameId&&tower.canLeave(current,releasedAt,walkable,towerContext)){
+                            result.towerReturn={releasedAt:releasedAt,shotPosition:shotPosition};
+                            return result;
+                        }
+                    }catch(e){result.fieldReturnInterrupted=String(e&&e.message||e);}
+                }
                 var pausedResult=await finishWithLocalPause(loadLocalPause(),this,initial,observe,initial.frameId,result,error,
                     // Field combat takes a fresh full-width ground scan immediately before parking.
                     !pack&&!error&&result.nativeReturned?native.pauseSeed(current,lastObservation,Date.now(),request.session):null);
@@ -7427,6 +7443,31 @@ function createActOneAdapter(sessionId,options) {
             if(request.step!=='actTwoCookOpen'||!actTwoOriginalAccount(rows)||!o.hud.world||!o.hud.health||o.hud.health.current!==1700&&!goodHunter||!selection)throw new Error('Fresh exact Cook interaction required');
             if(selection==='next'){events.push({type:'actTwoCookSelect',scroll:-1,frameId:o.frameId,startedAt:Date.now()});verticalScroll(-1);}
         },
+        // Take the receipt image with the navigation request active again.
+        // Stop, capture failure or a changed scene uses the inventory protector.
+        finishTowerWalk: async function(result,restored,latestInputAt,observe,policy){
+            var image=restored,releasedAt=result.towerReturn.releasedAt,shot=result.towerReturn.shotPosition;
+            delete result.towerReturn;
+            try{
+                checkStop();
+                image=await observe();
+                var tower=eval(file.readTextSync('gate-tower-combat.js')+'\nGateTowerCombat;'),
+                    context={session:request.session,aimed:true,original:o=>actTwoOriginalAccount(o.ocr||[])};
+                checkStop();
+                var now=Date.now();
+                if(held===null&&restored.frameId===result.afterFrameId&&image.frameId===restored.frameId+1&&
+                   tower.canLeave(image,now,policy.continuousGround.bind(null,request),context)&&
+                   latestInputAt<restored.hud.captureStamp.capturedAt&&restored.timestamp<=releasedAt&&
+                   releasedAt<=image.hud.captureStamp.capturedAt&&now<result.sequenceDeadline&&
+                   shot&&Math.hypot(image.map.x-shot.x,image.map.y-shot.y)<=1.25&&
+                   image.hud.health.current===restored.hud.health.current&&tower.samePose(restored,image)){
+                    result.clearAfterTower={releasedAt:releasedAt,frameId:image.frameId,confirmedAt:now};
+                    return result;
+                }
+            }catch(e){result.fieldReturnInterrupted=String(e&&e.message||e);}
+            release();
+            return await finishWithLocalPause(loadLocalPause(),this,image,observe,Math.max(image.frameId,lastObservation.frameId),result,null);
+        },
         parkArrival: async function(image,observe,result){
             // Record which pair established arrival even when we cannot stay in the field.
             var arrival=result.worldArrival;
@@ -7463,7 +7504,7 @@ function createActOneAdapter(sessionId,options) {
                             result=initialContact;result.navigationStatus=result.status;
                             if(request.fightOnContact){
                                 consumeNavigationPlan();
-                                var fight=await fightIfReady(this,result,current,observe);
+                                var fight=await fightIfReady(this,result,current,observe,continuousGround);
                                 if(fight)return fight;
                             }
                             return finishWithLocalPause(protector,this,current,observe,current.frameId,result,null);
@@ -7518,7 +7559,7 @@ function createActOneAdapter(sessionId,options) {
                 navLastAcceptedPosition={x:current.map.x,y:current.map.y};
                 result=await navigate(current);
                 if(direct&&request.fightOnContact&&result.status==='stopped'){
-                    var fought=await fightIfReady(this,result,lastObservation,observe);
+                    var fought=await fightIfReady(this,result,lastObservation,observe,continuousGround);
                     if(fought)return fought;
                 }
                 if(navigationGuard&&result.status==='arrived'){

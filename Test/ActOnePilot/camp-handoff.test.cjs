@@ -1,32 +1,8 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const path=require('node:path');
-const {approach}=require('./camp-replay.cjs');
+const {approach,camp,towerFight}=require('./camp-replay.cjs');
 const root=path.resolve(__dirname,'../../BetterGenshinImpact/User/JsScript/ActOnePilot');
-const row=(text,x,y,width=200,height=32)=>({text,x,y,width,height});
-
-// Kaeya faces a close melee target until the fake game receives an attack.
-// Only an inventory input changes the scene to the verified Weapons screen.
-function camp(i,inputs){
-    const inventory=inputs.includes('VK_B'), alive=!inventory&&!inputs.includes('attack');
-    const enemyBars=alive?[{x:890,y:495,width:106,height:8,rectangularity:.97}]:[];
-    const screen=inventory?[
-        row('Weapons',140,30,98),row('Weapons 10/2000',1600,30),row('Dull Blade',1400,120)
-    ]:[row('Kaeya',1675,445)];
-    if(!alive&&!inventory)screen.push(row('Character EXP × 10',300,500));
-    return {
-        frameId:i,map:inventory?null:{map:'Teyvat',x:-1177,y:2200,cameraAngle:0},
-        ocr:[...screen,row('UID: '+'1'.repeat(9),1770,1060)],
-        hud:{
-            world:!inventory,health:inventory?null:{current:4015,max:4015},
-            dialogueReady:false,choice:false,journal:false,bigMap:false,climbing:false,auto:false,
-            groundControls:!inventory,objectives:[],captureStamp:{source:'game-capture-start'},
-            enemyBars,enemyBarDiagnostic:{fieldCandidates:enemyBars},
-            enemyBarObservation:{version:1,kind:'normal-ground-enemy-observation-v1',
-                state:alive?'threat':'clear',acceptedCount:enemyBars.length,candidateCount:enemyBars.length}
-        }
-    };
-}
 
 test('watchtower approach attacks before opening inventory and returns one parked encounter',async()=>{
     const {inputs,status,receipt,held}=await approach(root,camp,{stream:true});
@@ -82,7 +58,55 @@ test('fights and parks at the tower before a teleport',async()=>{
     assert.equal(r.worldArrival,undefined);
 });
 
+const resume={stream:true,request:{resumeAfterTower:true}};
+test('leave the tower on foot as soon as Kaeya can see clear ground',async()=>{
+    const resumed=await approach(root,towerFight(),resume);
+    assert.equal(resumed.status,'stopped',resumed.receipt.details.reason);
+    assert.deepEqual(resumed.inputs,['attack','VK_2','VK_R','VK_LBUTTON','VK_R','VK_3']);
+    assert.deepEqual(resumed.held,[]);
+    const result=resumed.receipt.details.result;
+    assert.equal(result.gateTower.assessment,'defeat');
+    assert.equal(result.pauseVerified,undefined);
+    assert.equal(result.clearAfterTower.frameId,result.afterFrameId+1);
+    assert.equal(result.clearAfterTower.frameId,resumed.receipt.frameId);
+
+    const parked=await approach(root,towerFight());
+    assert.ok(parked.receipt.details.result.pauseVerified);
+    // The restored Kaeya view and one receipt image suffice.
+    assert.ok(parked.observations.length>resumed.observations.length);
+    const stopped=await approach(root,towerFight(),{...resume,stopAt:result.clearAfterTower.frameId});
+    assert.ok(stopped.receipt.details.result.pauseVerified);
+    assert.equal(stopped.inputs.at(-1),'VK_B');
+});
+
+for(const [reason,edit] of [
+    ['incoming attack',o=>{o.hud.hostileDirectionArrow=true}],
+    ['injury',o=>{o.hud.health.current--}],
+    ['lost roster',o=>{o.ocr=o.ocr.filter(r=>r.text!=='Kaeya')}],
+    ['motion',o=>{o.map.x-=2}],
+    ['capture failed',()=>{throw Error('No terminal image')}]
+])test(reason+' on the way out of combat opens inventory',async()=>{
+    const camp=towerFight();
+    let checked=false;
+    function scene(i,inputs,request){
+        const o=camp(i,inputs);
+        if(!checked&&request.mission==='navigation'&&inputs.includes('VK_3')){
+            checked=true;
+            edit(o);
+        }
+        return o;
+    }
+    const {held,receipt,inputs}=await approach(root,scene,resume);
+    assert.ok(checked);
+    assert.equal(receipt.details.result.clearAfterTower,undefined);
+    assert.equal(receipt.details.result.pauseVerified,true);
+    assert.equal(inputs.at(-1),'VK_B');
+    assert.deepEqual(held,[]);
+});
+
 for(const request of [
+    {resumeAfterTower:true,groundHandoff:'park'},
+    {resumeAfterTower:true,fightOnContact:undefined}, {resumeAfterTower:false},
     {fightOnContact:false}, {groundHandoff:'other'}, {talkTo:'Katheryne'},
     {waypoints:[{map:'Teyvat',x:-1120,y:2190}]}
 ]){

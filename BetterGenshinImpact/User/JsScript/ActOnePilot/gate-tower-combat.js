@@ -160,6 +160,12 @@
    s.candidateCount===count&&s.acceptedCount===count&&Array.isArray(d.fieldCandidates)&&d.fieldCandidates.length===count&&
    Array.isArray(h.enemyBars)&&h.enemyBars.length===count);
  }
+ // To leave camp, Kaeya needs both the navigation check and the tower check
+ // on the same capture. Inspect the roster and bars we already read.
+ function canLeave(o,at,walkable,context){
+  return walkable(o,at)&&base(o,{...context,now:()=>at},.85,9)&&!o.hud.interact&&
+   scan(o,'clear',0)&&party(o,'Kaeya')&&!row(o,'R',1550,1625,995,1055);
+ }
  // A club hilichurl in melee range has a much taller/larger rail than the archer on this platform.
  // Only a measured field scan at the surveyed camp can authorize the defensive party switch.
  function bowGround(o,api){
@@ -585,7 +591,7 @@
    // Let the melee EXP fade while we line up the shot. If it is still visible,
    // hold aim and track the target. Never credit the guards' EXP to the archer.
    const hasXp=o=>o.ocr.some(r=>r.x>=0&&r.x<650&&r.y>300&&r.y<850&&/character exp/i.test(r.text));
-   if(index>0 && api.aimed && hasXp(current)){
+   if((index>0||api.requireClearBaseline) && api.aimed && hasXp(current)){
     const aimed=current, until=api.now()+3000;
     while(hasXp(current)){
      budget(9000);
@@ -639,6 +645,6 @@
   }
   return {current,turns,result};
  }
- root.GateTowerCombat={campPartyRows,candidate,firingLane,searchTurn,bowGround,defensiveEntry,closeTargets,needsRepeat,repeatedMelee,base,party,bar,scan,samePose,aligned,aimMode,aimTarget,tryRelease,aimedVolley,feedback,run};
+ root.GateTowerCombat={campPartyRows,candidate,firingLane,searchTurn,bowGround,defensiveEntry,closeTargets,needsRepeat,repeatedMelee,base,party,bar,scan,samePose,canLeave,aligned,aimMode,aimTarget,tryRelease,aimedVolley,feedback,run};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.GateTowerCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

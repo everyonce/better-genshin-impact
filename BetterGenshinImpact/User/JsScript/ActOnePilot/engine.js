@@ -139,6 +139,11 @@ var ActOnePilot = (function () {
                         Math.hypot(goal.x+1178.748,goal.y-2208.9365)>0.1)
                         return 'Combat on contact is only available on the watchtower approach';
                     allowed.push('fightOnContact');
+                    if(r.resumeAfterTower!==undefined){
+                        if(r.resumeAfterTower!==true||r.groundHandoff!=='world')
+                            return 'Can only resume walking on a continuous tower approach';
+                        allowed.push('resumeAfterTower');
+                    }
                 }
             }
             if (r.requireMeasuredGround !== undefined) {
@@ -331,7 +336,8 @@ var ActOnePilot = (function () {
                 } else if (req.mission === 'navigation') {
                     if (!enabled) throw new Error('Input is disabled');
                     var fresh = await resumeCombatJournal(req, await observe());
-                    routeResult = await missionFactory().runNavigation(req, fresh, api, observe);
+                    var walkPolicy=missionFactory(),confirmTower=false;
+                    routeResult = await walkPolicy.runNavigation(req, fresh, api, observe);
                     if (combatObjective(req.objective) && routeResult.reason === 'Enemy acquired') {
                         var navigationResult = routeResult;
                         var handoff = await observe();
@@ -343,7 +349,8 @@ var ActOnePilot = (function () {
                         await observe(); await api.pauseCombat(); await observe();
                     }
                     if (req.fightOnContact && routeResult.interruptedWalk) {
-                        if (routeResult.status!=='stopped' || !routeResult.pauseVerified)
+                        confirmTower=req.resumeAfterTower===true&&!!routeResult.towerReturn;
+                        if (routeResult.status!=='stopped' || !confirmTower&&!routeResult.pauseVerified)
                             throw new Error('Could not verify parking after the encounter');
                     } else if (routeResult.status !== 'arrived' && routeResult.status !== 'completed') throw new Error(routeResult.reason || 'Navigation policy stopped');
                 } else if (req.mission === 'combat') {
@@ -361,7 +368,13 @@ var ActOnePilot = (function () {
                     var latestInputAt=-Infinity;
                     (api.events()||[]).forEach(function(event){if(event){var at=Number.isFinite(event.finishedAt)?event.finishedAt:event.startedAt;if(Number.isFinite(at)&&at>latestInputAt)latestInputAt=at;}});
                     var observedAfterInput=observedFrame&&lastObservedFrame===frame&&Number.isFinite(lastObservedAt)&&lastObservedAt>latestInputAt;
-                    if(!(req.mission==='questStep'&&req.step&&req.step.indexOf('wolf')===0&&observedAfterInput)) {
+                    if(confirmTower){
+                        // Give the adapter both the last image and the terminal capture so
+                        // it can still park if capture itself fails after the fight.
+                        routeResult=await api.finishTowerWalk(routeResult,published,latestInputAt,observe,walkPolicy);
+                        if(!routeResult.clearAfterTower&&!routeResult.pauseVerified)
+                            throw new Error('Neither clear ground nor a pause after the tower fight');
+                    }else if(!(req.mission==='questStep'&&req.step&&req.step.indexOf('wolf')===0&&observedAfterInput)) {
                         var terminalObservation=await observe();
                         if(verifyReceiptImage)routeResult=verifyReceiptImage(terminalObservation);
                         // A field handoff never grants permission to walk on the next leg.

@@ -2230,6 +2230,71 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 if case == 'roof' and not late:
                     self.assertGreater(report['worldArrival']['arrivalFrameId'], report['obscuredCounter']['interruptedAt'])
 
+    def test_walk_straight_on_after_ambers_defeat(self):
+        self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE,
+                          waypoints=[dict(map='Teyvat', x=-1178.748, y=2208.9365)])
+        finish = self.arrival(1, controller_scene('inventory'))
+        finish['result'].update(pauseVerified=True, pauseProof=dict(
+            session='route-session', kind='inventory', verified=True))
+        pilot = ReplayPilot(self.clock, [dict(mission='navigation'), finish], source=controller_scene(objective=''))
+        frames = {}
+        pilot.archived_frame = frames.__getitem__
+        pilot.supports_continuous_navigation = lambda _: True
+        pilot.tower_walk_options = lambda _, *, resume: dict(fightOnContact=True, resumeAfterTower=resume)
+        replay = pilot.execute
+
+        def execute(mission, *args):
+            """Have the JavaScript pilot play the actual Python-issued combat walk."""
+            outcome = replay(mission, *args)
+            if mission == 'navigation' and not frames:
+                request = outcome['request']
+                script = """
+                    const {approach,towerFight} = require(process.argv[2]);
+                    approach(process.argv[1],towerFight(),{stream:true,request:JSON.parse(process.argv[3])})
+                        .then(report=>console.log(JSON.stringify(report)));
+                """
+                reply = subprocess.run(['node', '-e', script, str(SCRIPT.parents[2]/'BetterGenshinImpact/User/JsScript/ActOnePilot'),
+                    str(Path(__file__).resolve().with_name('camp-replay.cjs')), json.dumps(request)],
+                    capture_output=True, encoding='utf-8', timeout=30)
+                self.assertEqual(reply.returncode, 0, reply.stderr)
+                played = json.loads(reply.stdout)
+                self.assertNotIn('VK_B', played['inputs'])
+                receipt = played['receipt']
+                frames.update((o['frameId'], o) for o in played['observations'])
+                self.clock.advance((receipt['timestamp'] - self.clock.milliseconds() + 1) / 1000)
+                pilot.source = frames[receipt['frameId']]
+                outcome.update(receipt=receipt, observation=pilot.current())
+            return outcome
+
+        pilot.execute = execute
+        result = self.run_controller(pilot, allow_field_combat=True, continuous_ground='world')
+        self.assertEqual(result['status'], 'arrived', result.get('reason'))
+        self.assertEqual([r['mission'] for r in pilot.calls if r['mission'] != 'observe'], ['navigation', 'navigation'])
+
+        # Expire the live capture ring. Use only the images the archive selected.
+        combat, walk = (r for r in result['records'] if r['request']['mission'] == 'navigation')
+        self.assertEqual(walk['request']['groundHandoff'], 'world')
+        reward, = result['fieldCombatRewards']
+        req, receipt = combat['request'], combat['receipt']
+        kept = {n: frames[n] for _, n in route_tool.ENCOUNTERS._selected(req, receipt, [reward])}
+
+        def saved():
+            return route_tool.field_combat_feedback(combat, req['expectedUid'], kept.__getitem__,
+                                                    retained_clear_frame=receipt['frameId'])
+
+        self.assertEqual(saved(), dict(reward, source='retained-native-captures'))
+        self.assertEqual(reward['clearFrameId'], receipt['frameId'])
+        field = kept[receipt['frameId']]['hud']
+        key = receipt['details']['inputEvents'][-1]
+        for data, name, wrong in ((field, 'hostileDirectionArrow', True),
+                                 (field['health'], 'current', 1),
+                                 (field['captureStamp'], 'session', 'foreign'),
+                                 (key, 'finishedAt', receipt['timestamp']),
+                                 (req, 'groundHandoff', 'park'),
+                                 (req, 'resumeAfterTower', False)):
+            with self.subTest(field=name), mock.patch.dict(data, {name: wrong}):
+                self.assertIsNone(saved())
+
     def test_combat_on_contact_resumes_at_the_first_unfinished_waypoint(self):
         goal = dict(map='Teyvat', x=-1178.748, y=2208.9365)
         points = [dict(goal, x=-1176, y=2200), goal]
@@ -2247,7 +2312,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 scenes = {}
                 pilot.archived_frame = scenes.__getitem__
                 pilot.supports_continuous_navigation = lambda _: True
-                pilot.supports_fighting_on_contact = lambda _: case != 'unknown_peer'
+                pilot.tower_walk_options = lambda _, *, resume: dict(fightOnContact=True) if case != 'unknown_peer' else {}
                 original = pilot.execute
 
                 def execute(mission, source, *args):
@@ -3066,6 +3131,37 @@ class GuardedPilotProtocolTests(unittest.TestCase):
         self.assertEqual(send(lookAcrossGuildStreet=True)['receipt']['status'], 'completed')
         request, = [q for filename, q in self.writes if filename == 'request.json']
         self.assertIs(request['lookAcrossGuildStreet'], True)
+
+    def test_offer_to_continue_only_with_a_capable_idle_pilot(self):
+        path = self.root / 'controller-status.json'
+        heartbeat = read_json(path)
+        self.assertFalse(self.pilot.tower_walk_options(self.source, resume=True))
+        heartbeat.update(continuousGroundNavigation=True, fieldCombatWorldEntry=True, fightOnContact=True)
+        path.write_text(json.dumps(heartbeat), encoding='utf-8')
+        self.assertEqual(self.pilot.tower_walk_options(self.source, resume=True), dict(fightOnContact=True))
+
+        uid = '1' * 9
+        self.source['ocr'][0]['text'] = 'UID: ' + uid
+        self.source['hud']['objectives'] = []
+        record_ground_scan(self.source)
+        self.save_frame(self.source)
+        fields = dict(objective=route_tool.EXPLORATION_OBJECTIVE, groundHandoff='world', deadlineMs=45000,
+                      waypoints=[dict(map='Teyvat', x=-1178.748, y=2208.9365)], expectedUid=uid,
+                      fightOnContact=True, resumeAfterTower=True)
+        def send(**changes):
+            return self.pilot.execute('navigation', self.source, dict(fields, **changes),
+                                      self.clock.monotonic()+60, lambda _: None)
+
+        with self.assertRaisesRegex(route_tool.RouteError, 'combat handoff'):
+            send()
+        heartbeat.update(resumeAfterTower=True)
+        path.write_text(json.dumps(heartbeat), encoding='utf-8')
+        self.assertEqual(self.pilot.tower_walk_options(self.source, resume=False), dict(fightOnContact=True))
+        with self.assertRaisesRegex(route_tool.RouteError, 'combat handoff'):
+            send(groundHandoff='park')
+        self.assertFalse(self.writes)
+        with mock.patch.object(self.pilot, '_prepare_exploration'):
+            self.assertIs(send()['request']['resumeAfterTower'], True)
 
     def test_publish_return_camera_option_only_for_a_clear_return_walk(self):
         uid = '1' * 9

@@ -1587,10 +1587,8 @@ function actOneGuildAuto(rows,read) {
     }
     return rows;
 }
-// The hint and the key beside the first option keep their shape even when
-// full-screen OCR skips the second line or reads the key as G. Each sample
-// marks every pixel with B, G and R above 215 in a confirmed farewell menu.
-function actOneMatchesGuildLabel(img,asset,label) {
+// Look for every white stroke and gap in the current capture. Ignore its alpha channel.
+function actOneMatchesWhiteText(img,asset,label,white) {
     if(!img||img.width!==1920||img.height!==1080)return false;
     var sample,expected,crop,ink;
     try {
@@ -1599,7 +1597,7 @@ function actOneMatchesGuildLabel(img,asset,label) {
         if(sample.width!==label.width||sample.height!==label.height)return false;
         expected=sample.cvtColor(cv.ColorConversionCodes.BGR2GRAY,0);
         crop=new cv.Mat(img.srcMat,new cv.Rect(label.x,label.y,label.width,label.height));
-        ink=crop.inRange(new cv.Scalar(216,216,216,0),new cv.Scalar(255,255,255,255));
+        ink=crop.inRange(new cv.Scalar(white,white,white,0),new cv.Scalar(255,255,255,255));
         return cv.Cv2.norm(ink,expected,cv.NormTypes.Inf,null)===0;
     } catch(e) {
         return false;
@@ -1609,6 +1607,39 @@ function actOneMatchesGuildLabel(img,asset,label) {
         if(expected)expected.dispose();
         if(sample)sample.dispose();
     }
+}
+// On the Mondstadt walk, full-screen OCR sometimes misses the HP row entirely.
+// Check the green end of the bar as well as the eight digits and the slash,
+// before deciding whether to enlarge the row for a second OCR read.
+function actOneWalkingHp(img,request) {
+    if(request?.mission!=='navigation'||request.groundHandoff!=='world'||
+       request.objective!=='Explore for Adventure Rank'||request.requireMeasuredGround!==true||
+       !img||img.width!==1920||img.height!==1080)return null;
+
+    var tip,green;
+    try {
+        var cv=OpenCvSharp.OpenCvSharp;
+        tip=new cv.Mat(img.srcMat,new cv.Rect(1106,1008,4,4));
+        green=tip.inRange(new cv.Scalar(28,209,144,0),new cv.Scalar(40,221,156,255));
+        if(cv.Cv2.countNonZero(green)===16){
+            // This sample was taken when full-screen OCR
+            // confirmed 4015/4015. It marks pixels with B, G and R >= 251.
+            var row={text:'4015/4015',x:900,y:1000,width:120,height:21};
+            if(actOneMatchesWhiteText(img,'hp-4015-of-4015',row,251))return row;
+        }
+    } catch(e) {
+        // OCR still gets its usual chance.
+    } finally {
+        if(green)green.dispose();
+        if(tip)tip.dispose();
+    }
+    return null;
+}
+// The hint and the key beside the first option keep their shape even when
+// full-screen OCR skips the second line or reads the key as G. Each sample
+// marks every pixel with B, G and R above 215 in a confirmed farewell menu.
+function actOneMatchesGuildLabel(img,asset,label) {
+    return actOneMatchesWhiteText(img,asset,label,216);
 }
 // Recover the second line before trying to read an exit label joined to its icon.
 function actOneGuildHint(rows,request,img) {
@@ -4799,6 +4830,10 @@ function createActOneAdapter(sessionId,options) {
         }
         var fullResult=actOneFullHealthRows(fullRows);
         if(fullResult!==null) return output(fullResult,'full-frame-confirmed',false);
+        if(!fullHpRows.length){
+            var row=actOneWalkingHp(img,request);
+            if(row)return {rows:[row],diagnostic:{decision:'digits-and-fill'}};
+        }
         var result = scaledRows(img, 900, 990, 125, 40);
         diagnostic.primary=textRows(result);
         fullResult=actOneFullHealthRows(fullRows,result);

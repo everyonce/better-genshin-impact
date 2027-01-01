@@ -6,9 +6,10 @@ const vm = require('node:vm');
 const bgi = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js');
 const packageDir = path.resolve(__dirname, '../../BetterGenshinImpact/User/JsScript/ActOnePilot');
 const row=(text,x,y,width=101,height=20)=>({text,x,y,width,height});
-async function adapterHealth({full='369/1055',primary='369/1053',left='369',right='1055',narrowLeft=left,fillEdge,prompt}) {
+async function adapterHealth({full='369/1055',primary='369/1053',left='369',right='1055',narrowLeft=left,fillEdge,prompt,noRow,readDigits}) {
   const cropRows={health: [row(primary,5,5,280,50)],left:[row(left,5,5,80,45)],narrowLeft:[row(narrowLeft,5,5,80,45)],right:[row(right,5,5,80,45)]};
   const fullRows=[row(full,906,1001,101,20),row('E',1700,1015,30,20),row('Q',1760,1015,30,20)];
+  if(noRow)fullRows.shift();
   if(prompt)fullRows.push(prompt);
   const context={Date:class extends Date{static now(){return 2000000;}},
     genshin:{isRemoteDesktopSession:true,windowsSessionId:7,isGameForeground:true,getPositionFromMap:()=>({x:-1640,y:2159}),getCameraOrientation:()=>0},
@@ -25,6 +26,7 @@ async function adapterHealth({full='369/1055',primary='369/1053',left='369',righ
       resize:()=>({cropKey:x===900?'health':x===905?'narrowLeft':x===893?'left':'right'})},dispose(){}}),dispose(){}}),
     sleep:async()=>{},click:()=>{},log:{info(){}}};
   vm.runInNewContext(fs.readFileSync(path.join(packageDir,'bgi.js'),'utf8'),context);
+  if(readDigits)context.actOneWalkingHp=readDigits;
   const adapter=context.createActOneAdapter(7);adapter.beginMission({mission:'observe',session:'hp',createdAt:2000000});
   return adapter.observe('hp',1);
 }
@@ -90,4 +92,24 @@ test('missing full HP row can use two valid independent halves without copying o
  const o=await adapterHealth({full:'',primary:'1477/1363',left:'4771',right:'1363',narrowLeft:'477'});
  assert.deepEqual(JSON.parse(JSON.stringify(o.hud.health)),{current:477,max:1363});
  const bad=await adapterHealth({full:'',primary:'1477/1363',left:'4771',right:'1363',narrowLeft:'4771'});assert.equal(bad.hud.health,null);
+});
+
+test('only an absent HP row needs the new read',async()=>{
+  const full={full:'4015/4015',primary:'4015/4015'};
+  const skip=()=>assert.fail('Unexpected second read');
+  const capture=await adapterHealth({...full,readDigits:skip});
+  await adapterHealth({full:'15/4015',readDigits:skip});
+  await adapterHealth({full:'illegible',readDigits:skip});
+
+  const digits=row(full.primary,900,1000,120,21);
+  const first=await adapterHealth({...full,noRow:true,readDigits:()=>digits});
+  assert.equal(first.hud.health.current,4015);
+  assert.equal(first.hud.health.max,4015);
+  assert.equal(first.hud.healthDiagnostic.decision,'digits-and-fill');
+  assert.equal(first.timings.ocrReadCount,capture.timings.ocrReadCount);
+
+  // Recover an actual damage value via OCR after a miss.
+  const second=await adapterHealth({noRow:true,primary:'4002/4015',readDigits:()=>null});
+  assert.equal(second.hud.health.current,4002);
+  assert.equal(second.timings.ocrReadCount,first.timings.ocrReadCount+1);
 });

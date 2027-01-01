@@ -262,10 +262,29 @@ const sails = {
     ]
 };
 
+// Windmill and cathedral spires just short of the waypoint, January 1 on SIREN.
+const spires = {
+    x: -1150.977, y: 2192.539, yaw: 181.5,
+    target: {map: 'Teyvat', x: -1148, y: 2193},
+    first: [
+        [1395, 172, 6, 12, 0.24545454545454545],
+        [1512, 191.5, 10, 9, 0.5486111111111112],
+        [1519.5, 199, 7, 8, 0.38095238095238093]
+    ],
+    second: [
+        [1504.5, 193, 9, 6, 0.3375],
+        [1432, 209, 2, 4, 0],
+        [1439, 190, 2, 4, 0.8333333333333334],
+        [1386.5, 178, 3, 4, 0.16666666666666666],
+        [1384, 170, 4, 4, 0.8888888888888888],
+        [1429.5, 194.5, 3, 3, 0.625]
+    ]
+};
+
 // Reach the recorded pose with one step. Changing pitch puts grass behind
 // the party icons and takes the skyline out of view.
 async function walkBackAtSunset(scene, {change, outbound, clear, delay} = {}) {
-    const goal = {map: 'Teyvat', x: outbound ? -1162 : -1120.64, y: outbound ? 2195 : 2190.83};
+    const goal = !outbound && scene.target || {map: 'Teyvat', x: outbound ? -1162 : -1120.64, y: outbound ? 2195 : 2190.83};
     const route = {...request, groundHandoff: true, waypoints: [goal], expectedUid: '000000001'};
     const keys = [], pitches = [];
     const p = {map: 'Teyvat', x: scene.x + (outbound ? 4 : -4), y: scene.y};
@@ -278,8 +297,8 @@ async function walkBackAtSunset(scene, {change, outbound, clear, delay} = {}) {
         f.ocr.push({text: route.expectedUid, x: 1710, y: 1050});
         if (glimmer) {
             const rows = id === keys[0] + 1 ? scene.first : scene.second || scene.first;
-            const fieldCandidates = rows.map(([x, y, width, height]) =>
-                ({x, y, width, height, rectangularity: .3}));
+            const fieldCandidates = rows.map(([x, y, width, height, rectangularity = .3]) =>
+                ({x, y, width, height, rectangularity}));
             f.hud.enemyBarDiagnostic = {fieldCandidates};
             Object.assign(f.hud.enemyBarObservation, {
                 candidateCount: rows.length, reason: 'unanchored_bar_shaped_components'
@@ -319,8 +338,30 @@ async function walkBackAtSunset(scene, {change, outbound, clear, delay} = {}) {
     return {result, keys, pitches};
 }
 
+test('keep still if a red shape looks less like the distant spires', async () => {
+    for (const shape of [
+        {x: 1240},            // Closer to the warning ring.
+        {y: 280},             // Extends into the warning band.
+        {rectangularity: .65},
+        {width: 11},
+        {height: 13}
+    ]) {
+        for (const reading of [1, 2]) {
+            const {keys, pitches} = await walkBackAtSunset(spires, {
+                change(f, i) {
+                    if (i !== reading) return;
+                    const larger = f.hud.enemyBarDiagnostic.fieldCandidates.find(c => c.width >= 9);
+                    Object.assign(larger, shape);
+                }
+            });
+            assert.equal(keys.length, 1);
+            assert.equal(pitches.length, 0);
+        }
+    }
+});
+
 test('change the view in place at the return road glints', async () => {
-    for (const scene of [rim, sails]) {
+    for (const scene of [rim, sails, spires]) {
         const {result, keys, pitches} = await walkBackAtSunset(scene);
         assert.equal(result.status, 'arrived', result.reason);
         const [view] = result.sideSteps;

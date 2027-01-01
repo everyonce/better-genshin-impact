@@ -4,7 +4,12 @@
 
 [Run the Mondstadt patrol](run-rdp-route.md#repeat-the-patrol-unattended) to walk the tower route, fight the archer if present, visit Katheryne, and return to the gate. Choose bridge travel for an all-walking lap or alternate it with the faster waypoint route.
 
-The patrol runs inside BetterGI RDP and can keep the main desktop locked. Its live status shows the last measured position, when the game image was captured, and the current streak of completed laps. Use `PARK` to finish a batch and leave the game paused.
+The patrol runs inside BetterGI RDP and can keep the main desktop locked. Its live status shows the last measured position, when the game image was captured, and the current streak of completed laps. Request `PARK` to finish the current lap and leave the game paused at the gate.
+
+To resume walking automatically even if the bridge was temporarily blocked, use `--travel bridge --retry-bridge`.
+If the patrol takes the windmill detour, it finishes that batch, verifies Kaeya's return to the gate,
+then tries the walk again. If it's still blocked, it plays two detour batches between attempts, then
+four, until it gets through. Omit `--retry-bridge` to have it stay on the detour.
 
 ## Earlier runs and tasks
 

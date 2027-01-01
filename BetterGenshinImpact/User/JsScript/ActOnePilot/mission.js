@@ -326,13 +326,18 @@ var ActOneMission = (function () {
         var atTower=nearPath(target,towerRoadEnd) &&
             Math.hypot(target.x-towerRoadEnd[1][0],target.y-towerRoadEnd[1][1])<1;
         var returning=!atTower&&returningToGate(image.map,target);
-        // The windmill tips are above the band where a warning can appear.
-        // Lower flecks (like the lit rim of Amber's burst) must be well
-        // outside the warning ring. The ordinary threat checks still apply.
+        // On the road home, first try looking down if the only red shapes
+        // could be sunset scenery. Always require clear ground afterward.
         function onlySunsetFlecks(view){
-            return cityRoofLook(view,target)&&view.hud.enemyBarDiagnostic.fieldCandidates.every(c=>
-                c.width<=6&&c.height<=10&&c.y<400&&
-                (c.y+c.height/2<270||Math.abs(Math.hypot(c.x-960,c.y-540)-495)>55));
+            return cityRoofLook(view,target)&&view.hud.enemyBarDiagnostic.fieldCandidates.every(c=>{
+                var radius=Math.hypot(c.x-960,c.y-540);
+                var high=c.y+c.height/2<270; // Above the warning band.
+                if(c.width<=6&&c.height<=10&&c.y<400)
+                    return high||Math.abs(radius-495)>55;
+                // The larger glints on the windmills were all well beyond
+                // the warning ring, high up, and irregularly shaped.
+                return high&&radius>550&&c.width<=10&&c.height<=12&&c.rectangularity<.6;
+            });
         }
         // Only the exploration walk can vary its view of this road. Keep the
         // command's original expiration time if startup took a while.

@@ -81,7 +81,11 @@ def parse_args(argv=None):
     timing.add_argument('--compare-bridge-reads', action='store_true',
                         help='Benchmark when BetterGI reads the mini-map on the bridge. The GPU observes only and does not steer. '
                              'Read during straight steps in batches 2 and 3 of every four. Read after steps in batches 1 and 4.')
+    parser.add_argument('--retry-bridge', action='store_true',
+                        help='Return to walking after a safe detour. Retry less often if still blocked.')
     args = parser.parse_args(argv)
+    if args.retry_bridge and args.travel != 'bridge':
+        parser.error('--retry-bridge requires --travel bridge')
     if args.record_adviser_frames and args.laps != 1:
         parser.error('--record-adviser-frames requires --laps 1')
     if args.laps < 0:
@@ -391,6 +395,7 @@ def play(args):
 
     travel = CYCLES.get(args.travel, (args.travel,))[0]
     game, number, recovering = None, 0, False
+    next_detour_batches, remaining_detour_batches = 1, 0
     publish('starting')
     try:
         while not args.laps or status['verifiedLaps'] < args.laps:
@@ -439,7 +444,12 @@ def play(args):
                 path = restart_path(deps[2], directory, pilot, args.expected_uid, worker)
                 require(path in ('repeat','bridge','windmill'), reason)
                 if path != 'repeat':
-                    # Avoid putting later batches back on the obstructed street.
+                    if args.retry_bridge and path == 'windmill':
+                        # Even a persistent obstacle can clear. Space retries out.
+                        if laps:
+                            next_detour_batches = 1  # Successfully walked this time.
+                        remaining_detour_batches = next_detour_batches
+                        next_detour_batches = min(4, next_detour_batches * 2)
                     args.travel = travel = path
                 # After a detour, require at least one complete gate circuit
                 # before trying another. This also applies across GPU reloads.
@@ -450,7 +460,16 @@ def play(args):
             recovering = False
             retired(worker)
             game = worker['game']
-            if args.travel in CYCLES:
+            if args.retry_bridge:
+                # Change plans only here, with Kaeya back at the gate and the
+                # pilot retired. The next batch still checks its start position.
+                if travel == 'bridge':
+                    next_detour_batches = 1
+                elif travel == 'windmill' and remaining_detour_batches:
+                    remaining_detour_batches -= 1
+                    if not remaining_detour_batches:
+                        args.travel = travel = 'bridge'
+            elif args.travel in CYCLES:
                 cycle = CYCLES[args.travel]
                 travel = cycle[status['verifiedLaps'] % len(cycle)]
             # Keep the first batch for comparison and two most recent for diagnosis.

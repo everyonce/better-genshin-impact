@@ -170,7 +170,7 @@ class PatrolTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             launcher.verify_split_routes(dict(config, allowDialogue=False))
 
-    def play(self, *options, park=False, cleanup_failed=False, interrupt_pairs=(), collect_modes=None):
+    def play(self, *options, park=False, cleanup_failed=False, interrupt_pairs=(), collect_modes=None, routes=None):
         """Give each invocation a new session and require the second one to pin the previous game."""
         expected_game = None
 
@@ -192,7 +192,9 @@ class PatrolTests(unittest.TestCase):
                          ownerAfter=dict(scriptSession=session), pilotRetired=True,
                          leaseRemoved=True, groupRemoved=True,
                          cleanupErrors=['failed'] if cleanup_failed else [])
-            if interrupt_pairs and calls.call_count > 1:
+            if routes is not None:
+                routes.append(args.patrol_paths[0])
+            if calls.call_count-1 in interrupt_pairs:
                 self.assertEqual(launcher.read(args.route[0])['teleportTo'], 'mondstadt-gate')
             if calls.call_count in interrupt_pairs:
                 state.update(status='failed', completedLaps=state['completedLaps'][:-1])
@@ -211,6 +213,29 @@ class PatrolTests(unittest.TestCase):
               patch.object(launcher, 'run', side_effect=run) as calls):
             code = patrol.play(patrol.parse_args(self.flags+list(options)))
         return calls.call_count, code, launcher.read(self.output/'status.json')
+
+    def test_resume_walking_after_a_successful_detour(self):
+        routes = []
+        with patch.object(patrol, 'restart_path', return_value='windmill'):
+            _, code, status = self.play(
+                '--travel', 'bridge', '--retry-bridge', '--laps-per-load', '1', '--laps', '10',
+                interrupt_pairs=[1, 3, 6, 12], routes=routes)
+        self.assertEqual(code, 0, status)
+        self.assertEqual(routes, ['bridge', 'windmill', 'bridge', 'windmill', 'windmill',
+                                  'bridge', 'windmill', 'windmill', 'windmill', 'windmill',
+                                  'bridge', 'bridge', 'windmill', 'bridge'])
+
+    def test_keep_the_detour_by_default(self):
+        routes = []
+        with patch.object(patrol, 'restart_path', return_value='windmill'):
+            _, code, status = self.play('--travel', 'bridge', '--laps-per-load', '1',
+                                        '--laps', '3', interrupt_pairs=[1], routes=routes)
+        self.assertEqual(code, 0, status)
+        self.assertEqual(routes, ['bridge', 'windmill', 'windmill', 'windmill'])
+
+    def test_no_new_preference_for_another_itinerary(self):
+        with self.assertRaises(SystemExit):
+            self.play('--travel', 'alternate', '--retry-bridge', '--laps', '1')
 
     def test_compare_bridge_reads_once_per_gpu_load(self):
         modes = []

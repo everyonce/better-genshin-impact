@@ -201,7 +201,7 @@
  // A one-pixel change can swap which of two enemies has the tallest
  // bar. After turning or moving, look for the one we were approaching.
  function approachedEnemy(last, view, bars, nearest) {
-  if (!last || bars.length < 2 || !atHillCamp(view.map)) return null;
+  if (!last || !atHillCamp(view.map)) return null;
   const before = last.view;
 
   const elapsed = fieldTime(view) - fieldTime(before);
@@ -519,7 +519,9 @@
    if(api.towerCandidate&&api.towerCandidate(current))return current;
    const bars = api.guardsAtFence?.(current)?.guards || targets(current);
    const nearest = fieldTarget(current, api.pack, bars);
-   const bar = (routeApproach && approachedEnemy(lastMove, current, bars, nearest)) || nearest;
+   const previous = lastMove;
+   const tracked = routeApproach && approachedEnemy(previous, current, bars, nearest);
+   const bar = tracked || nearest;
    let dx = api.cameraDelta([bar]);
    if (routeApproach) {
     dx = adjustFromLastTurn(lastMove, current, bar, eastRoadMeleeTurn(current, bar, dx));
@@ -564,10 +566,21 @@
     if(turns>=4)throw new Error('Field combat target stayed outside the central view');
     await api.turn(dx,current);turns++;if(api.approachBudget)api.approachBudget.turns=turns;
    }else{
-    const dodge = hit && api.approachBudget && !api.approachBudget.dashUsed &&
-      atHillCamp(current.map) && Math.abs(bar.x - 960) <= 180 && api.now() < hit.expires;
-    if (dodge) api.approachBudget.dashUsed = true;
-    await api.forward(current, dodge ? hit : null);
+    let sprint = null;
+    if (atHillCamp(current.map) && api.approachBudget && !api.approachBudget.dashUsed &&
+        Math.abs(bar.x - 960) <= 180) {
+     if (hit && api.now() < hit.expires) {
+      sprint = {...hit, reason:'dodge'};
+     } else if (tracked && previous.dx === 0 && bar.height <= 6 && Math.abs(bar.x - 960) <= 110 &&
+         forwardProgress(previous.view, current) >= 1.5 &&
+         Math.hypot(current.map.x-origin.x, current.map.y-origin.y) <= 14) {
+      // Two views of the same distant enemy and room for a longer
+      // stride. Close the gap before the archer can retreat.
+      sprint = {reason:'approach', stepFrameId:previous.view.frameId, expires:fieldTime(current)+1000};
+     }
+    }
+    if (sprint) api.approachBudget.dashUsed = true;
+    await api.forward(current, sprint);
     hit = null;
     steps++;if(api.approachBudget)api.approachBudget.steps=steps;
    }

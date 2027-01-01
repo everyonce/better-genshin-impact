@@ -523,7 +523,7 @@ test('keep walking toward the same hilichurl as Kaeya turns', async () => {
     }
 });
 
-test('dodge on the next stride if the wind hurt Kaeya and stopped his approach', async () => {
+test('sprint out of the wind or across a clear gap to the archer', async () => {
     const session = 'camp-in-the-wind';
     function view([frameId,capturedAt,hp,x,y,cameraAngle,...bars]) {
         return {
@@ -535,6 +535,7 @@ test('dodge on the next stride if the wind hurt Kaeya and stopped his approach',
             }
         };
     }
+    const clear = [[496,0,4015,-1487.92,2174.73,267,[621,576.5,64,5,0.976],[1049,533.5,44,5,0.849]],[497,857,4015,-1487.64,2176.79,268,[584,559,62,4,0.981],[1033.5,519,63,4,0.976]]];
     const stride = [[7,0,3829,-1491.39,2182.65,265,[806.5,461,63,4,0.97]],[8,918,3796,-1490.62,2185.78,263,[850,424,64,4,0.979]]];
     const stuck = [[12,3571,3700,-1488.93,2185.43,223,[818,474,30,4,0.948],[1448.5,434,67,4,0.985]],[13,4420,3671,-1488.92,2185.44,222,[811.5,475,23,6,0.923],[1490,434,68,4,0.98]]];
 
@@ -547,13 +548,18 @@ test('dodge on the next stride if the wind hurt Kaeya and stopped his approach',
             checkStop(){}, now:()=>b.hud.captureStamp.capturedAt+250, sleep:async()=>{},
             cameraDelta:acquisition.cameraDelta, observe:async()=>b, turn:()=>assert.fail(),
             forward(_, dodge) {
-                dodges.push(dodge?.hitFrameId ?? null);
+                dodges.push(dodge ? (dodge.reason === 'dodge' ? dodge.hitFrameId : dodge.reason) : null);
                 if (dodges.length === 2) throw end;
             }
         }), e => e === end);
         return dodges;
     }
 
+    assert.deepEqual(await steps(clear), [null,'approach']);
+    const used = (a,b,budget) => budget.dashUsed = true;
+    const stalled = (a,b) => Object.assign(b.map, {x:a.map.x,y:a.map.y});
+    assert.deepEqual(await steps(clear, used), [null,null]);
+    assert.deepEqual(await steps(clear, stalled), [null,null]);
     assert.deepEqual(await steps(stuck), [null,13]);
     assert.deepEqual(await steps(stride), [null,null]);
     for (const change of [

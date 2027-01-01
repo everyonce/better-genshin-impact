@@ -5013,7 +5013,7 @@ function createActOneAdapter(sessionId,options) {
                 var now = Date.now();
                 if (held === 'VK_W' && now + 60 < deadline && now < sprint.expires) {
                     event.sprintStartedAt = now;
-                    event.interruptedStride = sprint;
+                    event.sprint = sprint;
                     // Retry mouse-up on release if the native click fails.
                     sprintHeld = true;
                     rightButtonClick();

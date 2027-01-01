@@ -507,8 +507,8 @@ test('follow a shot at the hut when the archer has no health bar', async () => {
         return o;
     }
 
-    async function face({stride = 2, searchOnly = false, change = () => {}} = {}) {
-        let n = 7, now = 1100, steps = 0;
+    async function face({stride = 2, offCenter = false, reversePan = false, searchOnly = false, change = () => {}} = {}) {
+        let n = 7, now = 1100, steps = 0, centered = false, pans = 0;
         await ctx.actOneFaceCampEnemy(frame(6, 1000), frame(7, now), {
             ...request, approachShooter:!searchOnly
         }, {
@@ -516,13 +516,27 @@ test('follow a shot at the hut when the archer has no health bar', async () => {
             checkStop(){}, ready(){},
             direction:() => 'right', isCurrent:() => true, now:() => now,
             turn(_, dx) {
-                assert.equal(dx, 600);
+                if (++pans === 1) assert.equal(dx, 600);
+                else {
+                    // At x1227 the badge was 17 degrees off center.
+                    assert.ok(offCenter && !centered && dx >= 170 && dx <= 180);
+                    centered = true;
+                }
                 now += 250;
             },
             observe(hints) {
                 now += 240;
                 const view = frame(++n, now, stride * steps);
                 assert.equal(Boolean(hints?.shooterLevel), !searchOnly);
+                if (offCenter) {
+                    view.hud.shooterLevel.x = centered ? 941 : 1227;
+                    if (centered) {
+                        const facing = 305.5 + (reversePan ? -17 : 17);
+                        view.map.cameraAngle = facing;
+                        view.map.x = -1490 - stride * steps * Math.cos(facing * Math.PI / 180);
+                        view.map.y = 2170 - stride * steps * Math.sin(facing * Math.PI / 180);
+                    }
+                }
                 change(view);
                 return view;
             },
@@ -536,6 +550,8 @@ test('follow a shot at the hut when the archer has no health bar', async () => {
     }
 
     assert.equal(await face(), 4);
+    assert.equal(await face({offCenter:true}), 4);
+    assert.equal(await face({offCenter:true, reversePan:true}), 0);
     assert.equal(await face({searchOnly:true}), 0);
     assert.equal(await face({stride:0}), 1);
     assert.equal(await face({stride:-2}), 1);
@@ -549,4 +565,40 @@ test('follow a shot at the hut when the archer has no health bar', async () => {
     ]) {
         assert.equal(await face({change:o => o.frameId === 9 && loseTarget(o)}), 0);
     }
+});
+
+test('look down the hut path for another attacker after earning EXP', () => {
+    const engine = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/engine.js');
+    const {ctx, source, fresh, before, award, receipt, request} = harness(true);
+    request.lookAt = {map:'Teyvat', x:-1478.27, y:2195.04};
+    const validate = r => engine.validate(r, session, source.frameId, {}, request.createdAt);
+    assert.ok(!validate(request), validate(request));
+    assert.ok(validate({...request, lookAt:{...request.lookAt, y:2000}}));
+    for (const view of [source, fresh]) {
+        delete view.hud.hostileDirectionArrow;
+        view.hud.enemyBarObservation.candidateCount = 4;
+        view.map = {map:'Teyvat', x:-1494.1, y:2194.38, cameraAngle:302};
+    }
+
+    const side = () => ctx.actOneCombatSearchSide(fresh, request, receipt, before, award, fresh.timestamp);
+    assert.equal(side(), 'left');
+
+    award.ocr[1].text = 'Character EXP × 10';
+    assert.equal(side(), 'left');
+    fresh.hud.enemyBars = [{}];
+    assert.equal(side(), null);
+    fresh.hud.enemyBars = [];
+    // This fight can also take place on the way to the hut.
+    receipt.mission = 'navigation';
+    assert.equal(side(), null);
+    Object.assign(receipt.details.result, {
+        interruptedWalk:{
+            status:'stopped', reason:'Enemy observed during exploration', fieldFrameId:before.frameId - 2
+        },
+        entryFrameId:before.frameId - 1
+    });
+    assert.equal(side(), 'left');
+
+    before.ocr.push(award.ocr[1]);
+    assert.equal(side(), null);
 });

@@ -2067,12 +2067,31 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 self.assertEqual(set(calls), {'observe'})
 
     def test_post_defeat_arrow_requests_only_one_camera_turn_and_rechecks_ground(self):
+        self.check_search_after_defeat(hill=False)
+
+    def test_look_for_another_attacker_by_the_hut_after_a_kill(self):
+        self.check_search_after_defeat(hill=True)
+
+    def check_search_after_defeat(self, hill):
         self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
         enemy, inv = controller_scene(objective='', enemies=True), controller_scene('inventory')
         arrow = controller_scene(objective='')
         marker = dict(kind='single-hostile-direction-arrow', side='right', x=1431.5, y=659.5)
         arrow['hud'].update(hostileDirectionArrow=marker,
                             enemyBarDiagnostic=dict(fieldCandidates=[dict(x=1431.5, y=659.5)]))
+        if hill:
+            # From the fire Kaeya can still look for another attacker
+            # along the path, even without a single clear warning.
+            hut = dict(map='Teyvat', x=-1478.27, y=2195.04)
+            self.route['waypoints'] = [hut]
+            arrow['map'].update(x=-1494.1, y=2194.38, cameraAngle=302)
+            arrow['hud'].pop('hostileDirectionArrow')
+            arrow['hud']['enemyBarDiagnostic']['fieldCandidates'] = [
+                dict(x=1469.5, y=562.5),
+                dict(x=1466, y=549),
+                dict(x=1459, y=555.5)
+            ]
+
         pause = dict(mission='questStep', source=inv, result=dict(pausedInventory=True))
         action = dict(mission='questStep', status='stopped', source=inv, frames=5, result=dict(nativeGroup=False,
             nativeAttempted=True, nativeReturned=True, beforeFrameId=4, afterFrameId=5,
@@ -2086,8 +2105,10 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         def measured(mission, source, fields, deadline, save_pending):
             outcome = execute(mission, source, fields, deadline, save_pending)
             outcome['receipt']['timestamp'] = self.clock.milliseconds()
-            if mission == 'observe' and pilot.source['hud'].get('hostileDirectionArrow'):
-                pilot.source['hud']['enemyBarObservation'].update(state='ambiguous', candidateCount=1,
+            candidates = pilot.source['hud'].get('enemyBarDiagnostic', {}).get('fieldCandidates')
+            if mission == 'observe' and candidates and not pilot.source['hud'].get('enemyBars'):
+                pilot.source['hud']['enemyBarObservation'].update(
+                    state='ambiguous', candidateCount=len(candidates),
                     acceptedCount=0, reason='unanchored_bar_shaped_components')
                 outcome['observation'] = pilot.current()
             return outcome
@@ -2104,6 +2125,10 @@ class SupervisedRouteControllerTests(unittest.TestCase):
              'observe', 'actTwoFaceRemainingEnemy', 'observe'])
         self.assertEqual(len(result['fieldCameraSearches']), 1)
         self.assertIs(result['fieldCameraSearches'][0]['turnSent'], True)
+        if hill:
+            self.assertEqual(result['fieldCameraSearches'][0]['side'], 'left')
+            turn, = [call for call in pilot.calls if call.get('step') == 'actTwoFaceRemainingEnemy']
+            self.assertEqual(turn['lookAt'], hut)
 
     def test_threat_interrupt_preserves_completed_waypoints_before_reinspection(self):
         self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE

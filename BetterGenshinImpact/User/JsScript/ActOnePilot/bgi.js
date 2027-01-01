@@ -68,14 +68,14 @@ function actOneReadEnemyLevel(img, dispose) {
     var letters, crop, template, matches;
     try {
         letters = file.readImageMatSync('assets/enemy-level.png');
-        crop = img.deriveCrop(832, 288, 256, 256);
-        template = RecognitionObject.TemplateMatch(letters, 0, 0, 256, 256);
+        crop = img.deriveCrop(592, 288, 736, 256);
+        template = RecognitionObject.TemplateMatch(letters, 0, 0, 736, 256);
         template.threshold = .78;
         template.use3Channels = false;
         matches = crop.findMulti(template);
         if (Number(matches.count) === 1) {
             const hit = matches[0];
-            return {x: Number(hit.x) + 832, y: Number(hit.y) + 288, score: Number(hit.matchScore)};
+            return {x: Number(hit.x) + 592, y: Number(hit.y) + 288, score: Number(hit.matchScore)};
         }
     } catch {
         // With no match the pilot can still use bars for field combat.
@@ -87,53 +87,69 @@ function actOneReadEnemyLevel(img, dispose) {
 
 // A measured pan put an enemy level in front of us. Close the gap
 // until we can hand off to ordinary field combat.
-async function actOneApproachShooter(origin, request, deadline, api) {
+async function actOneApproachShooter(origin, request, deadline, canTurn, api) {
+    const result = {turns: 0, steps: 0};
     const distance = (a, b) => Math.hypot(b.map.x - a.map.x, b.map.y - a.map.y);
-    function centered(view) {
+    // The crosshair is at x960. "Lv." starts 19 pixels left of
+    // the center of the badge above this enemy.
+    const bearing = view => Math.atan((view.hud.shooterLevel.x + 19 - 960) / 910) * 180 / Math.PI;
+    const change = (a, b) => (b.map.cameraAngle - a.map.cameraAngle + 540) % 360 - 180;
+    function seen(view) {
         const h = view.hud, level = h.shooterLevel;
         return level && [level.x, level.y, level.score].every(Number.isFinite) &&
-            Math.abs(level.x - 960) <= 112 && level.y >= 288 && level.y <= 525 &&
+            level.x >= 592 && level.x <= 1302 && level.y >= 288 && level.y <= 525 &&
             level.score >= .78 && level.score <= 1 &&
             !h.enemyBars?.length && ['clear', 'ambiguous'].includes(h.enemyBarObservation?.state) &&
             !h.interact && !h.aerialBossVisible && h.health.current === origin.hud.health.current &&
             api.atHillCamp(view.map) && distance(origin, view) <= 15;
     }
-    if (!centered(origin)) return 0;
+    if (!seen(origin)) return result;
 
-    function sameTarget(a, b) {
-        const p = a.hud.shooterLevel, q = b.hud.shooterLevel;
-        return Math.abs(p.x - q.x) <= 32 && Math.abs(p.y - q.y) <= 48;
+    function seesSameLevel(before, view, started, pan) {
+        const now = api.now();
+        if (!(view?.frameId === before.frameId + 1 && api.isCurrent(view) &&
+            actOneFieldCameraPair(before, view, request, started, now,
+                pan ? 4 : 0, pan ? 35 : 4, pan ? .5 : 6, api.original) && seen(view))) return false;
+
+        const actual = change(before, view);
+        if (pan && !(pan * actual > 0 && Math.abs(actual - pan / 10) <= 4)) return false;
+        return Math.abs(bearing(before) - bearing(view) - actual) <= 3 &&
+            Math.abs(before.hud.shooterLevel.y - view.hud.shooterLevel.y) <= 48;
     }
 
-    let steps = 0, before = origin;
+    let before = origin, turned = 0;
     while (api.now() + 400 < deadline) {
         api.checkStop();
         const started = api.now();
         const view = await api.observe({shooterLevel: true});
-
-        function mayWalk() {
-            const now = api.now();
-            return now + 850 < deadline && view?.frameId === before.frameId + 1 &&
-                actOneFieldCameraPair(before, view, request, started, now, 0, 4, 6, api.original) &&
-                centered(view) && sameTarget(before, view) && api.isCurrent(view);
-        }
-
         api.checkStop();
         api.ready();
-        if (steps === 4 || !mayWalk()) break;
+        const mayMove = () => seesSameLevel(before, view, started, turned) && api.now() + 850 < deadline;
+        if (!mayMove()) break;
 
         // Confirm the first pair while standing still. After that,
         // each stride has to bring us measurably closer.
         const moved = distance(before, view);
-        if (!steps) {
+        if (!result.steps || turned) {
             if (moved > .5) break;
-        } else if (moved < .5 || api.forwardProgress(before, view) < moved * .9) break;
+        } else if (!(moved >= .5 && api.forwardProgress(before, view) >= moved * .9)) break;
+        if (result.steps === 4) break;
 
-        await api.advance(view, mayWalk);
+        const offset = bearing(view);
+        if (Math.abs(offset) > 7) {
+            // Spend at most one of the remaining pans centering him.
+            if (!canTurn || result.turns) break;
+            turned = Math.round(offset * 10);
+            await api.turn(view, turned, api.now());
+            result.turns++;
+        } else {
+            await api.advance(view, mayMove);
+            turned = 0;
+            result.steps++;
+        }
         before = view;
-        steps++;
     }
-    return steps;
+    return result;
 }
 
 function journalIconScore(img,dispose){
@@ -1320,7 +1336,9 @@ async function actOneFaceCampEnemy(source, initial, request, api) {
         if (!changed || after.hud.enemyBars?.length) break;
 
         if (approach && after.hud.shooterLevel) {
-            result.steps = await actOneApproachShooter(after, request, deadline, api);
+            const moved = await actOneApproachShooter(after, request, deadline, n < 2, api);
+            result.turns += moved.turns;
+            result.steps = moved.steps;
             break;
         }
 
@@ -1357,11 +1375,20 @@ function actOneFieldPanObserved(initial, after, request, started, now, original)
 }
 // A post-defeat turn separately requires a recent, measured XP result.
 function actOneCombatSearchSide(o,request,receipt,before,reward,now){
-    var side=actOneFieldArrowSide(o,request,now);
+    const direction = request.lookAt ? actOneHutLookSide : actOneFieldArrowSide;
+    var side=direction(o,request,now);
     if(!side)return null;
     var details=receipt&&receipt.details,r=details&&details.result,proof=r&&r.pauseProof;
     var ch=r&&Array.isArray(r.chunks)&&r.chunks[0];
-    if(!ch||receipt.id!==request.combatRequestId||receipt.session!==o.session||receipt.mission!=='questStep'||
+    if (receipt?.mission === 'navigation') {
+        // Combat began when Kaeya spotted an enemy during the walk.
+        // Check the action, EXP and pause as in a standalone fight.
+        const walk = r?.interruptedWalk;
+        if (walk?.status !== 'stopped' || walk.reason !== 'Enemy observed during exploration' ||
+            !Number.isInteger(walk.fieldFrameId) || !Number.isInteger(r.entryFrameId) ||
+            !(walk.fieldFrameId < r.entryFrameId && r.entryFrameId <= before?.frameId)) return null;
+    } else if (receipt?.mission !== 'questStep') return null;
+    if(!ch||receipt.id!==request.combatRequestId||receipt.session!==o.session||
        receipt.status!=='stopped'||r.nativeGroup!==false||r.nativeReturned!==true||r.pauseVerified!==true||
        !proof||!proof.verified||proof.kind!=='inventory'||proof.session!==o.session||!ch.nativeReturned||
        ch.actionId!==receipt.id+':rotation:0'||!before||!reward||before.frameId!==ch.beforeFrameId||
@@ -1377,7 +1404,7 @@ function actOneCombatSearchSide(o,request,receipt,before,reward,now){
        capture.source!=='game-capture-start'||!(before.timestamp<=actions[0].startedAt&&actions[0].startedAt<actions[0].finishedAt&&
        actions[0].finishedAt<=capture.capturedAt&&capture.capturedAt<=reward.timestamp&&reward.timestamp<=receipt.timestamp))return null;
     function rows(frame){return frame.ocr.filter(function(v){return v.x>=0&&v.x<650&&v.y>300&&v.y<850&&/character exp/i.test(v.text);});}
-    return !rows(before).length&&rows(reward).some(function(v){return /^(?:Obtained\s+)?Character EXP\s*(?:[Ã—x+Â·]\s*)?[1-9][0-9]{0,4}$/i.test(v.text.trim());})?side:null;
+    return !rows(before).length&&rows(reward).some(function(v){return /^(?:Obtained\s+)?Character EXP\s*(?:[\u00d7x+\u00b7]\s*)?[1-9][0-9]{0,4}$/i.test(v.text.trim());})?side:null;
 }
 // An enemy arriving during the inventory transition is a route interruption at waypoint zero.
 function actOneExplorationEntryThreat(request,current) {
@@ -6895,6 +6922,7 @@ function createActOneAdapter(sessionId,options) {
                 (view, at) => actOneCombatSearchSide(view, request, receipt, before, award, at),
                 {type: 'fieldCombatDirectionTurn', combatRequestId: id});
             if (search) return search;
+            if (request.lookAt) return {status:'completed', turnSent:false};
             var dx=actOneFieldDirectionPixels(source,initial,side);
             events.push({type:'fieldCombatDirectionTurn',combatRequestId:id,frameId:initial.frameId,dx:dx,startedAt:Date.now()});
             moveMouseBy(dx,0);await sleep(250);var after=await observe();

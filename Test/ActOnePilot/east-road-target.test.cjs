@@ -665,3 +665,59 @@ test('take the next step toward the caster after losing track over a long stride
     }, true), e => e === stop);
     assert.deepEqual(actions, [383,384]);
 });
+
+test('keep the hilichurl in sight when its bar fades by the hut', async () => {
+    // Kaeya walked two units and the camera turned 1.5 degrees.
+    // The hilichurl's level was still visible near x1040.
+    const before = {
+        session:'hut', frameId:18, timestamp:2243,
+        map:{"map":"Teyvat","x":-1488.223,"y":2174.3,"cameraAngle":265.5},
+        hud:{
+            captureStamp:{frameId:18, source:'game-capture-start', session:'hut', capturedAt:2000},
+            health:{current:3808,max:4015},
+            enemyBars:[{"x":1053,"y":538.5,"width":54,"height":3,"rectangularity":0.9716981132075472}]
+        }
+    };
+    const after = {
+        ...before, frameId:19, timestamp:3106,
+        map:{"map":"Teyvat","x":-1487.826,"y":2176.238,"cameraAngle":267},
+        hud:{
+            ...before.hud,
+            captureStamp:{frameId:19, source:'game-capture-start', session:'hut', capturedAt:2923},
+            enemyBars:[]
+        }
+    };
+
+    async function advance(lastView = after, sameLevel = true) {
+        const actions = [];
+        await assert.rejects(native.approachFieldTarget(before, {
+            eligible:v => v === before, emptyField:v => v === lastView,
+            pack:true, approachBudget:{turns:0, steps:0}, origin:before.map,
+            encounterDeadline:15000,
+            now:() => 3000, checkStop(){}, sleep(){}, cameraDelta:acquisition.cameraDelta,
+            observe:() => lastView,
+            forward(v) {
+                actions.push(v.frameId);
+                if (v.frameId === 19) throw new Error('Kaeya followed the level');
+            },
+            levelAt(v, x, y, previous) {
+                if (v === before) return {level:7, x, y};
+                assert.equal(previous, 7);
+                assert.ok(Math.abs(x - 1040) < 32);
+                return sameLevel && {level:7, x:1040, y:506};
+            }
+        }), /followed the level|Field target/);
+        return actions;
+    }
+
+    assert.deepEqual(await advance(), [18, 19]);
+    assert.deepEqual(await advance(after, false), [18]);
+    for (const change of [
+        {map:before.map},
+        {map:{...after.map, cameraAngle:288}},
+        {hud:{...after.hud, captureStamp:{...after.hud.captureStamp, source:'screen'}}},
+        {hud:{...after.hud, health:{current:3580,max:4015}}}
+    ]) {
+        assert.deepEqual(await advance({...after, ...change}), [18]);
+    }
+});

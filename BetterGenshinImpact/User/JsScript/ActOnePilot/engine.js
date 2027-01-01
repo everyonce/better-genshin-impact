@@ -76,6 +76,9 @@ var ActOnePilot = (function () {
         if(r.mission==='questStep'&&r.step==='actTwoFaceFieldEnemy'){
             if(r.expectedUid!=='693306810')return 'Invalid first-contact field account';
             allowed.push('expectedUid');
+        }
+        if (r.mission === 'questStep' &&
+            (r.step === 'actTwoFaceFieldEnemy' || r.step === 'actTwoFaceRemainingEnemy')) {
             // Only an incoming attack can justify following the shooter.
             if (r.approachShooter !== undefined) {
                 if (r.lookAt !== undefined || r.approachShooter !== true)

@@ -602,7 +602,7 @@ class GuardedPilot:
             if type(fields['deadlineMs']) is not int or not 6000 <= fields['deadlineMs'] <= 35000:
                 raise RouteError('Invalid field combat deadline.')
             expected_fields['questStep'].add('deadlineMs')
-        if mission == 'questStep' and fields.get('step') == 'actTwoFaceFieldEnemy':
+        if mission == 'questStep' and fields.get('step') in ('actTwoFaceFieldEnemy', 'actTwoFaceRemainingEnemy'):
             if 'lookAt' in fields:
                 expected_fields['questStep'].add('lookAt')
             if 'approachShooter' in fields:
@@ -711,8 +711,9 @@ class GuardedPilot:
                           'actTwoStarfellInventoryTeleport'):
                 if not self.inventory_ready(source):
                     raise InventoryEntryUnavailable('A recognized inventory is required for this native step.')
-            elif step == 'actTwoFaceFieldEnemy':
-                uid, now = fields.get('expectedUid'), int(time.time() * 1000)
+            elif step in ('actTwoFaceFieldEnemy', 'actTwoFaceRemainingEnemy'):
+                uid = "693306810" if step == 'actTwoFaceRemainingEnemy' else fields.get('expectedUid')
+                now = int(time.time() * 1000)
                 if uid != '693306810':
                     raise RouteError('Unexpected account for an enemy search.')
                 if 'approachShooter' in fields:
@@ -724,9 +725,6 @@ class GuardedPilot:
                         raise RouteError('This view no longer permits looking toward the hut.')
                 elif not field_entry_arrow(source, self.session, uid, now):
                     raise RouteError('First-contact search requires a fresh measured hostile arrow on healthy ground.')
-            elif step == 'actTwoFaceRemainingEnemy':
-                if field_direction_side(source) is None:
-                    raise RouteError('A measured single hostile direction arrow is required.')
             elif grid_relook:
                 scene = (source, self.session, fields['expectedUid'], fields['waypoints'][0], int(time.time()*1000))
                 ready = (clear_route_departure(*scene, interrupted_return=True) if fields.get('lowerReturnView')
@@ -1893,29 +1891,53 @@ def look_toward_hut(source, session, expected_uid, now_ms, points):
     return None
 
 
-def field_search_reward(source, expected_uid, now_ms, state):
-    """Face a residual enemy once per recent verified EXP receipt, using only a new measured arrow."""
+def field_enemy_look(source, session, expected_uid, now_ms, points):
+    """Prefer a measured incoming shot when deciding where to look."""
+    if field_entry_arrow(source, session, expected_uid, now_ms):
+        return dict(side=field_direction_side(source))
+    return look_toward_hut(source, session, expected_uid, now_ms, points)
+
+
+def enemy_search_options(look, source, points):
+    """Decide whether Kaeya may follow a shot after turning."""
+    if 'lookAt' in look:
+        return dict(lookAt=look['lookAt'])
+    if ENCOUNTERS.hill_camp_destination(points) and at_hill_camp(source):
+        return dict(approachShooter=True)
+    return {}
+
+
+def field_search_reward(source, expected_uid, now_ms, state, points=()):
+    """Face a residual enemy once per recent verified EXP receipt."""
     rewards = state.get('fieldCombatRewards')
-    if not rewards or not field_direction_side(source) or not unanchored_ground_scan(source, expected_uid, now_ms):
+    if not rewards:
+        return None
+    look = field_enemy_look(source, source.get('session'), expected_uid, now_ms, points)
+    if not look:
         return None
     reward = rewards[-1]
     hp = source['hud'].get('health', {})
     # A melee kill can look clear while the tower archer is out of view.
     # Only a new elevated warning in the surveyed camp may reuse that EXP proof.
     pos = source['map']
-    tower_warning = (reward.get('measuredClear') is True and pos.get('map') == 'Teyvat'
+    tower_warning = ('lookAt' not in look and reward.get('measuredClear') is True and pos.get('map') == 'Teyvat'
                      and math.hypot(pos['x'] + 1183, pos['y'] - 2198) <= 11
                      and source['hud']['hostileDirectionArrow']['y'] < 500)
     if (reward.get('minimumDefeated') != 1 or (reward.get('measuredClear') is not False and not tower_warning)
             or any(value.strip() for value in source['hud']['objectives'])
-            or source['hud']['enemyBarObservation']['candidateCount'] != 1
             or hp.get('current', 0) < .85 * hp.get('max', 1)
             or any(row['combatRequestId'] == reward['requestId'] for row in state.get('fieldCameraSearches', []))):
         return None
     for record in reversed(state['records']):
         request, receipt = record['request'], record['receipt']
-        if request.get('step') == 'actTwoFieldCombat':
-            if (request['id'] == reward['requestId'] and receipt.get('session') == source['session']
+        if request.get('id') != reward['requestId']:
+            if request.get('step') == 'actTwoFieldCombat':
+                break
+            continue
+        # Kaeya can also win a fight en route. field_combat_feedback
+        # has already checked both the original sighting and combat entry.
+        if request.get('step') == 'actTwoFieldCombat' or ENCOUNTERS.camp_interruption(request, receipt):
+            if (receipt.get('session') == source['session']
                     and reward['rewardFrameId'] <= reward['pauseSourceFrameId'] < receipt['frameId'] < source['frameId']
                     and type(receipt.get('timestamp')) is int and 0 <= now_ms - receipt['timestamp'] <= 45000):
                 return reward
@@ -3439,16 +3461,14 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             new_world = (entry_records == 1 or (entry_records >= 2
                 and state['records'][entry_records-2]['request'].get('step') == 'worldInventoryClose'))
             search_allowed = allow_field_combat and objective == EXPLORATION_OBJECTIVE
-            reward = field_search_reward(source, expected_uid, now_ms, state) if search_allowed and phase == 'wait' else None
+            reward = field_search_reward(source, expected_uid, now_ms, state, points) if search_allowed and phase == 'wait' else None
             def first_enemy_view():
                 if (not search_allowed or phase != 'wait' or inventory_navigation is not None
                         or state.get('fieldCombatRewards') or 'fieldEntryCamera' in state):
                     return None
-                look = look_toward_hut(source, pilot.session, expected_uid, now_ms, points)
+                look = field_enemy_look(source, pilot.session, expected_uid, now_ms, points)
                 if not look:
-                    if not field_entry_arrow(source, pilot.session, expected_uid, now_ms):
-                        return None
-                    look = dict(side=field_direction_side(source))
+                    return None
                 if start_near and 'startNearVerified' not in state:
                     p = source['map']
                     if math.hypot(p['x'] - start_near['x'], p['y'] - start_near['y']) > start_near['radius']:
@@ -3500,7 +3520,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                     if phase == 'fieldCombat' or (phase == 'navigation' and value == EXPLORATION_OBJECTIVE):
                         break
                     if search_allowed and phase == 'wait':
-                        reward = field_search_reward(source, expected_uid, now_ms, state)
+                        reward = field_search_reward(source, expected_uid, now_ms, state, points)
                         if reward or first_enemy_view():
                             break
                     if not unanchored_ground_scan(source, expected_uid, now_ms):
@@ -3528,12 +3548,8 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 search = dict(sourceFrameId=source['frameId'], turnSent=None, **look)
                 state['fieldEntryCamera'] = search
                 save()
-                search_step = dict(step='actTwoFaceFieldEnemy', expectedUid=expected_uid)
-                if 'lookAt' in look:
-                    search_step.update(lookAt=look['lookAt'])
-                elif ENCOUNTERS.hill_camp_destination(points) and at_hill_camp(source):
-                    # Walk toward the shooter if this look reveals his level.
-                    search_step.update(approachShooter=True)
+                search_step = dict(step='actTwoFaceFieldEnemy', expectedUid=expected_uid,
+                                   **enemy_search_options(look, source, points))
                 turn = dispatch('questStep', source, search_step)
                 post = pilot.current()
                 require_fresh_source(post, pilot.session, clock_ms())
@@ -3551,12 +3567,14 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 save()
                 continue  # The next ordinary observation must independently qualify combat or navigation.
             if phase == 'wait' and reward and deadline - monotonic() >= 3:
+                look = field_enemy_look(source, pilot.session, expected_uid, now_ms, points)
                 search = dict(combatRequestId=reward['requestId'], rewardFrameId=reward['rewardFrameId'],
-                              frameId=source['frameId'], side=field_direction_side(source), turnSent=None)
+                              frameId=source['frameId'], side=look['side'], turnSent=None)
                 state.setdefault('fieldCameraSearches', []).append(search)
                 save()
                 result = dispatch('questStep', source, dict(step='actTwoFaceRemainingEnemy',
-                                  combatRequestId=reward['requestId'], rewardFrameId=reward['rewardFrameId']))
+                                  combatRequestId=reward['requestId'], rewardFrameId=reward['rewardFrameId'],
+                    **enemy_search_options(look, source, points)))
                 if not isinstance(result, dict) or type(result.get('turnSent')) is not bool:
                     raise RouteError('Camera search did not return a measured result.')
                 search['turnSent'] = result['turnSent']

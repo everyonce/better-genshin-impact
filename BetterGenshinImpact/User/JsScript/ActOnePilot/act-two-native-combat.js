@@ -231,15 +231,21 @@
    return {stepFrameId: before.frameId, hitFrameId: view.frameId, expires: fieldTime(view) + 2500};
   return null;
  }
- // A one-pixel change can swap which of two enemies has the tallest
- // bar. After turning or moving, look for the one we were approaching.
- function approachedEnemy(last, view, bars, nearest) {
-  if (!last || !atHillCamp(view.map)) return null;
-  const before = last.view;
 
+ // At the hut, the enemy's health bar vanished during a short
+ // approach. We could still see his level above exactly that spot.
+ function walkedIntoCamp(before, view) {
+  return atHillCamp(before.map) && atHillCamp(view.map) &&
+   measuredStride(before, view, false) > .5 &&
+   Math.abs((view.map.cameraAngle - before.map.cameraAngle + 540) % 360 - 180) <= 4 &&
+   before.hud.health.max === view.hud.health.max && before.hud.health.current === view.hud.health.current;
+ }
+
+ // How far did Kaeya walk? Only associate targets across consecutive
+ // captures with movement consistent with the command we sent.
+ function measuredStride(before, view, turning) {
   const elapsed = fieldTime(view) - fieldTime(before);
   const walked = Math.hypot(view.map.x - before.map.x, view.map.y - before.map.y);
-  const turning = last.dx !== 0;
   if (view.session !== before.session || view.frameId !== before.frameId + 1 ||
       !(elapsed > 0 && elapsed <= 1200 && walked <= (turning ? .5 : 2.5))) return null;
 
@@ -248,6 +254,19 @@
    // targets over that distance when we actually moved forward.
    if (!(forwardProgress(before, view) >= .94 * walked)) return null;
   }
+  return walked;
+ }
+
+
+ // A one-pixel change can swap which of two enemies has the tallest
+ // bar. After turning or moving, look for the one we were approaching.
+ function approachedEnemy(last, view, bars, nearest) {
+  if (!last || !atHillCamp(view.map)) return null;
+  const before = last.view;
+
+  const turning = last.dx !== 0;
+  if (measuredStride(before, view, turning) === null) return null;
+
 
   // At this camera zoom, a target about 30 degrees to the side was
   // 420 pixels from center. Its bearing held to within two degrees
@@ -370,7 +389,7 @@
       reason='tower_ready_after_melee';break;
      }
      // Reuse this encounter's approach budget and leave time for a confirmed volley.
-     const followLabel=(before,missing,bar,canFollow,observe,verifyTarget)=>followTurnLabel(before,missing,bar,{
+     const followLabel=(before,missing,bar,canFollow,observe,verifyTarget)=>followEnemyLabel(before,missing,bar,{
       ...scope,observe,verifyTarget,deadline:deadline-7000,emptyField:o=>api.emptyField(o)&&canFollow(o)
      });
      const ranged=await api.runTower(current,index,deadline,followLabel);
@@ -425,7 +444,7 @@
  }
  // An idle enemy can hide its red bar while leaving its world level visible. Use that
  // label for bounded approach only. The native attack still needs a fresh accepted bar.
- async function followTurnLabel(before,current,bar,api){
+ async function followEnemyLabel(before,current,bar,api){
   // Return no projection if the two captures are too far apart to track the same label.
   function projectedX(prior,current,mark){
    const yaw=(current.map.cameraAngle-prior.map.cameraAngle+540)%360-180;
@@ -622,8 +641,9 @@
    const next=await api.observe();
    if(!next||next.session!==initial.session||!Number.isInteger(next.frameId)||next.frameId<=current.frameId)
     throw new Error('Field combat approach needs a new observation');
-   if(api.pack&&dx!==0&&api.levelAt&&api.approachBudget&&api.origin&&api.emptyField(next)){
-    current=await followTurnLabel(current,next,bar,api);
+   if (api.pack && api.levelAt && api.approachBudget && api.origin && api.emptyField(next) &&
+       (dx !== 0 || walkedIntoCamp(current, next))) {
+    current=await followEnemyLabel(current,next,bar,api);
     turns=api.approachBudget.turns;steps=api.approachBudget.steps;
    }else current=next;
   }

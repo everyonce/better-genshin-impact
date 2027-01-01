@@ -918,6 +918,80 @@ function actOneWarningArrow(candidate,shapes){
 }
 // On grass the health-color mask can split one warning into several red contours.
 // Probe only a compact cluster on the ring. Keep the wide health rails and other markers separate.
+// Warnings from different enemies can appear in separate parts of the
+// screen. Find which fragments touch before examining each silhouette.
+function actOneWarningGroups(parts) {
+    if (!Array.isArray(parts) || parts.length < 2 || parts.length > 18 ||
+        parts.some(p => !p || !Number.isFinite(p.x) || !Number.isFinite(p.y))) return [];
+    const groups = [], left = parts.slice();
+    while (left.length) {
+        if (groups.length === 3) return [];
+        const cluster = [left.pop()];
+        for (const tip of cluster) {
+            for (let i = left.length - 1; i >= 0; i--) {
+                if (Math.hypot(tip.x - left[i].x, tip.y - left[i].y) <= 28)
+                    cluster.push(left.splice(i, 1)[0]);
+            }
+        }
+        const origin = actOneWarningCluster(cluster);
+        if (!origin) return [];
+        groups.push({origin, parts:cluster});
+    }
+    return groups;
+}
+
+// Compare the outline to two overlapping warnings seen by the hill camp.
+// Center and rotate it into screen coordinates so a left-pointing pair
+// can use the same check. Reject missing, extra or clipped edges.
+function actOneOverlappingWarning(parts, origin, shapes, outline) {
+    const [box, other] = shapes.filter(p => p.area >= 4);
+    if (!box || other || box.x <= 0 || box.y <= 0 || box.x + box.width >= 57 ||
+        box.y + box.height >= 49 || box.area < 490 || box.area > 575 ||
+        !parts.every(p => Math.abs(p.x-origin.x) < 20 && Math.abs(p.y-origin.y) < 24)) return null;
+
+    const sign = origin.x < 960 ? -1 : 1;
+    const angle = .18 - Math.atan2(origin.y-540, origin.x-960), c = Math.cos(angle), s = Math.sin(angle);
+    const points = outline(box);
+    if (points.length < 10 || points.length > 32) return null;
+    const aligned = points.map(([x,y]) => [x*c-y*s, x*s+y*c]);
+
+    function center(points) {
+        const middle = values => (Math.min(...values) + Math.max(...values)) / 2;
+        const x = middle(points.map(p => p[0])), y = middle(points.map(p => p[1]));
+        return points.map(([u,v]) => [u-x,v-y]);
+    }
+
+    function errors(from, to) {
+        return from.map(([x,y]) => Math.min(...to.map(([u,v],i) => {
+            const end = to[(i+1)%to.length], dx = end[0]-u, dy = end[1]-v;
+            const t = Math.max(0, Math.min(1, ((x-u)*dx+(y-v)*dy)/(dx*dx+dy*dy||1)));
+            return Math.hypot(x-u-t*dx, y-v-t*dy);
+        })));
+    }
+
+    const silhouettes = [
+        [[19,0],[14,6],[16,5],[25,16],[19,18],[21,15],[15,9],[5,11],[10,17],[8,18],[9,21],[0,24],[6,31],[16,28],[16,25],[21,29],[7,34],[4,33],[4,40],[15,35],[31,32],[23,23],[36,19],[24,8]],
+        [[16,0],[11,6],[13,5],[13,8],[2,12],[6,16],[0,20],[7,28],[5,30],[3,28],[4,36],[12,31],[30,27],[25,22],[33,19],[20,7]]
+    ];
+    const actual = center(aligned);
+    for (const reference of silhouettes) {
+        const expected = center(reference);
+        const gaps = errors(actual,expected).concat(errors(expected,actual));
+        const mean = gaps.reduce((sum,n) => sum+n, 0) / gaps.length;
+        if (mean <= 1 && Math.max(...gaps) <= 3) return {side:sign < 0 ? 'left' : 'right',mean};
+    }
+    return null;
+}
+
+function actOneWarningsAgree(parts, read) {
+    const groups = actOneWarningGroups(parts);
+    if (groups.length < 2) return null;
+    const readings = groups.map(({origin, parts}) => read(origin, parts));
+    const single = readings.find(p => p?.arrow);
+    if (!single || readings.some(p => (p?.arrow?.side ?? p?.side) !== single.arrow.side)) return null;
+    return {...single, readings:groups.map(({origin}, i) => ({origin, ...readings[i]}))};
+}
+
 function actOneWarningCluster(parts){
     if(!parts.length||parts.length>6)return null;
     var x0=1920,y0=1080,x1=0,y1=0;
@@ -4993,21 +5067,29 @@ function createActOneAdapter(sessionId,options) {
         }
     }
     // Restrict the warning-color measurement to one compact group of ambiguous components.
-    function readHostileDirection(img,c,parts){
+    function readHostileDirection(img,c,parts,several){
         if(!c||!Number.isFinite(c.x)||!Number.isFinite(c.y)||Math.abs(c.x-960)<390||
            Math.abs(Math.hypot(c.x-960,c.y-540)-495)>42||!parts&&(c.width<10||c.width>20||c.height<7||c.height>18))return null;
         var crop=null,mask=null,C=OpenCvSharp.OpenCvSharp;
         try{
             crop=img.deriveCrop(Math.round(c.x)-28,Math.round(c.y)-24,57,49);
             // The brighter green and blue channels link a fragmented, sunlit chevron.
-            mask=parts?crop.srcMat.inRange(new C.Scalar(82,75,245),new C.Scalar(122,118,255)):
+            mask=several?crop.srcMat.inRange(new C.Scalar(75,60,210),new C.Scalar(168,155,255)):
+                parts?crop.srcMat.inRange(new C.Scalar(82,75,245),new C.Scalar(122,118,255)):
                 actOneWarningPinkMask(crop.srcMat,C);
             var contours=mask.findContoursAsArray(C.RetrievalModes.External,C.ContourApproximationModes.ApproxSimple);
             var count=contours.length===undefined?contours.Length:contours.length,shapes=[];
             if(!Number.isInteger(count)||count>24)return null;
             for(var i=0;i<count;i++){var b=C.Cv2.boundingRect(contours[i]);
                 shapes.push({x:Number(b.x),y:Number(b.y),width:Number(b.width),height:Number(b.height),area:Number(C.Cv2.contourArea(contours[i],false))});}
-            return parts?actOneJoinedWarning(parts,c,shapes):actOneWarningArrow(c,shapes);
+            if (!parts) return actOneWarningArrow(c, shapes);
+            const arrow = actOneJoinedWarning(parts, c, shapes);
+            if (arrow || !several) return arrow;
+            return actOneOverlappingWarning(parts, c, shapes, shape => {
+                const polygon = C.Cv2.approxPolyDP(contours[shapes.indexOf(shape)], 1.5, true);
+                return Array.from({length:Number(polygon.length ?? polygon.Length)}, (_, i) =>
+                    [Number(polygon[i].x ?? polygon[i].X), Number(polygon[i].y ?? polygon[i].Y)]);
+            });
         }finally{dispose(mask);dispose(crop);}
     }
     function readRows(img, x, y, w, h) {
@@ -12869,6 +12951,15 @@ function createActOneAdapter(sessionId,options) {
                                     else{
                                         var origin=actOneWarningCluster(parts);
                                         var joined=origin&&readHostileDirection(img,origin,parts);
+                                        // By the hill camp there may be several off-screen
+                                        // warnings. Use an isolated one for the camera bearing
+                                        // only if the others agree. Keep the scan ambiguous.
+                                        if (!joined && parts.length >= 2 && pos.map === 'Teyvat' &&
+                                            Math.hypot(pos.x + 1478.27, pos.y - 2195.04) <= 35) {
+                                            joined = actOneWarningsAgree(parts, (p, cluster) =>
+                                                readHostileDirection(img, p, cluster, true));
+                                            if (joined) enemyBarDiagnostic.warnings = joined.readings;
+                                        }
                                         if(joined){
                                             enemyBarDiagnostic.warningFragments=parts;
                                             enemyBarDiagnostic.fieldCandidates=[joined.diamond];

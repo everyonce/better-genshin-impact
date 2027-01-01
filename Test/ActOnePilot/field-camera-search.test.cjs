@@ -276,3 +276,26 @@ test('first-contact arrow cannot authorize a turn on ambiguous, unhealthy, forei
         assert.equal((await h.run()).turnSent,false,String(change));assert.deepEqual(h.moves,[]);
     }
 });
+
+test('use the separate warning to aim when the overlapping pair agrees', () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+    const fragments = [{"x":1447.5,"y":636.5,"width":17,"height":9,"rectangularity":0.41015625},{"x":1466,"y":545.5,"width":14,"height":9,"rectangularity":0.028846153846153848},{"x":1445.5,"y":627,"width":11,"height":8,"rectangularity":0.38571428571428573},{"x":1462.5,"y":529,"width":5,"height":8,"rectangularity":0.19642857142857142},{"x":1466.5,"y":540,"width":5,"height":4,"rectangularity":0.3333333333333333},{"x":1462,"y":552.5,"width":2,"height":3,"rectangularity":0.5},{"x":1460,"y":542.5,"width":6,"height":3,"rectangularity":0.3}];
+    const pink = new Map([[540,[{"width":16,"height":11,"x":16,"y":18,"area":75.5},{"width":26,"height":29,"x":22,"y":9,"area":202}]],[632,[{"width":34,"height":37,"x":13,"y":6,"area":554}]]]);
+    const silhouette = [[29,6],[24,12],[26,11],[26,14],[15,18],[19,22],[13,26],[20,34],[18,36],[16,34],[17,42],[25,37],[43,33],[38,28],[46,25],[33,13]];
+
+    function read(points, change = x => x) {
+        return ctx.actOneWarningsAgree(fragments, (origin, parts) => {
+            const shapes = pink.get(origin.y);
+            return ctx.actOneJoinedWarning(parts, origin, shapes) ||
+                change(ctx.actOneOverlappingWarning(parts, origin, shapes, () => points));
+        });
+    }
+
+    const agreed = read(silhouette);
+    assert.equal(agreed.arrow.side, 'right');
+    assert.equal(agreed.readings.length, 2);
+    assert.equal(read(silhouette.map(([x,y]) => [57-x,y])), null);
+    assert.equal(read(silhouette, warning => ({...warning, side:'left'})), null);
+    assert.equal(read([]), null);
+});

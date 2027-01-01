@@ -5611,9 +5611,15 @@ function createActOneAdapter(sessionId,options) {
                 var terrainReads=0,glowReads=0;
                 var sunsetReads=0;
                 // Measured on the final approach, looking back toward Mondstadt.
-                var facingCity=position&&position.map==='Teyvat'&&
-                    [position.x,position.y,position.cameraAngle].every(Number.isFinite)&&
-                    Math.hypot(position.x+1186.6,position.y-2206.6)<=16&&Math.abs(position.cameraAngle-196)<=12;
+                // The red tips of Mondstadt's roofs are visible from the
+                // low bend on the east road, as well as from the bridge.
+                // Either viewpoint permits a color check on the suspect pixels.
+                var facingCity = position && position.map === 'Teyvat' &&
+                    [position.x, position.y, position.cameraAngle].every(Number.isFinite) && (
+                        (Math.hypot(position.x + 1186.6, position.y - 2206.6) <= 16 &&
+                            Math.abs(position.cameraAngle - 196) <= 12) ||
+                        (Math.hypot(position.x + 1229.5, position.y - 2065.5) <= 6 &&
+                            Math.abs(position.cameraAngle - 178.5) <= 5));
                 // Only the city waypoint, fountain and guild corridor share this roof palette.
                 var cityStreet=position&&position.map==='Teyvat'&&Number.isFinite(position.x)&&Number.isFinite(position.y)&&
                     position.x>=-919&&position.x<=-863&&Math.abs(position.y-position.x-3149)<=9;

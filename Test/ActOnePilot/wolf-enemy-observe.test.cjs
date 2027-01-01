@@ -1318,3 +1318,51 @@ test('on the walk back, identify the sloping ridge but keep the scan ambiguous',
         }
     }
 });
+
+// Kaeya stopped on the way back from the archer's camp. BetterGI saw
+// a possible health bar on the tip of this tower. Keep the original
+// 37 by 19 pixels, including the six rows of sky above and below it.
+test('Kaeya recognizes Mondstadt’s spires from the east road', async () => {
+    const tower = {
+        x: 1559, y: 149, width: 5, height: 7, area: 6,
+        rgb: 'eNqFlQlT20YUgP9rB2klr3bXOoxtSNMySZpprgHihBtMOMptfOH0x7QcNrbB5iinL2n7diU5EHrMfLOzluz36R0r81KC' +
+        '74UU44JCSH7wCbHemn39htymaK9gesUYL8IPk4JSuCkmv20EQw+uDElLghcSMn5IblCQBWKCnM+gl3E66ehFInL1C+5m' +
+        'om7e9vYGg0ctxWXMoUcWf7MX6uCub8nFg+CBKMZ3Aech3m6st27dTdFmUjt/qbeWWXfX8koxqUv+D/3coUQ5mYIfNuvw' +
+        'nCOT8i02zwKOJ4HUbt4ZDQedPdNuU6S9YbpfY56oz9P4/6ITVYKwlgAi5yyJlOZsnncEBdsr2G7eaaXY1TBuEPXMQtcj' +
+        'uLUU7f3uBLqiX9KEqBi4viYCYzH56GFyfYUkD9iCAuDIFbDcvNXNWtfvyZmjNZjaZOqZje5maa/keIVB0Y6CHLNiIhie' +
+        'p9n5MyksJs9LxMaC4IKixfdssUrcrNXejF6+xg2GGkw5JUpdU65TpJuDW44HJepPrz/VfrKBTrpglmDNy4wK5j8gRGL1' +
+        'Sk5327qfY5cjkSZDJ0yp6Ur1B+XybaS1zroZ04UWZ8LW+93PxzhkHRwTWOPBAP+XLth4Jbu9Zt58IOfD+glFNapUI0pt' +
+        'QLl4od/NGZ3tqLtr8m2L71g8I/EnAaSFWCjq6x4r/Kr2P+ZML2+6JfN+kV0+x6eOXqXomCg1rJzoyvkwuhmNtDeZm43y' +
+        'rZCdkF3ZmuLgN5fonWxZ1hR3M9EQ1sfLsF6G3U4azbheN8GlVohahd4ZA42YevlKb60Qd5vxjT5UrOuMb/tGWxpDXcYU' +
+        'wK3NqPiOgPbxNqi7RjtL5OoDrptalaGK1B1TpUYH6lG1+Uy7nzN6a4T/RkMIX6V81TcykQhMeFDPuLDAw6wxvkL5F8oX' +
+        'CU8TvhDgLZDuDLkbNS5GIrUoOqZqmahlqlSgfWygaqinjnb7EXcXDO+LwZcIX5asEBFtVT4z1ArOWjEezCc8xrIUgWWO' +
+        '8FnCZwifDnCnSSdlXL2KNJJ6haIyVY8kYCwzpWKodUu7fhtpT2IXjGmDLxpceEP1KuFbTLw9+ro05fNUiMAyRfik8QDi' +
+        'ThitUXz+XK856IiACAGHVJXAFXRsadC+u3HcnSXunMEXME9jvigBLxihpBlbuuTZhyymwvgTks/BxvtsdMfxza+R06RW' +
+        'MdEhAYTogCIfMFYsrfmTDgl2JrA7jbkwGryfJug2ouI8lvzTl4CY3ifMPxkCEIm9+AgX3RRuvYv89UKvxtAhQwcEUAV9' +
+        'HUNlSztJ6pcv9fZYpDeB+YzB56VxUQK6LVMc/L3wnxSCpwK8Bxv3I+6N49vXOrz8KzY6YOo+QftE/ROgSAB2ho4sdBzX' +
+        'mj/rt+9xB34FhZoFo5y3tOwgnMQsnD75ZoY3QOp7Xd/VHcOQWj2Ojkx1n0qRof7xQAfrQRSVHXT6o379BrfGMCToTRti' +
+        'EhZEK3uzRnuedleYu8O8LXE0/gbuv5mB'
+    };
+    function see(change) {
+        return duskScan([tower], o => {
+            o.map = {x: -1229.52, y: 2065.50};
+            o.bearing = 178.5;
+            if (change) change(o);
+        });
+    }
+
+    const clear = await see();
+    assert.equal(clear.rawCandidates.length, 1);
+    assert.equal(clear.sunsetScenery.length, 1);
+    assert.equal(clear.fieldCandidates.length, 0);
+
+    for (const change of [
+        o => o.map.y += 7,
+        o => o.bearing -= 6,
+        o => o.terrainTiles[0].rgb = Buffer.alloc(703 * 3).fill(Buffer.from([255, 80, 80]))
+    ]) {
+        const unknown = await see(change);
+        assert.equal(unknown.sunsetScenery?.length || 0, 0);
+        assert.equal(unknown.fieldCandidates.length, 1);
+    }
+});

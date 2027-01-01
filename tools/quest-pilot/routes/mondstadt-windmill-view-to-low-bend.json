@@ -1,0 +1,22 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1229.5234375,
+    "y": 2065.5009765625,
+    "radius": 6
+  },
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1220.5,
+      "y": 2065.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1197.5,
+      "y": 2067.5
+    }
+  ],
+  "provenance": "Rejoin the return walk at the spot on the east road overlooking Mondstadt's roofs and windmills."
+}

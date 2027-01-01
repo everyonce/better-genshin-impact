@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const acquisition = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-combat-acquisition.js');
+const bgi = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js');
 const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
 const {req, poses} = require('./fixtures/east-road-shield.json');
 
@@ -153,4 +154,109 @@ test('keeps Kaeya’s centering tolerance and turn limit', async () => {
 test('keeps the usual turn for more distant locations or extra enemies', async () => {
     assert.deepEqual(await aimAt(1211.5, {east: false}), [113]);
     assert.deepEqual(await aimAt(1211.5, {count: 2}), [113]);
+});
+
+// After the shield kill, Kaeya faced 145 degrees and the indicator was at
+// (508, 697.5). The original 18-degree turn left it at (472, 612).
+// Simulate a warning from a specified bearing so both pan directions and
+// north wraparound exercise the same camera search.
+function search({facing = 145, heading = 23, change = () => {}} = {}) {
+    const initial = scene(poses[1]);
+    initial.hud.health.current = 3981;
+    const turns = [], before = initial.timestamp;
+    const request = {...req, createdAt: before - 100};
+    let view = initial, time = before;
+    const wrap = a => (a + 540) % 360 - 180;
+    function reproject(o, yaw) {
+        o.map.cameraAngle = (yaw + 360) % 360;
+        const relative = wrap(heading - yaw);
+        if (Math.abs(relative) < 25) {
+            delete o.hud.hostileDirectionArrow;
+            o.hud.enemyBars = [{x: 960, y: 490}];
+        } else {
+            const radians = relative * Math.PI / 180;
+            o.hud.enemyBars = [];
+            o.hud.hostileDirectionArrow = {side: relative < 0 ? 'left' : 'right',
+                x: 960 + 512 * Math.sin(radians), y: 540 - 288 * Math.cos(radians)};
+        }
+    }
+    reproject(initial, facing);
+    const source = structuredClone(initial);
+    source.frameId--;
+    source.timestamp -= 200;
+    source.hud.captureStamp.frameId--;
+    source.hud.captureStamp.capturedAt -= 200;
+    const api = {
+        checkStop: () => {}, ready: () => {}, now: () => time,
+        direction: o => o.hud.hostileDirectionArrow?.side,
+        original: rows => rows[0].text === poses[1].account.text,
+        isCurrent: o => view === o,
+        turn: async (o, dx) => {
+            assert.equal(o, view);
+            turns.push(dx);
+            view = structuredClone(o);
+            reproject(view, view.map.cameraAngle + dx / 10);
+            time += 620;
+            view.frameId++;
+            view.timestamp = time;
+            view.hud.captureStamp.frameId = view.frameId;
+            view.hud.captureStamp.capturedAt = time - 200;
+            change(view, turns);
+        },
+        observe: async () => view
+    };
+    const run = () => bgi.faceEastRoadEnemy(source, initial, request, api);
+    return {source, initial, api, request, turns, run};
+}
+
+for (const [facing, heading, pans] of [
+    [145, 23, [-600, -600]],
+    [0, 110, [600, 500]],
+    [359, 26, [270]],
+    [0, 179, [600, 600, 590]]
+]) {
+    test(`finds the enemy at ${heading} degrees from ${facing} degrees`, async () => {
+        const {run, turns} = search({facing, heading});
+        assert.equal((await run()).viewChanged, true);
+        assert.deepEqual(turns, pans);
+    });
+}
+
+for (const [what, change] of Object.entries({
+    'health loss': o => o.hud.health.current--,
+    'a different avatar': o => o.hud.health.max++,
+    'player movement': o => o.map.x += 2,
+    'a lost pan': o => o.map.cameraAngle += 40,
+    'wrong account': o => o.ocr[0].text = 'UID 700000005',
+    'an old image': o => o.hud.captureStamp.capturedAt -= 2000,
+    'an interact prompt': o => o.hud.interact = true,
+    'a visible enemy': o => o.hud.enemyBars.push({x: 1540}),
+    'a lost marker': o => delete o.hud.hostileDirectionArrow,
+    'a reversed marker': o => o.hud.hostileDirectionArrow.side = 'right'
+})) {
+    test('ends this search after ' + what, async () => {
+        const {run, turns} = search({change});
+        await run();
+        assert.deepEqual(turns, [-600]);
+    });
+}
+
+test('won’t start another pan on a stop, a replaced view, or an expired request', async () => {
+    const {api, run, request, turns} = search();
+    api.checkStop = () => { throw Error('stop'); };
+    await assert.rejects(run(), /stop/);
+    api.checkStop = () => {};
+    api.isCurrent = () => false;
+    await run();
+    api.isCurrent = () => true;
+    request.deadlineMs = 100;
+    await run();
+    assert.deepEqual(turns, []);
+});
+
+test('other locations keep their existing search', async () => {
+    const {source, run, turns} = search();
+    source.map.y -= 18;
+    assert.equal(await run(), null);
+    assert.deepEqual(turns, []);
 });

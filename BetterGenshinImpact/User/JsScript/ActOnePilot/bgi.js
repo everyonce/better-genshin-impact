@@ -977,6 +977,88 @@ function actOneFieldDirectionPixels(source,initial,side){
     }
     return side==='right'?200:-200;
 }
+
+// Enemy warning markers travel around an ellipse centered on the screen.
+// Dividing by its horizontal and vertical radii gives a bearing relative to
+// the camera. At the east bend, two sightings 18 degrees apart put the
+// remaining enemy's compass bearing within one degree of each other.
+function actOneEastRoadWarning(view) {
+    var p = view?.map, h = view?.hud, arrow = h?.hostileDirectionArrow;
+    if (!arrow || p?.map !== 'Teyvat' || !Number.isFinite(p.cameraAngle) ||
+        !(Math.hypot(p.x + 1291, p.y - 2098) <= 12) || h.interact || h.aerialBossVisible) return null;
+
+    var right = (arrow.x - 960) / 512, ahead = (540 - arrow.y) / 288;
+    if (!(Math.abs(Math.hypot(right, ahead) - 1) <= .10) ||
+        arrow.side !== (right < 0 ? 'left' : 'right')) return null;
+    var relative = Math.atan2(right, ahead) * 180 / Math.PI;
+    return {relative: relative, heading: p.cameraAngle + relative};
+}
+
+// One camera search consumes one persisted search receipt even if the enemy
+// is behind us. Stop when the enemy enters the view, the marker stops
+// converging, or there is no time left to verify the next pan.
+async function actOneFaceEastRoadEnemy(source, initial, request, api) {
+    var first = actOneEastRoadWarning(source);
+    if (!first) return null;
+    var side = source.hud.hostileDirectionArrow.side;
+    var warning = actOneEastRoadWarning(initial);
+    var diff = (a, b) => ((a - b) % 360 + 540) % 360 - 180;
+
+    function sameWarning(view, mark) {
+        return mark && Math.abs(diff(mark.heading, first.heading)) <= 10 &&
+            source.hud.health.max === view.hud.health.max &&
+            Math.hypot(view.map.x - source.map.x, view.map.y - source.map.y) <= 1.5;
+    }
+    if (!sameWarning(initial, warning) ||
+        Math.abs(diff(initial.map.cameraAngle, source.map.cameraAngle)) > 4) return null;
+
+    var deadline = request.createdAt + Math.min(request.deadlineMs ?? 6000, 6000);
+    var view = initial, result;
+    for (var n = 0; n < 3 && sameWarning(view, warning); n++) {
+        api.checkStop();
+        api.ready();
+        var now = api.now();
+        if (!(request.createdAt <= now && now + 700 < deadline && api.isCurrent(view)) ||
+            api.direction(view, now) !== side || view.hud.health.current !== initial.hud.health.current) break;
+
+        // This session moves about one degree per ten mouse counts. A
+        // 600-count pan leaves room to measure its direction at wraparound.
+        var dx = Math.max(-600, Math.min(600, Math.round(warning.relative * 10)));
+        if (Math.abs(dx) < 50) break;
+        await api.turn(view, dx, now);
+        api.checkStop();
+        var after = await api.observe();
+        var change = diff(after?.map?.cameraAngle, view.map.cameraAngle);
+        var changed = actOneFieldPanObserved(view, after, request, now, api.now(), api.original) &&
+            after.frameId === view.frameId + 1 && dx * change > 0 && Math.abs(change - dx / 10) <= 12;
+        result = {
+            status: 'completed', turnSent: true, viewChanged: changed,
+            sourceFrameId: initial.frameId, frameId: after?.frameId,
+            capturedAt: after?.hud?.captureStamp?.capturedAt,
+            side: side, dx: result?.dx ?? dx, turns: n + 1
+        };
+        if (!changed || after.hud.enemyBars?.length) break;
+
+        var next = actOneEastRoadWarning(after);
+        if (!next || Math.abs(next.relative) >= Math.abs(warning.relative) - 4) break;
+        view = after;
+        warning = next;
+    }
+    return result ?? {status: 'completed', turnSent: false};
+}
+
+// Verify the effect of a single pan before planning from its new image.
+function actOneFieldPanObserved(initial,o,request,started,now,original = actTwoOriginalAccount){
+    var h=o&&o.hud,p=o&&o.map,stamp=h&&h.captureStamp;
+    var angle=p&&Math.abs((p.cameraAngle-initial.map.cameraAngle+540)%360-180);
+    return !!(o&&o.session===request.session&&o.frameId>initial.frameId&&!o.fastSample&&!o.mapPositionInherited&&
+        original(o.ocr)&&h&&h.world===true&&h.groundControls===true&&!h.climbing&&!h.swimming&&!h.loading&&
+        !h.unknownHud&&!h.lowHealth&&!h.bigMap&&!h.journal&&!h.choice&&!h.dialogueReady&&!h.tutorialStep&&!h.auto&&
+        h.health&&h.health.max===initial.hud.health.max&&h.health.current>=h.health.max*.85&&h.health.current<=h.health.max&&
+        p&&p.map==='Teyvat'&&Number.isFinite(angle)&&angle>=4&&angle<=90&&Math.hypot(p.x-initial.map.x,p.y-initial.map.y)<=3&&
+        stamp&&stamp.session===request.session&&stamp.frameId===o.frameId&&stamp.source==='game-capture-start'&&
+        started<stamp.capturedAt&&stamp.capturedAt<=o.timestamp&&o.timestamp<=now&&now-stamp.capturedAt<=1000);
+}
 // A post-defeat turn separately requires a recent, measured XP result.
 function actOneCombatSearchSide(o,request,receipt,before,reward,now){
     var side=actOneFieldArrowSide(o,request,now);
@@ -5839,6 +5921,19 @@ function createActOneAdapter(sessionId,options) {
             lastObservation&&o.frameId===lastObservation.frameId&&o.timestamp===lastObservation.timestamp&&
             Number.isInteger(o.frameId)&&Number.isFinite(Number(o.timestamp))&&Date.now()>=Number(o.timestamp)&&Date.now()-o.timestamp<=1000);
     }
+    // Called only after saving the first-contact or combat-reward receipt.
+    function followEastRoadWarning(source, initial, observe, direction, event) {
+        return actOneFaceEastRoadEnemy(source, initial, request, {
+            direction: direction, now: Date.now, checkStop: checkStop, ready: ready, observe: observe,
+            isCurrent: view => view === lastObservation,
+            turn: async (view, dx, startedAt) => {
+                events.push({...event, frameId: view.frameId, dx: dx, startedAt: startedAt});
+                moveMouseBy(dx, 0);
+                await sleep(250);
+            }
+        });
+    }
+
     return {
         inventoryUiOnlyV1: function () {return inventoryUiOnly;},
         // A new waypoint or a terminal return revokes every context published for the previous one.
@@ -6341,18 +6436,15 @@ function createActOneAdapter(sessionId,options) {
             checkStop();ready();
             if(!file.writeTextSync(used,JSON.stringify({id:request.id,frameId:initial.frameId,side:side}))||!file.isExists(used))
                 throw new Error('Could not retain the first-contact camera turn');
+            var search = await followEastRoadWarning(source, initial, observe,
+                (view, at) => actOneFieldArrowSide(view, request, at),
+                {type: 'fieldEntryDirectionTurn'});
+            if (search) return search;
             var dx=actOneFieldDirectionPixels(source,initial,side),started=Date.now();
             events.push({type:'fieldEntryDirectionTurn',frameId:initial.frameId,dx:dx,startedAt:started});
             moveMouseBy(dx,0);await sleep(250);
-            var o=await observe(),h=o&&o.hud,p=o&&o.map,stamp=h&&h.captureStamp;
-            var angle=p&&Math.abs((p.cameraAngle-initial.map.cameraAngle+540)%360-180);
-            var changed=!!(o&&o.session===request.session&&o.frameId>initial.frameId&&!o.fastSample&&!o.mapPositionInherited&&
-                actTwoOriginalAccount(o.ocr)&&h&&h.world===true&&h.groundControls===true&&!h.climbing&&!h.swimming&&!h.loading&&
-                !h.unknownHud&&!h.lowHealth&&!h.bigMap&&!h.journal&&!h.choice&&!h.dialogueReady&&!h.tutorialStep&&!h.auto&&
-                h.health&&h.health.max===initial.hud.health.max&&h.health.current>=h.health.max*.85&&h.health.current<=h.health.max&&
-                p&&p.map==='Teyvat'&&Number.isFinite(angle)&&angle>=4&&angle<=90&&Math.hypot(p.x-initial.map.x,p.y-initial.map.y)<=3&&
-                stamp&&stamp.session===request.session&&stamp.frameId===o.frameId&&stamp.source==='game-capture-start'&&
-                started<stamp.capturedAt&&stamp.capturedAt<=o.timestamp&&o.timestamp<=Date.now()&&Date.now()-stamp.capturedAt<=1000);
+            var o=await observe(),stamp=o&&o.hud&&o.hud.captureStamp;
+            var changed=actOneFieldPanObserved(initial,o,request,started,Date.now());
             return {status:'completed',turnSent:true,viewChanged:changed,sourceFrameId:initial.frameId,frameId:o.frameId,
                 capturedAt:stamp&&stamp.capturedAt,side:side,dx:dx};
         },
@@ -6374,6 +6466,10 @@ function createActOneAdapter(sessionId,options) {
             // Mark before turning so a refresh or interrupted acknowledgement cannot rotate twice.
             if(!file.writeTextSync(used,JSON.stringify({requestId:request.id,frameId:initial.frameId,rewardFrameId:rf,side:side}))||!file.isExists(used))
                 throw new Error('Could not retain the one-use direction receipt');
+            var search = await followEastRoadWarning(source, initial, observe,
+                (view, at) => actOneCombatSearchSide(view, request, receipt, before, award, at),
+                {type: 'fieldCombatDirectionTurn', combatRequestId: id});
+            if (search) return search;
             var dx=actOneFieldDirectionPixels(source,initial,side);
             events.push({type:'fieldCombatDirectionTurn',combatRequestId:id,frameId:initial.frameId,dx:dx,startedAt:Date.now()});
             moveMouseBy(dx,0);await sleep(250);var after=await observe();
@@ -12751,4 +12847,5 @@ if(typeof module!=='undefined'&&module.exports)module.exports.campLevelLabel=act
 if(typeof module!=='undefined'&&module.exports){
     module.exports.readTargetArrow=actOneReadTargetArrow;
     module.exports.separateMarkedBar=actOneSeparateMarkedBar;
+    module.exports.faceEastRoadEnemy=actOneFaceEastRoadEnemy;
 }

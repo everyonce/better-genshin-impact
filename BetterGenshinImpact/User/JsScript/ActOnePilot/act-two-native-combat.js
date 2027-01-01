@@ -187,7 +187,16 @@
   const walked = Math.hypot(view.map.x - before.map.x, view.map.y - before.map.y);
   const turning = last.dx !== 0;
   if (view.session !== before.session || view.frameId !== before.frameId + 1 ||
-      !(elapsed > 0 && elapsed <= 1200 && walked <= (turning ? .5 : 2))) return null;
+      !(elapsed > 0 && elapsed <= 1200 && walked <= (turning ? .5 : 2.5))) return null;
+
+  if (!turning && walked > .5) {
+   // A 400 ms step here covered up to 2.2 map units. Only associate
+   // targets over that distance when we actually moved forward.
+   const facing = before.map.cameraAngle * Math.PI / 180;
+   const forward = -Math.cos(facing) * (view.map.x - before.map.x) -
+     Math.sin(facing) * (view.map.y - before.map.y);
+   if (!(forward >= .94 * walked)) return null;
+  }
 
   // At this camera zoom, a target about 30 degrees to the side was
   // 420 pixels from center. Its bearing held to within two degrees

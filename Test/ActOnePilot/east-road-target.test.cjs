@@ -460,18 +460,20 @@ test('keep walking toward the same hilichurl as Kaeya turns', async () => {
     // Measurements during the caster's tornado. One pixel of bar height
     // swapped the left and right enemies' ranks after every pan.
     const recorded = [
-        [7,191.5,[1401.5,514,65,4,0.99]],
-        [8,210,[1129.5,503,17,4,0.896]],
-        [9,227,[1429.5,448.5,67,5,0.983],[824,494,62,4,0.984]],
-        [10,246,[571.5,501.5,65,5,0.969],[1133,451,62,4,0.986]],
-        [11,232,[1370,446.5,66,5,0.973],[778,496,62,4,0.986]],
-        [12,247,[542,505,66,6,0.968],[1146,447.5,64,3,0.964]]
+        [7,191.5,[-1489.89,2181.81],[1401.5,514,65,4,0.99]],
+        [8,210,[-1489.89,2181.81],[1129.5,503,17,4,0.896]],
+        [9,227,[-1489.82,2182.8],[1429.5,448.5,67,5,0.983],[824,494,62,4,0.984]],
+        [10,246,[-1489.83,2182.8],[571.5,501.5,65,5,0.969],[1133,451,62,4,0.986]],
+        [11,232,[-1489.81,2182.8],[1370,446.5,66,5,0.973],[778,496,62,4,0.986]],
+        [12,247,[-1489.83,2182.8],[542,505,66,6,0.968],[1146,447.5,64,3,0.964]],
+        [477,251.5,[-1488.48,2173.61],[853,581,16,4,0.933]],
+        [478,251.5,[-1487.82,2175.58],[870,567.5,42,3,0.982],[1341,541,66,4,0.979]]
     ];
 
-    function view([frameId, cameraAngle, ...bars]) {
+    function view([frameId, cameraAngle, [x, y], ...bars]) {
         const session = 'wind';
         return {
-            session, frameId, map:{map:'Teyvat', x:-1490, y:2183, cameraAngle},
+            session, frameId, map:{map:'Teyvat', x, y, cameraAngle},
             hud:{
                 captureStamp:{session, frameId, capturedAt:450*frameId, source:'game-capture-start'},
                 enemyBars:bars.map(([x,y,width,height,rectangularity]) => ({x,y,width,height,rectangularity}))
@@ -500,6 +502,14 @@ test('keep walking toward the same hilichurl as Kaeya turns', async () => {
     assert.deepEqual(await approach(9), [200, 'approach']);
     assert.deepEqual(await approach(10), [-175, -82]);
     assert.deepEqual(await approach(11), [185, 84]);
+
+    assert.deepEqual(await approach(477), ['approach', 'approach']);
+    const [, , [x,y]] = recorded.find(row => row[0] === 477);
+    for (const [dx,dy] of [[-2,.6], [1,3]]) {
+        // A shove sideways or movement well beyond one step.
+        const moved = o => Object.assign(o.map, {x:x+dx, y:y+dy});
+        assert.deepEqual(await approach(477, moved), ['approach', 171]);
+    }
 
     for (const change of [
         v => v.hud.captureStamp.capturedAt += 1200,

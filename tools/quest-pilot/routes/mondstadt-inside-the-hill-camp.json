@@ -2,12 +2,16 @@
   "objective": "Explore for Adventure Rank",
   "startNear": {
     "map": "Teyvat",
-    "x": -1485.99,
-    "y": 2178.43,
+    "x": -1487.42,
+    "y": 2185.23,
     "radius": 6
   },
   "provenance": "Resume in the fight just inside the fence.",
   "waypoints": [
-    {"map": "Teyvat", "x": -1478.27, "y": 2195.04}
+    {
+      "map": "Teyvat",
+      "x": -1478.27,
+      "y": 2195.04
+    }
   ]
 }

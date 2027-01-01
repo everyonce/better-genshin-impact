@@ -190,9 +190,10 @@ function search({facing = 145, heading = 23, change = () => {}} = {}) {
         checkStop: () => {}, ready: () => {}, now: () => time,
         direction: o => o.hud.hostileDirectionArrow?.side,
         original: rows => rows[0].text === poses[1].account.text,
-        isCurrent: o => view === o,
+        isCurrent: o => bgi.sameLiveCapture(o, view, request.session),
         turn: async (o, dx) => {
-            assert.equal(o, view);
+            assert.deepEqual(o, view);
+            assert.notEqual(o, view);
             turns.push(dx);
             view = structuredClone(o);
             reproject(view, view.map.cameraAngle + dx / 10);
@@ -203,9 +204,9 @@ function search({facing = 145, heading = 23, change = () => {}} = {}) {
             view.hud.captureStamp.capturedAt = time - 200;
             change(view, turns);
         },
-        observe: async () => view
+        observe: async () => structuredClone(view)
     };
-    const run = () => bgi.faceEastRoadEnemy(source, initial, request, api);
+    const run = () => bgi.faceEastRoadEnemy(source, structuredClone(initial), request, api);
     return {source, initial, api, request, turns, run};
 }
 
@@ -259,4 +260,23 @@ test('other locations keep their existing search', async () => {
     source.map.y -= 18;
     assert.equal(await run(), null);
     assert.deepEqual(turns, []);
+});
+
+test('the live and mission copies must describe one camera capture', () => {
+    const live = scene(poses[2]);
+    for (const change of [
+        o => o.timestamp++,
+        o => o.frameId++,
+        o => o.session = 'another session',
+        o => o.hud.captureStamp.capturedAt++,
+        o => o.hud.captureStamp.frameId--,
+        o => o.hud.captureStamp.session = 'other',
+        o => o.hud.captureStamp.source = 'file',
+        o => delete o.hud.captureStamp
+    ]) {
+        const copy = structuredClone(live);
+        assert.equal(bgi.sameLiveCapture(copy, live, req.session), true);
+        change(copy);
+        assert.equal(bgi.sameLiveCapture(copy, live, req.session), false);
+    }
 });

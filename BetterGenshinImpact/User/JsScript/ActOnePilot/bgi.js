@@ -969,6 +969,18 @@ function actOneFieldArrowSide(o,request,now){
 }
 // Only the surveyed firing lane may expand a one-use arrow turn. Other
 // locations and unsupported party layouts retain the normal camera search.
+// The engine gives the mission an immutable copy of the captured image's
+// measurements. Compare capture identity across that boundary.
+function actOneSameLiveCapture(view, live, session) {
+    var a = view?.hud?.captureStamp, b = live?.hud?.captureStamp;
+    return !!(a && b && typeof session === 'string' && session &&
+        view.session === session && live.session === session && a.session === session && b.session === session &&
+        Number.isInteger(view.frameId) && live.frameId === view.frameId && a.frameId === view.frameId && b.frameId === view.frameId &&
+        Number.isFinite(view.timestamp) && view.timestamp === live.timestamp &&
+        a.source === 'game-capture-start' && b.source === a.source &&
+        Number.isFinite(a.capturedAt) && a.capturedAt <= view.timestamp && a.capturedAt === b.capturedAt);
+}
+
 function actOneFieldDirectionPixels(source,initial,side){
     if(file.isExists('gate-tower-combat.js')){
         var tower=eval(file.readTextSync('gate-tower-combat.js')+'\nGateTowerCombat;');
@@ -5925,7 +5937,7 @@ function createActOneAdapter(sessionId,options) {
     function followEastRoadWarning(source, initial, observe, direction, event) {
         return actOneFaceEastRoadEnemy(source, initial, request, {
             direction: direction, now: Date.now, checkStop: checkStop, ready: ready, observe: observe,
-            isCurrent: view => view === lastObservation,
+            isCurrent: view => actOneSameLiveCapture(view, lastObservation, request.session),
             turn: async (view, dx, startedAt) => {
                 events.push({...event, frameId: view.frameId, dx: dx, startedAt: startedAt});
                 moveMouseBy(dx, 0);
@@ -6546,7 +6558,7 @@ function createActOneAdapter(sessionId,options) {
                                 checkStop();
                                 ready();
                                 var at = Date.now();
-                                if (lastObservation !== view || at < view.timestamp || at - view.timestamp > 1000 ||
+                                if (!actOneSameLiveCapture(view, lastObservation, request.session) || at < view.timestamp || at - view.timestamp > 1000 ||
                                     at - view.hud.captureStamp.capturedAt > 2000 || at + 2000 >= request.createdAt + request.deadlineMs)
                                     throw Error('The combat view changed before raising the camera');
                                 events.push({type: 'raiseViewToEnemy', frameId: view.frameId, startedAt: at, dy: -240});
@@ -12847,5 +12859,6 @@ if(typeof module!=='undefined'&&module.exports)module.exports.campLevelLabel=act
 if(typeof module!=='undefined'&&module.exports){
     module.exports.readTargetArrow=actOneReadTargetArrow;
     module.exports.separateMarkedBar=actOneSeparateMarkedBar;
+    module.exports.sameLiveCapture=actOneSameLiveCapture;
     module.exports.faceEastRoadEnemy=actOneFaceEastRoadEnemy;
 }

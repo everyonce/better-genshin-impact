@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const acquisition = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-combat-acquisition.js');
 const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
 const {req, poses} = require('./fixtures/east-road-shield.json');
 
@@ -112,4 +113,44 @@ test('stop and deadline each prevent the extra look', async () => {
     assert.equal(await next.run(), null);
     assert.equal(next.frames.length, 2);
     assert.equal(next.inputs.length, 0);
+});
+
+// Feed the last recorded turn's pose and a following centered view through
+// the real fight. The second image represents success, not a physics model.
+async function aimAt(x, {east = true, stuck = false, count = 1} = {}) {
+    const first = scene(poses[2]);
+    if (!east) first.map.x += 20;
+    const bar = {...first.hud.enemyBars[0], x, y: 354, width: 85, height: 8};
+    first.hud.enemyBars = Array.from({length: count}, () => ({...bar}));
+    const turns = [];
+    let frameId = first.frameId;
+    function approach() {
+        return native.approachFieldTarget(first, {
+            pack: true, encounterDeadline: 35000, now: () => first.timestamp,
+            eligible: () => true, checkStop: () => {}, sleep: async () => {},
+            cameraDelta: acquisition.cameraDelta,
+            turn: async dx => turns.push(dx),
+            forward: async () => assert.fail('An in-range target required a forward step'),
+            observe: async () => ({...first, frameId: ++frameId,
+                hud: {...first.hud, enemyBars: [{...bar, x: stuck ? x : 960}]}})
+        });
+    }
+    if (stuck) await assert.rejects(approach(), /outside the central view/);
+    else await approach();
+    return turns;
+}
+
+test('turns far enough to center the close enemy on either side', async () => {
+    assert.deepEqual(await aimAt(1211.5), [200]);
+    assert.deepEqual(await aimAt(708.5), [-200]);
+});
+
+test('keeps Kaeya’s centering tolerance and turn limit', async () => {
+    assert.deepEqual(await aimAt(1140), []);
+    assert.deepEqual(await aimAt(1274, {stuck: true}), [200, 200, 200, 200]);
+});
+
+test('keeps the usual turn for more distant locations or extra enemies', async () => {
+    assert.deepEqual(await aimAt(1211.5, {east: false}), [113]);
+    assert.deepEqual(await aimAt(1211.5, {count: 2}), [113]);
 });

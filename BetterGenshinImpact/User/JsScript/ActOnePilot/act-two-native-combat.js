@@ -345,6 +345,18 @@
  }
  // Face the measured field target and approach in short steps. Rendered bar height and screen
  // position set the walking budget; the remaining red width measures health, never range.
+ // The usual aiming gain barely pans across a nearby moving enemy in a
+ // steep overhead view. At the east bend the last two turns moved the bar
+ // about one screen pixel per three mouse counts. Use one count per pixel
+ // for these close targets, keeping the usual deadband and maximum turn.
+ function eastRoadMeleeTurn(view, bar, dx) {
+  if (dx && bar.width >= 75 && bar.width <= 100 && bar.height >= 5 && bar.height <= 8 &&
+      view.hud.enemyBars.length === 1 && view.map.map === 'Teyvat' &&
+      Math.hypot(view.map.x - eastRoadContact.x, view.map.y - eastRoadContact.y) <= 12)
+   return Math.max(-200, Math.min(200, Math.round(bar.x - 960)));
+  return dx;
+ }
+
  async function approachFieldTarget(initial,api){
   let current=initial,turns=api.approachBudget?api.approachBudget.turns:0,steps=api.approachBudget?api.approachBudget.steps:0;
   const started=api.now(),origin=api.origin||initial.map;
@@ -359,7 +371,8 @@
    // A club wielder can move into melee range while the camera turns toward the platform.
    if(api.closeTargets&&api.closeTargets(current).length)return current;
    if(api.towerCandidate&&api.towerCandidate(current))return current;
-   const bar=fieldTarget(current,api.pack,api.guardsAtFence?.(current)?.guards),dx=api.cameraDelta([bar]);
+   const bar=fieldTarget(current,api.pack,api.guardsAtFence?.(current)?.guards),usualTurn=api.cameraDelta([bar]);
+   const dx = routeApproach ? eastRoadMeleeTurn(current, bar, usualTurn) : usualTurn;
    // In the Temple capture a centered four-pixel bar at y=498 was within Kaeya's lunge;
    // the four-step approach ended at y=418 in a later capture and both swings missed.
    const inReach=(api.pack&&bar.damageTrail)||bar.height>=8||bar.y>=620||

@@ -1555,7 +1555,7 @@ function actOneMergeControlCropRows(fullRows, cropRows, x, y) {
 }
 // OCR sometimes misses both skill labels while leaving Mondstadt through the gate.
 // The two samples contain only the 19 x 19 interiors of E and Q from a walking
-// frame on SIREN. An exact match lets the patrol wait for another minimap reading.
+// frame on SIREN. Check both keys to distinguish walking from climbing or aiming.
 function actOneSeesSkillLabels(img) {
     function matches(key,x) {
         var cv=OpenCvSharp.OpenCvSharp,label,crop,bgr;
@@ -1576,6 +1576,26 @@ function actOneSeesSkillLabels(img) {
     } catch(e) {
         return false;
     }
+}
+
+// The enemy scan needs a living player on the map and visible ground controls.
+function hasGroundForEnemyScan(img,hud,rows,pos,hp,trackQuest,request) {
+    if(!(hud.world===true&&hud.climbing===false&&!hud.auto&&
+        !hud.dialogueReady&&!hud.choice&&!hud.journal&&!hud.bigMap&&!hud.tutorialStep&&!trackQuest&&
+        pos&&pos.map==='Teyvat'&&Number.isFinite(pos.x)&&Number.isFinite(pos.y)&&
+        hp&&Number.isInteger(hp.current)&&Number.isInteger(hp.max)&&hp.current>0&&hp.current<=hp.max))return false;
+    if(hud.groundControls===true)return true;
+
+    // A world nameplate can join E or Q in both OCR reads. On a mapped walk,
+    // compare both keys on this same image before scanning it for enemies.
+    if(hud.groundControls!==false || !request || request.mission!=='navigation' ||
+        request.objective!=='Explore for Adventure Rank' || request.requireMeasuredGround!==true ||
+        request.groundHandoff!=='world' || hud.swimming || hud.loading || hud.unknownHud ||
+        rows.some(function(r){return r.x>=1500 && r.y>=975 && /Space|\b[RX]\b/i.test(r.text);}) ||
+        !actOneSeesSkillLabels(img))return false;
+    hud.groundControls=true;
+    hud.groundControlSource='skill-labels';
+    return true;
 }
 
 function actOneGroundControlEvidence(rows) {
@@ -12140,10 +12160,7 @@ function createActOneAdapter(sessionId,options) {
                         session:session,frameId:frame,capturedAt:t0,reason:'not_recognized_overworld_ground',
                         candidateCount:null,acceptedCount:null};
                     hud.enemyBarObservation=groundEnemy;
-                    if(hud.world===true&&hud.groundControls===true&&hud.climbing===false&&!hud.auto&&
-                       !hud.dialogueReady&&!hud.choice&&!hud.journal&&!hud.bigMap&&!hud.tutorialStep&&!trackQuest&&
-                       pos&&pos.map==='Teyvat'&&Number.isFinite(pos.x)&&Number.isFinite(pos.y)&&
-                       hp&&Number.isInteger(hp.current)&&Number.isInteger(hp.max)&&hp.current>0&&hp.current<=hp.max){
+                    if(hasGroundForEnemyScan(img,hud,rows,pos,hp,trackQuest,request)){
                         try{
                             // Full-width same-image scan includes edge bars; existing level anchoring remains strict.
                             hud.enemyBars=readEnemyBars(img,rows,'any',true,true,pos);

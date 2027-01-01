@@ -31,6 +31,38 @@ public sealed class SkillLabelTests : IDisposable
     /// <summary>Release the script engine between cases.</summary>
     public void Dispose() => _engine.Dispose();
 
+    /// <summary>Swan's title touches both buttons as we walk past him in Mondstadt.</summary>
+    [Fact]
+    public void ScanForEnemiesWhenTheNpcTitleRunsIntoBothKeys()
+    {
+        using var frame = new ImageRegion(new Mat(1080, 1920, MatType.CV_8UC4, new Scalar(0, 0, 0, 255)), 0, 0);
+        _engine.AddHostObject("frame", frame);
+        _engine.Execute("""
+            var title = [{text:'E <KnightQ Favo', x:1682, y:1026}];
+            var walk = {mission:'navigation', objective:'Explore for Adventure Rank',
+                requireMeasuredGround:true, groundHandoff:'world'};
+            var position = {map:'Teyvat', x:12, y:34};
+            function shouldScan(changes, rows = title, map = position) {
+                var hud = {world:true, climbing:false, groundControls:false, ...changes};
+                return hasGroundForEnemyScan(frame, hud, rows, map, {current:1,max:1}, false, walk);
+            }
+            """);
+
+        Draw(frame.SrcMat, "e", 1690);
+        Assert.False((bool)_engine.Evaluate("shouldScan()"));
+        Draw(frame.SrcMat, "q", 1810);
+        Assert.True((bool)_engine.Evaluate("shouldScan()"));
+
+        Assert.False((bool)_engine.Evaluate("shouldScan({}, title, null)"));
+        Assert.False((bool)_engine.Evaluate("shouldScan({dialogueReady:true})"));
+        Assert.False((bool)_engine.Evaluate("shouldScan({climbing:true})"));
+        Assert.False((bool)_engine.Evaluate("shouldScan({}, [...title, {text:'Space', x:1650, y:1020}])"));
+
+        // When ordinary OCR succeeds, we can scan the image without loading either template.
+        _engine.Execute("actOneSeesSkillLabels = () => { throw Error('unexpected image match'); };");
+        Assert.True((bool)_engine.Evaluate("shouldScan({groundControls:true})"));
+    }
+
     /// <summary>Draw a sample on an otherwise unrelated scene.</summary>
     private static void Draw(Mat image, string letter, int x)
     {

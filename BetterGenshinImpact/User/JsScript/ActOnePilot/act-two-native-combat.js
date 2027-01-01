@@ -168,6 +168,46 @@
    throw Error('Could not confirm the enemy after raising the camera');
   return after;
  }
+
+ // These two areas have recorded camera calibration at this zoom.
+ function inSurveyedCamp(p) {
+  return p?.map === 'Teyvat' && (inEastRoadCamp(p) || atHillCamp(p));
+ }
+ // A one-pixel change can swap which of two enemies has the tallest
+ // bar. After turning or moving, look for the one we were approaching.
+ function approachedEnemy(last, view, bars, nearest) {
+  if (!last || bars.length < 2 || !atHillCamp(view.map)) return null;
+  const before = last.view;
+  const stamp = o => {
+   const s = o.hud.captureStamp;
+   return s?.source === 'game-capture-start' && s.frameId === o.frameId &&
+     s.session === o.session && Number.isFinite(s.capturedAt) ? s.capturedAt : NaN;
+  };
+  const elapsed = stamp(view) - stamp(before);
+  const walked = Math.hypot(view.map.x - before.map.x, view.map.y - before.map.y);
+  const turning = last.dx !== 0;
+  if (view.session !== before.session || view.frameId !== before.frameId + 1 ||
+      !(elapsed > 0 && elapsed <= 1200 && walked <= (turning ? .5 : 2))) return null;
+
+  // At this camera zoom, a target about 30 degrees to the side was
+  // 420 pixels from center. Its bearing held to within two degrees
+  // through the four recorded pans, even as the bar changed size.
+  const bearing = (v, b) => v.map.cameraAngle + Math.atan2(b.x - 960, 730) * 180 / Math.PI;
+  const angleDiff = (a, b) => ((a - b) % 360 + 540) % 360 - 180;
+  const yaw = angleDiff(view.map.cameraAngle, before.map.cameraAngle);
+  if (turning ? !(yaw / last.dx >= .06 && yaw / last.dx <= .14) : !(Math.abs(yaw) <= 5)) return null;
+
+  const aim = bearing(before, last.bar);
+  let found = null;
+  for (const bar of bars) {
+   if (Math.abs(angleDiff(bearing(view, bar), aim)) > 6 ||
+       Math.abs(bar.y - last.bar.y) > (turning ? 24 : 60)) continue;
+   if (found) return null;
+   found = bar;
+  }
+  // Give way to a much closer attacker.
+  return found && (nearest.height < 8 || nearest.height <= found.height + 2) ? found : null;
+ }
  // Taller rendered bars are the existing proximity cue; center breaks ties.
  // Red segment width is health, so it never decides approach priority.
  function fieldTarget(o,pack,guards){
@@ -401,7 +441,7 @@
  // screen offset. Measure how far this enemy moved across the image
  // in response to the previous turn. Use it only for the next pan.
  function adjustFromLastTurn(last, view, bar, dx) {
-  if (!last || !dx) return dx;
+  if (!last?.dx || !dx) return dx;
   const before = last.view;
   if (before.hud?.enemyBars?.length !== 1 || view.hud?.enemyBars?.length !== 1 ||
       before.map.map !== 'Teyvat' || view.map.map !== 'Teyvat' ||
@@ -435,7 +475,7 @@
 
  async function approachFieldTarget(initial,api){
   let canSettle = true;
-  let lastTurn = null;
+  let lastMove = null;
   let current=initial,turns=api.approachBudget?api.approachBudget.turns:0,steps=api.approachBudget?api.approachBudget.steps:0;
   const started=api.now(),origin=api.origin||initial.map;
   const routeApproach=api.pack&&Number.isFinite(api.encounterDeadline);
@@ -449,16 +489,22 @@
    // A club wielder can move into melee range while the camera turns toward the platform.
    if(api.closeTargets&&api.closeTargets(current).length)return current;
    if(api.towerCandidate&&api.towerCandidate(current))return current;
-   const bar=fieldTarget(current,api.pack,api.guardsAtFence?.(current)?.guards),usualTurn=api.cameraDelta([bar]);
-   let dx = usualTurn;
+   const bars = api.guardsAtFence?.(current)?.guards || targets(current);
+   const nearest = fieldTarget(current, api.pack, bars);
+   const bar = (routeApproach && approachedEnemy(lastMove, current, bars, nearest)) || nearest;
+   let dx = api.cameraDelta([bar]);
    if (routeApproach) {
-    dx = adjustFromLastTurn(lastTurn, current, bar, eastRoadMeleeTurn(current, bar, usualTurn));
-    lastTurn = dx ? {view: current, bar, dx} : null;
+    dx = adjustFromLastTurn(lastMove, current, bar, eastRoadMeleeTurn(current, bar, dx));
+    lastMove = {view: current, bar, dx};
    }
    // In the Temple capture a centered four-pixel bar at y=498 was within Kaeya's lunge;
    // the four-step approach ended at y=418 in a later capture and both swings missed.
+   // Through the caster's tornado, only 17 pixels of his bar were
+   // visible at y=503. He was still several strides away. At this
+   // camp the melee kills had bars 7–10 pixels high.
+   const minHeight = atHillCamp(current.map) ? 7 : 4;
    const inReach=(api.pack&&bar.damageTrail)||bar.height>=8||bar.y>=620||
-    (routeApproach&&bar.y>=490&&bar.height>=4);
+    (routeApproach&&bar.y>=490&&bar.height>=minHeight);
    if(dx===0&&(inReach||!routeApproach&&steps>=4))return current;
    // He can swing at an enemy beside him even while the camera is
    // turning. Require a substantial nearby bar at his height.
@@ -574,6 +620,6 @@
   if(p.shieldProbe===true){if(p.shieldReviewed!==true||p.nativeAvatar!=='Kaeya'||p.enemyLevel!==13)throw new Error('Reviewed Kaeya shield probe required');return {strategy:'English Whopperflower Shield Probe',seconds:2,deadlineMs:3000,sampleAfterMs:750,minimumHealth:.85};}
   return {strategy:p.nativeAvatar==='Lumina'?'English Ley Line Anemo':'English Ley Line Defense',seconds:6,deadlineMs:8000,sampleAfterMs:2500,minimumHealth:.5};
  }
- root.ActTwoNativeCombat={rewardFeedback,localLevel,leyLineProfile,strategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,atHillCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,approachFieldTarget,encounter,finish,chunk,assessProgress,progress,sequence};
+ root.ActTwoNativeCombat={rewardFeedback,localLevel,leyLineProfile,strategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,approachFieldTarget,encounter,finish,chunk,assessProgress,progress,sequence};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.ActTwoNativeCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

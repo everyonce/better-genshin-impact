@@ -187,7 +187,7 @@ function search({facing = 145, heading = 23, change = () => {}} = {}) {
     source.hud.captureStamp.frameId--;
     source.hud.captureStamp.capturedAt -= 200;
     const api = {
-        inEastRoadCamp: native.inEastRoadCamp,
+        inSurveyedCamp: native.inSurveyedCamp,
         checkStop: () => {}, ready: () => {}, now: () => time,
         direction: o => o.hud.hostileDirectionArrow?.side,
         original: rows => rows[0].text === poses[1].account.text,
@@ -207,7 +207,7 @@ function search({facing = 145, heading = 23, change = () => {}} = {}) {
         },
         observe: async () => structuredClone(view)
     };
-    const run = () => bgi.faceEastRoadEnemy(source, structuredClone(initial), request, api);
+    const run = () => bgi.faceCampEnemy(source, structuredClone(initial), request, api);
     return {source, initial, api, request, turns, run};
 }
 
@@ -446,4 +446,69 @@ test('swing when a hilichurl is already beside Kaeya at the hut', async()=>{
     await assert.rejects(approach({...close, height:7}), /turn/);
     await assert.rejects(approach({...close, y:400}), /turn/);
     await assert.rejects(approach(close, {...map, y:2100}), /turn/);
+});
+
+test('finish turning when a camp enemy starts beside Kaeya', async () => {
+    const {source, initial, run, turns} = search({facing:194, heading:284});
+    for (const view of [source, initial]) Object.assign(view.map, {x:-1490, y:2182});
+    const result = await run();
+    assert.equal(result.viewChanged, true);
+    assert.equal(turns.length, 2);
+});
+
+test('keep walking toward the same hilichurl as Kaeya turns', async () => {
+    // Measurements during the caster's tornado. One pixel of bar height
+    // swapped the left and right enemies' ranks after every pan.
+    const recorded = [
+        [7,191.5,[1401.5,514,65,4,0.99]],
+        [8,210,[1129.5,503,17,4,0.896]],
+        [9,227,[1429.5,448.5,67,5,0.983],[824,494,62,4,0.984]],
+        [10,246,[571.5,501.5,65,5,0.969],[1133,451,62,4,0.986]],
+        [11,232,[1370,446.5,66,5,0.973],[778,496,62,4,0.986]],
+        [12,247,[542,505,66,6,0.968],[1146,447.5,64,3,0.964]]
+    ];
+
+    function view([frameId, cameraAngle, ...bars]) {
+        const session = 'wind';
+        return {
+            session, frameId, map:{map:'Teyvat', x:-1490, y:2183, cameraAngle},
+            hud:{
+                captureStamp:{session, frameId, capturedAt:450*frameId, source:'game-capture-start'},
+                enemyBars:bars.map(([x,y,width,height,rectangularity]) => ({x,y,width,height,rectangularity}))
+            }
+        };
+    }
+
+    async function approach(first, change = () => {}) {
+        const [before, after] = recorded.filter(row => row[0] >= first).map(view);
+        change(after);
+        const end = new Error('second action'), actions = [];
+        function send(action) {
+            actions.push(action);
+            if (actions.length === 2) throw end;
+        }
+        await assert.rejects(native.approachFieldTarget(before, {
+            eligible:() => true, pack:true, encounterDeadline:30000, checkStop(){},
+            now:() => 1, sleep:async()=>{}, cameraDelta:acquisition.cameraDelta,
+            observe:async() => after, turn:send, forward:() => send('approach')
+        }), e => e === end);
+        return actions;
+    }
+
+    // Through the tornado the centered bar was only four pixels high.
+    assert.deepEqual(await approach(7), [199, 'approach']);
+    assert.deepEqual(await approach(9), [200, 'approach']);
+    assert.deepEqual(await approach(10), [-175, -82]);
+    assert.deepEqual(await approach(11), [185, 84]);
+
+    for (const change of [
+        v => v.hud.captureStamp.capturedAt += 1200,
+        v => v.hud.captureStamp.session = 'older',
+        v => v.map.cameraAngle -= 25,
+        v => v.map.x += 2,
+        v => v.hud.enemyBars.push({...v.hud.enemyBars[1], x:1120}),
+        v => v.hud.enemyBars[0].height = 9
+    ]) {
+        assert.deepEqual(await approach(9, change), [200, -175]);
+    }
 });

@@ -1068,10 +1068,10 @@ function actOneFieldDirectionPixels(source,initial,side){
 // Dividing by its horizontal and vertical radii gives a bearing relative to
 // the camera. At the east bend, two sightings 18 degrees apart put the
 // remaining enemy's compass bearing within one degree of each other.
-function actOneEastRoadWarning(view, inEastRoadCamp) {
+function actOneCampWarning(view, inSurveyedCamp) {
     var p = view?.map, h = view?.hud, arrow = h?.hostileDirectionArrow;
     if (!arrow || p?.map !== 'Teyvat' || !Number.isFinite(p.cameraAngle) ||
-        !inEastRoadCamp(p) || h.interact || h.aerialBossVisible) return null;
+        !inSurveyedCamp(p) || h.interact || h.aerialBossVisible) return null;
 
     var right = (arrow.x - 960) / 512, ahead = (540 - arrow.y) / 288;
     if (!(Math.abs(Math.hypot(right, ahead) - 1) <= .10) ||
@@ -1083,11 +1083,11 @@ function actOneEastRoadWarning(view, inEastRoadCamp) {
 // One camera search consumes one persisted search receipt even if the enemy
 // is behind us. Stop when the enemy enters the view, the marker stops
 // converging, or there is no time left to verify the next pan.
-async function actOneFaceEastRoadEnemy(source, initial, request, api) {
-    var first = actOneEastRoadWarning(source, api.inEastRoadCamp);
+async function actOneFaceCampEnemy(source, initial, request, api) {
+    var first = actOneCampWarning(source, api.inSurveyedCamp);
     if (!first) return null;
     var side = source.hud.hostileDirectionArrow.side;
-    var warning = actOneEastRoadWarning(initial, api.inEastRoadCamp);
+    var warning = actOneCampWarning(initial, api.inSurveyedCamp);
     var diff = (a, b) => ((a - b) % 360 + 540) % 360 - 180;
 
     function sameField(view, mark) {
@@ -1125,7 +1125,7 @@ async function actOneFaceEastRoadEnemy(source, initial, request, api) {
         };
         if (!changed || after.hud.enemyBars?.length) break;
 
-        var next = actOneEastRoadWarning(after, api.inEastRoadCamp);
+        var next = actOneCampWarning(after, api.inSurveyedCamp);
         // The projected marker isn't a compass. As the camera moved
         // 18 and 58 degrees, the same enemy's marker advanced 17 and 43
         // degrees. A marker that stands still or jumps to a different
@@ -6092,9 +6092,9 @@ function createActOneAdapter(sessionId,options) {
         return nativeCombat;
     }
 
-    function followEastRoadWarning(source, initial, observe, direction, event) {
-        return actOneFaceEastRoadEnemy(source, initial, request, {
-            inEastRoadCamp: p => getNativeCombat().inEastRoadCamp(p),
+    function followCampWarning(source, initial, observe, direction, event) {
+        return actOneFaceCampEnemy(source, initial, request, {
+            inSurveyedCamp: p => getNativeCombat().inSurveyedCamp(p),
             direction: direction, now: Date.now, checkStop: checkStop, ready: ready, observe: observe,
             isCurrent: view => actOneSameLiveCapture(view, lastObservation, request.session),
             turn: async (view, dx, startedAt) => {
@@ -6607,7 +6607,7 @@ function createActOneAdapter(sessionId,options) {
             checkStop();ready();
             if(!file.writeTextSync(used,JSON.stringify({id:request.id,frameId:initial.frameId,side:side}))||!file.isExists(used))
                 throw new Error('Could not retain the first-contact camera turn');
-            var search = await followEastRoadWarning(source, initial, observe,
+            var search = await followCampWarning(source, initial, observe,
                 (view, at) => actOneFieldArrowSide(view, request, at),
                 {type: 'fieldEntryDirectionTurn'});
             if (search) return search;
@@ -6637,7 +6637,7 @@ function createActOneAdapter(sessionId,options) {
             // Mark before turning so a refresh or interrupted acknowledgement cannot rotate twice.
             if(!file.writeTextSync(used,JSON.stringify({requestId:request.id,frameId:initial.frameId,rewardFrameId:rf,side:side}))||!file.isExists(used))
                 throw new Error('Could not retain the one-use direction receipt');
-            var search = await followEastRoadWarning(source, initial, observe,
+            var search = await followCampWarning(source, initial, observe,
                 (view, at) => actOneCombatSearchSide(view, request, receipt, before, award, at),
                 {type: 'fieldCombatDirectionTurn', combatRequestId: id});
             if (search) return search;
@@ -13090,5 +13090,5 @@ if(typeof module!=='undefined'&&module.exports){
     module.exports.readTargetArrow=actOneReadTargetArrow;
     module.exports.separateMarkedBar=actOneSeparateMarkedBar;
     module.exports.sameLiveCapture=actOneSameLiveCapture;
-    module.exports.faceEastRoadEnemy=actOneFaceEastRoadEnemy;
+    module.exports.faceCampEnemy=actOneFaceCampEnemy;
 }

@@ -1,5 +1,5 @@
 {
-  "_note": "Views 1–6 record one Escape from inventory and the first look afterward at the Mondstadt teleporter. The test adds a fourth observe request using the clear gate view from the next session. Its frame number and clock are advanced to test that decision. Account, session, request IDs and times are test values.",
+  "_note": "Views 1–6 record one Escape from inventory and the first look afterward at the Mondstadt teleporter. The test adds a fourth observe request using the clear gate view from the next session. Its frame number and clock are advanced to simulate seeing clear ground 2.7 s after Escape. Account, session, request IDs and times are test values.",
   "session": "inventory-fade-test",
   "route": {
     "objective": "Explore for Adventure Rank",
@@ -369,7 +369,7 @@
         "id": "inventory-fade-4",
         "session": "inventory-fade-test",
         "expectedFrameId": 6,
-        "createdAt": 22821,
+        "createdAt": 23721,
         "mission": "observe"
       },
       "receipt": {
@@ -377,14 +377,14 @@
         "id": "inventory-fade-4",
         "mission": "observe",
         "status": "completed",
-        "timestamp": 23293,
+        "timestamp": 24193,
         "frameId": 7,
         "details": {"result": null, "inputEvents": []}
       },
       "observation": {
         "session": "inventory-fade-test",
         "frameId": 7,
-        "timestamp": 23289,
+        "timestamp": 24189,
         "ocr": [
           {"text": "坦", "x": 320, "y": 2, "width": 88, "height": 77},
           {"text": "B", "x": 34, "y": 169, "width": 55, "height": 60},
@@ -443,12 +443,12 @@
             "state": "clear",
             "session": "inventory-fade-test",
             "frameId": 7,
-            "capturedAt": 23055,
+            "capturedAt": 23955,
             "reason": "no_bar_shaped_components",
             "candidateCount": 0,
             "acceptedCount": 0
           },
-          "captureStamp": {"session": "inventory-fade-test", "frameId": 7, "capturedAt": 23055, "source": "game-capture-start"}
+          "captureStamp": {"session": "inventory-fade-test", "frameId": 7, "capturedAt": 23955, "source": "game-capture-start"}
         },
         "timings": {"objectiveSource": "crop"}
       }

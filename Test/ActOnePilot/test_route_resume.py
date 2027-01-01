@@ -3909,7 +3909,7 @@ class RouteFailureProtectionTests(unittest.TestCase):
         self.assertEqual([r['mission'] for r in pilot.calls], ['observe', 'navigation'])
 
 
-def replay_route_recording(test, recording, edit=None):
+def replay_route_recording(test, recording, edit=None, *, on_wait=None):
     """Consume only recorded receipts, then report the first new command and its source."""
     case = copy.deepcopy(recording)
     records = case['records']
@@ -3925,6 +3925,13 @@ def replay_route_recording(test, recording, edit=None):
     pilot.inventory_ready = lambda source: source['hud'].get('inventoryCheck', {}).get('canClose') is True
     now = records[0]['request']['createdAt']
 
+    def wait(seconds):
+        """Advance the replay clock instead of holding up the test process."""
+        nonlocal now
+        now += round(seconds * 1000)
+        if on_wait:
+            now += on_wait(pilot, now) or 0
+
     def execute(mission, source, fields, deadline, save_pending, **_):
         """A replay diverges as soon as it asks for a different action, view or destination."""
         nonlocal now
@@ -3935,6 +3942,7 @@ def replay_route_recording(test, recording, edit=None):
             pilot.stop = True
             raise EndOfRecording(mission, fields.get('step'), source['frameId'])
         row = records.pop(0)
+        test.assertLessEqual(now, q['createdAt'])
         now = q['createdAt']
         save_pending(q)
         now = row['receipt']['timestamp']
@@ -3943,7 +3951,7 @@ def replay_route_recording(test, recording, edit=None):
 
     pilot.execute = execute
     next_command = None
-    with tempfile.TemporaryDirectory() as directory:
+    with tempfile.TemporaryDirectory() as directory, mock.patch.object(route_tool.time, 'sleep', wait):
         path = Path(directory) / 'progress.json'
         try:
             route_tool.run_controller(pilot, case['route'], path, '123450678', allow_field_combat=True,
@@ -4103,7 +4111,10 @@ class RecordedInventoryExitTests(unittest.TestCase):
         cls.recording = json.loads(scene.read_text(encoding='utf8'))
 
     def test_wait_at_the_teleporter_until_the_hud_returns(self):
-        next_command, state = replay_route_recording(self, self.recording)
+        woke = []
+        release = self.recording['records'][1]['receipt']['details']['inputEvents'][-1]['finishedAt']
+        next_command, state = replay_route_recording(self, self.recording, on_wait=lambda _, now: woke.append(now))
+        self.assertEqual(woke, [release + 2400])
         self.assertEqual([r['request'].get('step', r['request']['mission']) for r in state['records']],
                          ['observe', 'worldInventoryClose', 'observe', 'observe'])
         self.assertEqual(state['startupInventoryFade']['newFrameId'], 7)
@@ -4115,10 +4126,23 @@ class RecordedInventoryExitTests(unittest.TestCase):
             records[-1]['request']['expectedFrameId'] = records[-2]['request']['expectedFrameId']
             del records[-2]
 
-        next_command, state = replay_route_recording(self, self.recording, skip_fade)
+        next_command, state = replay_route_recording(self, self.recording, skip_fade,
+                                                    on_wait=lambda *_: self.fail('Waited on clear ground'))
         self.assertNotIn('startupInventoryFade', state)
         self.assertEqual(len(state['records']), 3)
         self.assertEqual(next_command, ('questStep', 'explorationWaypointRelook', 7))
+
+    def test_stop_or_oversleep_spends_no_further_observation_or_input(self):
+        def stop(pilot, _):
+            pilot.stop = True
+
+        for wait in (stop, lambda *_: 3000):
+            with self.subTest(wait=wait):
+                command, state = replay_route_recording(self, self.recording, on_wait=wait)
+                self.assertIsNone(command)
+                self.assertEqual(len(state['records']), 3)
+                self.assertEqual(state['navigationRequests'], 0)
+                self.assertIsNone(state['pending'])
 
     def test_wait_if_escape_or_its_first_view_is_uncertain(self):
         # If the controller spends a retry it will consume the fourth record.

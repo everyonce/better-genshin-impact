@@ -24,6 +24,8 @@ ROUTE_TELEPORT_STEPS = {'temple-of-the-lion': 'actTwoLionTeleport',
 # Leave capture time before another stationary observation; retirement alone cannot grant input.
 STATIONARY_OBSERVATION_RESERVE_SECONDS = 1.0
 STATIONARY_OBSERVATION_LIMIT_SECONDS = 2.0
+# On a cold start at the gate the HUD was still hidden in a view taken 1.765 s after Escape.
+INVENTORY_HUD_REDRAW_MS = 2400
 # Three passive recaptures can each take about 1.5s through the locked RDP launcher.
 STATIONARY_SCAN_WINDOW_SECONDS = 4.5
 PASSIVE_TERMINAL_SETTLEMENT_SECONDS = 1.0
@@ -876,15 +878,15 @@ def inventory_hud_fading(source, uid, now):
                 'objectiveChanged', 'hostileDirectionArrow', 'aerialBossVisible', 'aerialBoss', 'slimeTarget')))
 
 
-def inventory_close_still_fading(close, first_look, uid, now):
-    """Allow one more look while the HUD redraws, only after the one confirmed Escape."""
+def inventory_fade_release_ms(close, first_look, uid, now):
+    """Return the Escape release time only when the field controls are still fading after a verified close."""
     receipt, after = close['receipt'], close['observation']
     current = first_look['observation']
     session = current['session']
     if (close['request'].get('step') != 'worldInventoryClose' or first_look['request']['mission'] != 'observe'
             or first_look['request']['expectedFrameId'] != after['frameId']
             or not inventory_hud_fading(current, uid, now)):
-        return False
+        return None
 
     # dispatch has matched both completed receipts to their requests. Check
     # that the first look was taken after Escape had settled.
@@ -895,25 +897,27 @@ def inventory_close_still_fading(close, first_look, uid, now):
             or after['session'] != session
             or not ((inventory_capture(after, session, returned) and source_account_matches(after, uid))
                     or inventory_hud_fading(after, uid, returned))):
-        return False
+        return None
     details = receipt['details']
     result = details.get('result')
     if (not isinstance(result, dict) or result.get('status') != 'completed'
             or result.get('step') != 'worldInventoryClose' or result.get('worldVisible') is not False):
-        return False
+        return None
     events = details.get('inputEvents')
     if not isinstance(events, list) or any(not isinstance(e, dict) for e in events):
-        return False
+        return None
     inputs = [e for e in events if e.get('type') != 'controllerRevision']
     if [e.get('type') for e in inputs] != ['worldInventoryClose', 'key']:
-        return False
+        return None
     action, key = inputs
     released = key.get('finishedAt')
-    return (key.get('key') == 'VK_ESCAPE' and type(key.get('downAt')) is int and type(released) is int
+    if (key.get('key') == 'VK_ESCAPE' and type(key.get('downAt')) is int and type(released) is int
             and close['request']['createdAt'] <= key['downAt'] < released <= returned
             and all(type(e.get('frameId')) is int for e in (key, action))
             and close['request']['expectedFrameId'] < key['frameId'] == action['frameId']
-            < after['frameId'] < current['frameId'])
+            < after['frameId'] < current['frameId']):
+        return released
+    return None
 
 
 def require_fresh_source(source, session, now_ms):
@@ -2377,11 +2381,22 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
         """Spend at most one observation on this Escape. Leave every field decision to route_phase."""
         records = state['records']
         if (len(records) != 3 or records[0]['request']['mission'] != 'observe' or records[-1]['observation'] != source
-                or not inventory_close_still_fading(records[-2], records[-1], expected_uid, now_ms)
                 or deadline - monotonic() < STATIONARY_OBSERVATION_RESERVE_SECONDS or pilot.stopped()):
             return source, now_ms
 
+        released = inventory_fade_release_ms(records[-2], records[-1], expected_uid, now_ms)
+        if released is None:
+            return source, now_ms
+
+        # Pace this one look from key release. Don't reread the same fading HUD, or delay a clear view.
         cutoff = min(deadline, monotonic() + STATIONARY_OBSERVATION_LIMIT_SECONDS)
+        delay = (released + INVENTORY_HUD_REDRAW_MS - clock_ms()) / 1000
+        if delay > 0:
+            if delay + STATIONARY_OBSERVATION_RESERVE_SECONDS > cutoff - monotonic():
+                raise RouteError('Too little time to check the ground after inventory closed.')
+            time.sleep(delay)
+        if pilot.stopped() or cutoff - monotonic() < STATIONARY_OBSERVATION_RESERVE_SECONDS:
+            raise RouteError('Stopped before the ground check after inventory closed.')
         image, now, capture = observe_independent(source, cutoff)
         require_fresh_source(image, pilot.session, now)
         if (monotonic() >= cutoff or pilot.stopped() or image != state['records'][-1]['observation']

@@ -1022,7 +1022,10 @@ def archived_tower_defeat(directory, row, expected_uid, route_cli, receipt_bytes
         end = result['pauseProof']['sourceFrameId']
         clear = end if end in available else result['afterFrameId']
     needed.add(clear)
-    if ENCOUNTERS.camp_interruption(req, row['receipt']):
+    contact = ENCOUNTERS.direct_tower_contact(req, row['receipt'])
+    if contact is not None:
+        needed.update((contact, result['entryFrameId']))
+    elif ENCOUNTERS.camp_interruption(req, row['receipt']):
         needed.update((result['interruptedWalk']['fieldFrameId'], result['entryFrameId']))
     if not needed.issubset(available):
         return None

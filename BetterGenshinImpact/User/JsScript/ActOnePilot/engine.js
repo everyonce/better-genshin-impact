@@ -21,6 +21,12 @@ var ActOnePilot = (function () {
             leaves=rows.filter(function(r){return r&&String(r.text||'').trim()==='Leave Domain?'&&r.x>750&&r.x<1000&&r.y>620&&r.y<700;});
         return continues.length===1&&leaves.length===1;
     }
+    // The on-foot patrol finishes the tower approach at this spot.
+    function towerDestination(p) {
+        return !!p && p.map==='Teyvat' && Number.isFinite(p.x) && Number.isFinite(p.y) &&
+            Math.hypot(p.x+1178.748,p.y-2208.9365)<=.1 &&
+            Object.keys(p).every(k=>['x','y','map'].includes(k));
+    }
     function validate(r, session, frame, seen, now) {
         if (!r || typeof r !== 'object' || Array.isArray(r)) return 'Request must be an object';
         if (typeof r.id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(r.id)) return 'Invalid id';
@@ -75,6 +81,16 @@ var ActOnePilot = (function () {
                 !integer(r.deadlineMs, 6000, 35000) || typeof r.expectedUid !== 'string' || !/^[0-9]{9,10}$/.test(r.expectedUid))
                 return 'Invalid direct field combat entry';
             allowed.push('entryScene', 'expectedUid');
+            // This fight doesn't move the route cursor. It can leave Kaeya
+            // in the world if there's still a walk to the tower waypoint.
+            if (r.resumeAfterTower !== undefined) {
+                if (r.resumeAfterTower!==true || r.talkTo!==undefined || r.fightOnContact!==undefined ||
+                    r.expectedFrameId<1 || r.groundHandoff!=='world' || r.deadlineMs<31000 ||
+                    r.objective!=='Explore for Adventure Rank' || !Array.isArray(r.waypoints) ||
+                    r.waypoints.length!==1 || !towerDestination(r.waypoints[0]))
+                    return 'Continuous field combat requires a walk to the tower afterward';
+                allowed.push('resumeAfterTower','groundHandoff','waypoints','objective');
+            }
         }
         var namedRelook = r.mission === 'questStep' && r.step === 'namedWaypointRelook';
         var gridRelook = r.mission === 'questStep' && r.step === 'explorationWaypointRelook';
@@ -133,10 +149,7 @@ var ActOnePilot = (function () {
                 if (r.fightOnContact !== undefined) {
                     if (r.fightOnContact!==true || r.talkTo!==undefined)
                         return 'Combat on contact requires a continuous walk without an NPC destination';
-                    // The gate circuit ends its approach to the watchtower here.
-                    var goal=r.waypoints[r.waypoints.length-1];
-                    if (!goal || !Number.isFinite(goal.x) || !Number.isFinite(goal.y) ||
-                        Math.hypot(goal.x+1178.748,goal.y-2208.9365)>0.1)
+                    if (!towerDestination(r.waypoints[r.waypoints.length-1]))
                         return 'Combat on contact is only available on the watchtower approach';
                     allowed.push('fightOnContact');
                     if(r.resumeAfterTower!==undefined){
@@ -260,6 +273,7 @@ var ActOnePilot = (function () {
             if (reason) { report(req, 'rejected', { reason: reason }); return 'rejected'; }
             seen[req.id] = true;seenOrder.push(req.id);if(seenOrder.length>4096)delete seen[seenOrder.shift()];
             busy = true;activeRequestId=req.id;var inputStarted = 0, routeResult = null, verifyReceiptImage = null, missionStarted = api.now();
+            var towerPolicy=null;
             try {
                 pulse(true);
                 if(inventoryUiOnly)api.beginMission(req,inventoryUiLastObservation&&JSON.parse(JSON.stringify(inventoryUiLastObservation)));
@@ -333,10 +347,11 @@ var ActOnePilot = (function () {
                     routeResult=typeof questPolicy.runQuestStep==='function'?
                         await questPolicy.runQuestStep(req.step,questFresh,api,observe,req,registerCheck):
                         {status:'stopped',reason:'Unsupported quest step: '+req.step};
+                    if(req.resumeAfterTower&&routeResult.towerReturn)towerPolicy=questPolicy;
                 } else if (req.mission === 'navigation') {
                     if (!enabled) throw new Error('Input is disabled');
                     var fresh = await resumeCombatJournal(req, await observe());
-                    var walkPolicy=missionFactory(),confirmTower=false;
+                    var walkPolicy=missionFactory();
                     routeResult = await walkPolicy.runNavigation(req, fresh, api, observe);
                     if (combatObjective(req.objective) && routeResult.reason === 'Enemy acquired') {
                         var navigationResult = routeResult;
@@ -349,8 +364,8 @@ var ActOnePilot = (function () {
                         await observe(); await api.pauseCombat(); await observe();
                     }
                     if (req.fightOnContact && routeResult.interruptedWalk) {
-                        confirmTower=req.resumeAfterTower===true&&!!routeResult.towerReturn;
-                        if (routeResult.status!=='stopped' || !confirmTower&&!routeResult.pauseVerified)
+                        if(req.resumeAfterTower&&routeResult.towerReturn)towerPolicy=walkPolicy;
+                        if (routeResult.status!=='stopped' || !towerPolicy&&!routeResult.pauseVerified)
                             throw new Error('Could not verify parking after the encounter');
                     } else if (routeResult.status !== 'arrived' && routeResult.status !== 'completed') throw new Error(routeResult.reason || 'Navigation policy stopped');
                 } else if (req.mission === 'combat') {
@@ -368,10 +383,10 @@ var ActOnePilot = (function () {
                     var latestInputAt=-Infinity;
                     (api.events()||[]).forEach(function(event){if(event){var at=Number.isFinite(event.finishedAt)?event.finishedAt:event.startedAt;if(Number.isFinite(at)&&at>latestInputAt)latestInputAt=at;}});
                     var observedAfterInput=observedFrame&&lastObservedFrame===frame&&Number.isFinite(lastObservedAt)&&lastObservedAt>latestInputAt;
-                    if(confirmTower){
+                    if(towerPolicy){
                         // Give the adapter both the last image and the terminal capture so
                         // it can still park if capture itself fails after the fight.
-                        routeResult=await api.finishTowerWalk(routeResult,published,latestInputAt,observe,walkPolicy);
+                        routeResult=await api.finishTowerWalk(routeResult,published,latestInputAt,observe,towerPolicy);
                         if(!routeResult.clearAfterTower&&!routeResult.pauseVerified)
                             throw new Error('Neither clear ground nor a pause after the tower fight');
                     }else if(!(req.mission==='questStep'&&req.step&&req.step.indexOf('wolf')===0&&observedAfterInput)) {

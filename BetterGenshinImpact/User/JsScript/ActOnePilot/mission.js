@@ -2570,7 +2570,11 @@ var ActOneMission = (function () {
         if(name==='actTwoPauseProbe')return api.runActTwoPauseProbe(observation,observe);
         if(name==='actTwoFaceFieldEnemy')return api.faceFieldEnemy(observation,observe);
         if(name==='actTwoFaceRemainingEnemy')return api.faceRemainingEnemy(observation,observe);
-        if(name==='actTwoNativeCombat'||name==='actTwoFieldCombat'||name==='actTwoNativeGroup'||name==='actTwoNativeFinish'||name==='actTwoNativeDeadlineProbe')return api.runActTwoNativeCombat(observation,observe);
+        if(name==='actTwoNativeCombat'||name==='actTwoFieldCombat'||name==='actTwoNativeGroup'||name==='actTwoNativeFinish'||name==='actTwoNativeDeadlineProbe'){
+            if(name==='actTwoFieldCombat'&&request&&request.resumeAfterTower===true)
+                return api.runActTwoNativeCombat(observation,observe,continuousGround.bind(null,request));
+            return api.runActTwoNativeCombat(observation,observe);
+        }
         if(name==='actTwoEmergencyMap')return api.runActTwoEmergencyMap(observation,observe);
         if(name==='actTwoEmergencySwitch')return api.runActTwoEmergencySwitch(observation,observe);
         if(name==='actTwoLaunchPractice')return api.runActTwoLaunchPractice(observation,observe);

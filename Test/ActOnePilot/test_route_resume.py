@@ -2231,12 +2231,21 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                     self.assertGreater(report['worldArrival']['arrivalFrameId'], report['obscuredCounter']['interruptedAt'])
 
     def test_walk_straight_on_after_ambers_defeat(self):
+        self.checks_the_road_after_the_defeat('navigation')
+
+    def test_walk_straight_on_when_the_first_action_is_combat(self):
+        self.checks_the_road_after_the_defeat('questStep')
+
+    def checks_the_road_after_the_defeat(self, first_action):
+        """Make the real pilot do the fight and check the next action the controller sends."""
         self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE,
                           waypoints=[dict(map='Teyvat', x=-1178.748, y=2208.9365)])
         finish = self.arrival(1, controller_scene('inventory'))
         finish['result'].update(pauseVerified=True, pauseProof=dict(
             session='route-session', kind='inventory', verified=True))
-        pilot = ReplayPilot(self.clock, [dict(mission='navigation'), finish], source=controller_scene(objective=''))
+        pilot = ReplayPilot(self.clock, [dict(mission=first_action), finish],
+                            source=controller_scene(objective='', enemies=first_action == 'questStep'))
+        pilot.field_combat_capabilities = lambda _: dict(fieldCombatWorldEntry=True, resumeAfterFieldCombat=True)
         frames = {}
         pilot.archived_frame = frames.__getitem__
         pilot.supports_continuous_navigation = lambda _: True
@@ -2246,7 +2255,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         def execute(mission, *args):
             """Have the JavaScript pilot play the actual Python-issued combat walk."""
             outcome = replay(mission, *args)
-            if mission == 'navigation' and not frames:
+            if mission == first_action and not frames:
                 request = outcome['request']
                 script = """
                     const {approach,towerFight} = require(process.argv[2]);
@@ -2269,10 +2278,10 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         pilot.execute = execute
         result = self.run_controller(pilot, allow_field_combat=True, continuous_ground='world')
         self.assertEqual(result['status'], 'arrived', result.get('reason'))
-        self.assertEqual([r['mission'] for r in pilot.calls if r['mission'] != 'observe'], ['navigation', 'navigation'])
+        self.assertEqual([r['mission'] for r in pilot.calls if r['mission'] != 'observe'], [first_action, 'navigation'])
 
         # Expire the live capture ring. Use only the images the archive selected.
-        combat, walk = (r for r in result['records'] if r['request']['mission'] == 'navigation')
+        combat, walk = (r for r in result['records'] if r['request']['mission'] != 'observe')
         self.assertEqual(walk['request']['groundHandoff'], 'world')
         reward, = result['fieldCombatRewards']
         req, receipt = combat['request'], combat['receipt']
@@ -2286,6 +2295,15 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         self.assertEqual(reward['clearFrameId'], receipt['frameId'])
         field = kept[receipt['frameId']]['hud']
         key = receipt['details']['inputEvents'][-1]
+        # A saved win can only authorize walking while both of the original
+        # sightings and both clear views can still be verified.
+        battle = receipt['details']['result']
+        contact = (battle['interruptedWalk']['fieldFrameId'] if first_action == 'navigation'
+                   else req['expectedFrameId'])
+        with mock.patch.dict(kept[contact]['hud']['captureStamp'], {'session': 'other'}):
+            self.assertIsNone(saved())
+        with mock.patch.dict(battle, {'entryFrameId': battle['entryFrameId'] + 1}):
+            self.assertIsNone(saved())
         for data, name, wrong in ((field, 'hostileDirectionArrow', True),
                                  (field['health'], 'current', 1),
                                  (field['captureStamp'], 'session', 'foreign'),

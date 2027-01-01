@@ -332,12 +332,16 @@ class GuardedPilot:
         heartbeat = self._admit(image, passive=True)
         return self.command.maintain_receipts_for_controller(self.root, heartbeat, short_pause=self.continuous)
 
-    def supports_field_combat_world_entry(self, source):
+    def field_combat_capabilities(self, source):
         """Check the capability on the live, idle pilot that owns this exact frame."""
         heartbeat = self.command.require_live_controller(self.root, self.session, source['frameId'], self.wts)
         if heartbeat['processId'] != self.pid:
             raise RouteError('Field-combat capability belongs to another process.')
-        return heartbeat.get('fieldCombatWorldEntry') is True
+        return heartbeat
+
+    def supports_field_combat_world_entry(self, source):
+        """The caller only needs to know if combat can start in the world."""
+        return self.field_combat_capabilities(source).get('fieldCombatWorldEntry') is True
 
     def tower_walk_options(self, source, *, resume):
         """Negotiate both combat and its possible finish on the same live frame."""
@@ -719,6 +723,15 @@ class GuardedPilot:
         if mission == 'navigation':
             self.command.validate_navigation_plan(fields, fields['deadlineMs'])
         heartbeat = self._admit(source, passive=mission == 'observe')
+        if mission == 'questStep' and 'resumeAfterTower' in fields:
+            # Only the pilot on the next confirmed combat frame can accept this option.
+            if (fields['step'] != 'actTwoFieldCombat' or fields.get('entryScene') != 'world'
+                    or heartbeat.get('resumeAfterFieldCombat') is not True
+                    or fields['resumeAfterTower'] is not True or fields.get('groundHandoff') != 'world'
+                    or fields.get('objective') != EXPLORATION_OBJECTIVE or 'talkTo' in fields
+                    or not ENCOUNTERS.tower_destination(fields.get('waypoints')) or len(fields['waypoints']) != 1
+                    or fields.get('deadlineMs', 0) < 31000):
+                raise RouteError('No walk available after this tower encounter.')
         maintenance = self.command.maintain_receipts_for_controller(
             self.root, heartbeat, defer_for_input=mission != 'observe', short_pause=self.continuous)
         if maintenance.get('status') == 'archived' and mission != 'observe':
@@ -1885,10 +1898,16 @@ def route_phase(source, expected_uid, objectives, *, allow_dialogue, journal_res
 def confirmed_camp_contact(record, expected_uid, frame_at):
     """Check the original sighting and the independent combat-entry capture before resuming."""
     request, receipt = record['request'], record['receipt']
-    if request.get('expectedUid') != expected_uid or not ENCOUNTERS.camp_interruption(request, receipt):
+    if request.get('expectedUid') != expected_uid:
         return False
     result = receipt['details']['result']
-    contact = result['interruptedWalk']['fieldFrameId']
+    direct_contact = ENCOUNTERS.direct_tower_contact(request, receipt)
+    if direct_contact is not None:
+        contact = direct_contact
+    elif ENCOUNTERS.camp_interruption(request, receipt):
+        contact = result['interruptedWalk']['fieldFrameId']
+    else:
+        return False
     entry = result['entryFrameId']
     try:
         captures = []
@@ -1906,7 +1925,14 @@ def confirmed_camp_contact(record, expected_uid, frame_at):
                 return False
             captures.append((p, h['captureStamp']['capturedAt']))
         (seen, first), (combat, second) = captures
-        return (request['createdAt'] <= first < second < request['createdAt'] + request['deadlineMs']
+        # If Kaeya couldn't take even one step, the contact is the image that prompted
+        # the request. Only combat's own confirming image comes after the request.
+        sent = request['createdAt']
+        if direct_contact is not None:
+            fresh = sent - 2000 <= first <= sent < second
+        else:
+            fresh = sent <= first < second
+        return (fresh and second < sent + request['deadlineMs']
                 and math.hypot(combat['x']-seen['x'], combat['y']-seen['y']) <= 3)
     except (KeyError, TypeError, ValueError, OSError):
         return False
@@ -1942,7 +1968,8 @@ def tower_walk_end(request, receipt, uid, attack, frames):
     tower, proof = result['gateTower'], result['clearAfterTower']
     impact, restored, terminal = attack['afterFrameId'], result['afterFrameId'], proof['frameId']
     released, at = proof['releasedAt'], proof['confirmedAt']
-    if not (request['mission'] == 'navigation' and request.get('resumeAfterTower') is True
+    was_walking = request['mission'] == 'navigation' or ENCOUNTERS.direct_tower_contact(request, receipt) is not None
+    if not (was_walking and request.get('resumeAfterTower') is True
             and request['groundHandoff'] == 'world' and result.get('defeatConfirmed') is True
             and attack['assessment']['evidence'] == 'new_character_exp_and_clear_ground' and attack['aim']['shots']
             and tower.get('restored') is True and not tower.get('error')
@@ -1983,7 +2010,7 @@ def field_combat_feedback(record, expected_uid, frame_at, *, retained_clear_fram
     result = receipt['details']['result']
     chunks, events = result.get('chunks'), receipt['details'].get('inputEvents', [])
     timed = type(request.get('deadlineMs')) is int and 6000 <= request['deadlineMs'] <= 35000
-    if request.get('mission') == 'navigation':
+    if request.get('mission') == 'navigation' or request.get('resumeAfterTower') is True:
         if not confirmed_camp_contact(record, expected_uid, frame_at):
             return None
         timed = True
@@ -2489,7 +2516,12 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                            and 0 <= result['nextWaypointIndex'] < len(fields['waypoints']))
         rotation = (mission == 'questStep' and fields['step'] == 'actTwoFieldCombat' and status == 'stopped'
                     and returned_rotation(result))
-        if mission == 'navigation' and isinstance(result, dict) and 'interruptedWalk' in result:
+        direct = (mission == 'questStep' and fields['step'] == 'actTwoFieldCombat'
+                  and fields.get('resumeAfterTower') is True)
+        interrupted = mission == 'navigation' and isinstance(result, dict) and 'interruptedWalk' in result
+        if direct or interrupted:
+            if not isinstance(result, dict):
+                raise RouteError('No result from the tower encounter.')
             record = state['records'][-1]
             if 'clearAfterTower' in result:
                 if fields.get('resumeAfterTower') is True:
@@ -2498,7 +2530,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 settled = tower_walk_reward and tower_walk_reward['measuredClear']
             else:
                 settled = protected_inventory(result) and confirmed_camp_contact(record, expected_uid, pilot.archived_frame)
-            rotation = (allow_field_combat and fields.get('fightOnContact') is True and settled
+            rotation = (allow_field_combat and (direct or fields.get('fightOnContact') is True) and settled
                         and returned_rotation(result, cleared=tower_walk_reward is not None)
                         and result['entryFrameId'] <= result['beforeFrameId'] < result['afterFrameId'] <= receipt['frameId'])
             if not rotation:
@@ -3418,8 +3450,15 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                     raise RouteError('Insufficient route time for another field encounter.')
                 fields = dict(step='actTwoFieldCombat')
                 combat_source = source
-                supports_world = getattr(pilot, 'supports_field_combat_world_entry', None)
-                if supports_world and supports_world(source):
+                capabilities = getattr(pilot, 'field_combat_capabilities', None)
+                if capabilities:
+                    heartbeat = capabilities(source)
+                    world_entry = heartbeat.get('fieldCombatWorldEntry') is True
+                else:
+                    heartbeat = {}
+                    supports_world = getattr(pilot, 'supports_field_combat_world_entry', None)
+                    world_entry = supports_world and supports_world(source)
+                if world_entry:
                     fields.update(entryScene='world', expectedUid=expected_uid)
                 else:
                     pause = dispatch('questStep', source, dict(step='worldInventory'))
@@ -3430,9 +3469,18 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                     if not source_account_matches(combat_source, expected_uid) or not pilot.inventory_ready(combat_source):
                         raise RouteError('Native combat requires the expected account in inventory.')
                 # Reserve six seconds for final protection and receipt on the original route clock.
-                fields['deadlineMs'] = min(35000, int((deadline - monotonic()) * 1000) - 6000)
+                remaining = int((deadline - monotonic()) * 1000)
+                fields['deadlineMs'] = min(35000, remaining - 6000)
                 if fields['deadlineMs'] < 6000:
                     raise RouteError('Insufficient route time for another field encounter.')
+                if (world_entry and heartbeat.get('resumeAfterFieldCombat') is True
+                        and continuous_ground == 'world' and objective == EXPLORATION_OBJECTIVE and not talk_to):
+                    # Combat hasn't consumed a walk. One navigation request must still be available
+                    # with enough time left after the fight to reach the tower or to park safely.
+                    walks_left = max_segments + len(state.get('encounterResumes', [])) - state['navigationRequests']
+                    road = points[state['nextWaypointIndex']:]
+                    if walks_left > 0 and remaining >= fields['deadlineMs'] + 20000 and ENCOUNTERS.tower_destination(road):
+                        fields.update(resumeAfterTower=True, objective=objective, groundHandoff='world', waypoints=road[-1:])
                 rotation = dispatch('questStep', combat_source, fields)
                 if not record_rotation(rotation):
                     break

@@ -9,9 +9,12 @@ async function approach(directory, frames, options={}) {
     const {session='camp-walk',expectedUid:uid='1'.repeat(9)}=options.request||{};
     const goal={map:'Teyvat',x:-1178.748,y:2208.9365};
     let now=options.request?.createdAt??Date.now();
-    const req=Object.assign({id:'mission-'+'c'.repeat(32),mission:'navigation',session,
-        objective:'Explore for Adventure Rank',requireMeasuredGround:true,waypoints:[goal],groundHandoff:'world',
-        expectedFrameId:0,expectedUid:uid,deadlineMs:45000,createdAt:now,fightOnContact:true},options.request);
+    const walkOptions=options.request?.step==='actTwoFieldCombat' ? {} : {
+        mission:'navigation',requireMeasuredGround:true,fightOnContact:true
+    };
+    const req=Object.assign({id:'mission-'+'c'.repeat(32),session,objective:'Explore for Adventure Rank',
+        waypoints:[goal],groundHandoff:'world',expectedFrameId:0,expectedUid:uid,deadlineMs:45000,
+        createdAt:now},walkOptions,options.request);
     if(req.fightOnContact===undefined)delete req.fightOnContact;
     const read=n=>files.has(n)?files.get(n):fs.readFileSync(path.join(directory,n),'utf8');
     // Run the original account checks against a synthetic account in memory.
@@ -71,7 +74,11 @@ async function approach(directory, frames, options={}) {
     api.write=file.writeTextSync;
     const runner=runtime.ActOnePilot.create(api,{session,enableInput:true});
     // The Python route test pipes its actual request through this runner.
+    // The first combat sighting precedes the request that responds to it.
+    const direct=req.step==='actTwoFieldCombat';
+    if(direct)now-=req.expectedFrameId*300+1;
     while(runner.getFrame()<req.expectedFrameId)await runner.observe();
+    if(direct)now=Math.max(now,req.createdAt+1);
     const status=await runner.process(req,()=>runtime.ActOneMission).catch(error=>{
         // A protected interruption reports a failed walk with its pause proof.
         // Only the caller can decide whether that is an expected outcome.

@@ -116,3 +116,26 @@ for(const request of [
         assert.deepEqual(r.inputs,[]);
     });
 }
+
+// The first enemy is visible before Kaeya can walk. His first action is combat.
+test('continue past the archer even when the first step starts in combat',async()=>{
+    const opening={...resume.request,mission:'questStep',step:'actTwoFieldCombat',entryScene:'world',
+        expectedFrameId:1,deadlineMs:35000};
+    const fought=await approach(root,towerFight(),{stream:true,request:opening});
+    const result=fought.receipt.details.result;
+    assert.equal(fought.status,'stopped',fought.receipt.details.reason);
+    assert.equal(result.entryFrameId,fought.request.expectedFrameId+1);
+    assert.equal(result.interruptedWalk,undefined);
+    assert.equal(result.defeatConfirmed,true);
+    assert.deepEqual(fought.inputs,['attack','VK_2','VK_R','VK_LBUTTON','VK_R','VK_3']);
+    assert.equal(result.clearAfterTower.frameId,fought.receipt.frameId);
+    assert.deepEqual(fought.held,[]);
+
+    // Invalid destinations and competing goals must be rejected before any input.
+    for(const change of [{waypoints:[]},{deadlineMs:30000},{groundHandoff:'park'},
+        {entryScene:'inventory'},{objective:'Something else'},{talkTo:'Katheryne'},{fightOnContact:true}]){
+        const refused=await approach(root,towerFight(),{stream:true,request:{...opening,...change}});
+        assert.equal(refused.status,'rejected',JSON.stringify(change));
+        assert.deepEqual(refused.inputs,[]);
+    }
+});

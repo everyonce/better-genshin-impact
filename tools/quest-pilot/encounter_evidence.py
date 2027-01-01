@@ -57,6 +57,25 @@ def tower_destination(points):
             and math.hypot(p['x'] + 1178.748, p['y'] - 2208.9365) <= 0.1)
 
 
+def direct_tower_contact(request, receipt):
+    """Return the first sighting when the fight started before Kaeya could take a step."""
+    contact, duration = request.get('expectedFrameId'), request.get('deadlineMs')
+    result = (receipt.get('details') or {}).get('result') or {}
+    if (request.get('resumeAfterTower') is True and request.get('groundHandoff') == 'world'
+            and request.get('mission') == receipt.get('mission') == 'questStep'
+            and request.get('step') == 'actTwoFieldCombat' and 'interruptedWalk' not in result
+            and request.get('id') == receipt.get('id') and request.get('session') == receipt.get('session')
+            and request.get('objective') == 'Explore for Adventure Rank' and 'talkTo' not in request
+            and type(duration) is int and 31000 <= duration <= 35000
+            and result.get('entryScene') == request.get('entryScene') == 'world'
+            and result.get('status') == receipt.get('status') == 'stopped'
+            and type(contact) is int and contact > 0 and type(result.get('entryFrameId')) is int
+            and result['entryFrameId'] == contact + 1 and tower_destination(request.get('waypoints'))
+            and len(request['waypoints']) == 1):
+        return contact
+    return None
+
+
 def camp_interruption(request, receipt):
     """Require one scoped walk with a hostile contact followed by combat's own entry image."""
     result = (receipt.get('details') or {}).get('result')
@@ -132,7 +151,11 @@ def tower_turn(request, receipt):
 def _selected(request, receipt, rewards):
     """Select bounded combat action pairs, verified reward evidence and named dialogue transitions."""
     result = receipt['details']['result']
-    if camp_interruption(request, receipt):
+    contact = direct_tower_contact(request, receipt)
+    if contact is not None:
+        yield 'camp-contact', contact
+        yield 'camp-entry', result['entryFrameId']
+    elif camp_interruption(request, receipt):
         yield 'camp-contact', result['interruptedWalk']['fieldFrameId']
         yield 'camp-entry', result['entryFrameId']
     elif request['mission'] == 'navigation':

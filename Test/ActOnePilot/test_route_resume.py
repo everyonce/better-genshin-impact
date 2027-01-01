@@ -702,6 +702,27 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             self.assertEqual([r['mission'] for r in pilot.calls], ['observe'])
 
 
+    def test_ask_for_a_blessing_when_kaeya_is_already_in_reach(self):
+        self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE,
+                          waypoints=[dict(map='Teyvat', x=-1323.47, y=2566.12)])
+        lake = controller_scene(objective='')
+        lake['map'].update(x=-1329.83, y=2564.20)
+        lake['hud']['health'].update(current=3315, max=4015)
+        menu = controller_scene('inventory')
+        menu['hud']['health'] = None
+        self.route.update(blessing='starfell')
+        lake['map'].update(x=-1325.181640625, y=2565.7451171875)
+        lake['ocr'].extend([dict(text="F", x=1098, y=522), dict(text="Statue of The Seven", x=1216, y=524)])
+        record_ground_scan(lake)
+
+        pilot = ReplayPilot(self.clock, [
+            dict(mission='questStep', source=menu,
+                 result=dict(status='completed', step='receiveStarfellBlessing', healed=False))
+        ], source=lake)
+        report = self.run_controller(pilot, continuous_ground='park')
+        self.assertEqual([q['step'] for q in pilot.calls if q['mission'] != 'observe'], ['receiveStarfellBlessing'], report['reason'])
+        self.assertEqual(report['status'], 'stopped')  # He's still injured.
+
     def test_statue_walk_from_inventory_has_a_short_deadline(self):
         self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE,
                           waypoints=[dict(map='Teyvat', x=-1323.47, y=2566.12)])

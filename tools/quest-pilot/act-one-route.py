@@ -2954,7 +2954,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             if not (protected_inventory(result)
                     and confirmed_lake_blessing(state['records'][-1], pilot.archived_frame)):
                 raise RouteError('Starfell visit did not verify recovery and a final inventory pause.')
-            state.update(status='arrived', reason='Kaeya is at full health by the lake statue.')
+            state.update(status='arrived', nextWaypointIndex=len(points), reason='Kaeya is at full health by the lake statue.')
             return
         if not talk_to:
             state.update(status='arrived', reason='All native waypoint checkpoints are complete')
@@ -3641,6 +3641,17 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 authorized_objectives = [objective, *continuation_objectives]
                 journal_resume, last_phase = True, 'combat'
                 continue
+            if route.get('blessing') == 'starfell':
+                # Hand off as soon as he can reach the statue. The native
+                # visit makes the final check that this prompt is selected.
+                pos = source.get('map') or {}
+                if (starfell_healing_approach(source, points)
+                        and math.hypot(pos['x'] + 1323.47, pos['y'] - 2566.12) <= 2.5
+                        and any(row.get('text') == 'Statue of The Seven'
+                                and 1150 <= row.get('x', -1) <= 1350 and 400 <= row.get('y', -1) <= 620
+                                for row in source['ocr'])):
+                    finish_arrival(source=source)
+                    break
             if state['nextWaypointIndex'] == len(points):
                 finish_arrival(source=source if guild_walk else None)
                 break
@@ -3654,7 +3665,9 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             if remaining < reserve + 1000:
                 raise RouteError('Insufficient original deadline for navigation and its native handoff.')
             supports_ground = getattr(pilot,'supports_continuous_navigation',None)
-            direct_ground = (continuous_ground in ('world','park') and not paused_navigation and (not talk_to or guild_walk)
+            # Use the statue walk for a longer approach. It can stop at the
+            # pedestal even if Kaeya can't reach the center of the waypoint.
+            direct_ground = (not route.get('blessing') and continuous_ground in ('world','park') and not paused_navigation and (not talk_to or guild_walk)
                              and value==EXPLORATION_OBJECTIVE and continuous_ground_ready(source,pilot.session,expected_uid,clock_ms())
                              and supports_ground and (supports_ground(source, guild=True)
                                                       if guild_walk else supports_ground(source)))

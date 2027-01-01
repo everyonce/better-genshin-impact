@@ -2,16 +2,13 @@
   "objective": "Explore for Adventure Rank",
   "startNear": {
     "map": "Teyvat",
-    "x": -1485.42,
-    "y": 2178.89,
+    "x": -1490.11,
+    "y": 2169.42,
     "radius": 6
   },
+  "provenance": "Approach the hut from the opening in its fence.",
   "waypoints": [
-    {
-      "map": "Teyvat",
-      "x": -1478.27,
-      "y": 2195.04
-    }
-  ],
-  "provenance": "Approach the hut from the opening in its fence."
+    {"map": "Teyvat", "x": -1486.92, "y": 2176.88},
+    {"map": "Teyvat", "x": -1478.27, "y": 2195.04}
+  ]
 }

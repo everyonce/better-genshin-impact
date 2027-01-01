@@ -266,11 +266,16 @@ python -B tools/quest-pilot/run-rdp-route.py --route tools/quest-pilot/routes/mo
 
 ## Update idle pilot scripts
 
-After a public route has retired, replace named scripts in its existing RDP child. Pass the completed run’s `.rdp` directory, the Git commit matching the installed files, the desired commit and the top-level JavaScript filenames, for example:
+After a public route has retired, replace named scripts in its existing RDP child. Pass the completed run’s `.rdp` directory, the Git commit matching the installed files, the desired commit and the top-level JavaScript filenames.
 
 ```powershell
 python -B tools/quest-pilot/update-idle-pilot.py --completed-run artifacts/route-run-01.rdp --from-ref 2958bbb3 --to-ref d4987de2 bgi.js
 ```
+
+If this checkout shares releases with another, add `--artifacts-directory`
+and the path to that installation’s `artifacts` folder. The updater records
+the resolved path in the plan. The RDP worker checks it and the loaded
+binaries again before writing. Git versions come from the invoking checkout.
 
 To add a module and update its callers together, list every changed script, for example `gate-tower-combat.js bgi.js`. Each new name must be absent from the old commit and the installed pilot directory and present as a regular file in the new commit. The updater installs new modules in the order listed before replacing existing callers. List dependencies first among new modules.
 

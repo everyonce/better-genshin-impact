@@ -269,6 +269,8 @@ def main(argv=None):
     parser.add_argument('--completed-run',required=True,type=Path)
     parser.add_argument('--from-ref',required=True)
     parser.add_argument('--to-ref',required=True)
+    parser.add_argument('--artifacts-directory', type=Path,
+                        help='Select the folder containing numbered releases. Defaults to this checkout’s artifacts folder.')
     parser.add_argument('files',nargs='+')
     parser.add_argument('--worker',type=Path,help=argparse.SUPPRESS)
     args=parser.parse_args(argv)
@@ -279,7 +281,9 @@ def main(argv=None):
     import child_reconciliation as reconcile
     owner=ROUTE['select_owner'](rdp.discover(),pin['owner']['child']['processId'],pin['owner'])
     app=Path(pin['owner']['child']['appDirectory']).resolve()
-    package=reconcile.verified_package(rdp,app,REPO/'artifacts')
+    # Keep the same release directory pinned across dispatch, even from a different checkout.
+    artifacts=rdp.local_absolute(str(os.path.abspath(args.artifacts_directory or REPO/'artifacts')))
+    package=reconcile.verified_package(rdp,app,artifacts)
     require(package['dllSha256'].lower()==owner['child']['assemblySha256'].lower(), 'Loaded release assembly differs.')
     evidence=app.parent.parent/'pilot-updates'
     if args.worker is not None:
@@ -290,7 +294,7 @@ def main(argv=None):
         rdp._no_links(output)
         expected=read(output/'plan.json')
         require(expected==dict(completedRun=str(directory),versions=versions,files=args.files,
-                               release=str(app),session=pin['session']), 'Worker plan or retirement session changed.')
+                               release=str(app),artifacts=str(artifacts),session=pin['session']), 'Worker plan or retirement session changed.')
         result=install(app/'User/JsScript/ActOnePilot',output,blobs,
                        lambda:verify_idle(pin,rdp,reconcile,ROUTE['foreground_game']),rdp._no_links)
         print(json.dumps(result))
@@ -300,9 +304,10 @@ def main(argv=None):
     output=evidence/uuid.uuid4().hex
     output.mkdir()
     save(output/'plan.json',dict(completedRun=str(directory),versions=versions,files=args.files,
-                                 release=str(app),session=pin['session']))
+                                 release=str(app),artifacts=str(artifacts),session=pin['session']))
     command=[sys.executable,'-B',str(Path(__file__).resolve()),'--completed-run',str(directory),
-             '--from-ref',versions[0],'--to-ref',versions[1],'--worker',str(output),*args.files]
+             '--from-ref',versions[0],'--to-ref',versions[1],'--worker',str(output),
+             '--artifacts-directory',str(artifacts),*args.files]
     print('Update evidence: '+str(output),flush=True)
     broker=rdp.run_command(owner['root'],command,str(REPO),sys.executable,120,str(output/'jobs'),65536)
     save(output/'broker.json',broker)

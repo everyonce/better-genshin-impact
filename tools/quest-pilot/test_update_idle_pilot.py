@@ -1,5 +1,7 @@
 """Inert update transactions. Native broker, game windows and installed release paths stay out of these tests."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -183,6 +185,62 @@ class IdleUpdateTests(unittest.TestCase):
             if change:
                 with self.assertRaises(RuntimeError):u.verify_idle(pin,rdp,reconcile,probe)
             else:u.verify_idle(pin,rdp,reconcile,probe)
+
+    def test_pin_the_selected_release_directory_across_the_rdp_job(self):
+        """Exercise both halves of dispatch. The worker must verify the same directory and plan."""
+        rdp,_,_=u.ROUTE['helpers']()
+        import child_reconciliation as reconcile
+        import child_runner
+        for shared,corrupt in ((False,False),(True,False),(True,True)):
+            with self.subTest(shared=shared,corrupt=corrupt):
+                root=Path(self.tmp.name).resolve()/f'checkout-{shared}-{corrupt}'
+                artifacts=root/'shared releases' if shared else root/'artifacts'
+                app=artifacts/'release-r9/BetterGI-English-win-x64'
+                app.mkdir(parents=True)
+                pin=self.pins()
+                owner=pin['owner']
+                owner['child']['appDirectory']=str(app)
+                flags=['--artifacts-directory',str(artifacts)] if shared else []
+                command=['--completed-run',str(app),'--from-ref','1','--to-ref','2',*flags,'a.js']
+
+                def verify(actual_rdp,target,folder):
+                    self.assertIs(actual_rdp,rdp)
+                    self.assertEqual((target,folder),(app,artifacts))
+                    return dict(dllSha256=owner['child']['assemblySha256'])
+
+                def dispatch(host,argv,*_):
+                    output=Path(argv[argv.index('--worker')+1])
+                    self.assertEqual(host,owner['root'])
+                    self.assertEqual(argv[argv.index('--artifacts-directory')+1],str(artifacts))
+                    file=output/'plan.json'
+                    plan=u.read(file)
+                    self.assertEqual(plan['artifacts'],str(artifacts))
+                    if corrupt:u.save(file,dict(plan,artifacts=str(root)))
+                    return dict(returnCode=u.main(argv[3:]),timedOut=False,windowsSessionId=4)
+
+                def install(pilot,output,*_):
+                    self.assertEqual(pilot,app/'User/JsScript/ActOnePilot')
+                    u.save(output/'result.json',{'status':'installed'})
+
+                with (
+                    patch.object(u,'REPO',root), patch.dict(u.ROUTE,helpers=lambda:(rdp,None,None)),
+                    patch.object(u,'terminal_run',return_value=pin),
+                    patch.object(u,'committed',return_value=(['1','2'],self.blobs)),
+                    patch.object(rdp,'discover',return_value={'instances':list(owner.values())}),
+                    patch.object(reconcile,'verified_package',side_effect=verify) as checked,
+                    patch.object(child_runner,'windows_identity'),
+                    patch.object(child_runner,'require_ordinary_rdp'),
+                    patch.object(rdp,'run_command',side_effect=dispatch),
+                    patch.object(u,'install',side_effect=install) as write,
+                ):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        if corrupt:
+                            with self.assertRaisesRegex(RuntimeError,'plan'):u.main(command)
+                            write.assert_not_called()
+                        else:
+                            self.assertEqual(u.main(command),0)
+                            write.assert_called_once()
+                    self.assertEqual(checked.call_count,2)
 
     def test_public_run_must_be_terminal_and_belong_to_the_current_pair(self):
         run=Path(self.tmp.name)/'completed.rdp';run.mkdir();pin=self.pins();owner=pin['owner']

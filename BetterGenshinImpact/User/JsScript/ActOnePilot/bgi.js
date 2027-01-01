@@ -767,12 +767,8 @@ function actOneWarningBounds(c){
         Math.abs(Math.hypot(c.x-960,c.y-540)-495)<=42;
 }
 
-// The boulder at the first bend forms a diagonal boundary against the sunset.
-// Check that the same edge continues above and below the suspected marker.
-function actOneSunlitEdge(img,part,dispose) {
-    if(!(part.x>=1450&&part.x<=1700&&part.y>=50&&part.y<=230&&
-         part.height>10&&part.height<=20&&part.width>0&&part.width<part.height&&
-         part.rectangularity>=0&&part.rectangularity<.25))return null;
+// Only count colors in this small window around the actual candidate.
+function actOneEdgeCounter(img,part,dispose) {
     var cv=OpenCvSharp.OpenCvSharp,left=Math.round(part.x)-24,top=Math.round(part.y)-16;
 
     // Each mask is evaluated in OpenCV on the current image. No new capture or OCR.
@@ -787,6 +783,15 @@ function actOneSunlitEdge(img,part,dispose) {
         }
     }
 
+    return {pixels:pixels,window:{left:left,top:top,width:48,height:32}};
+}
+// The boulder at the first bend forms a diagonal boundary against the sunset.
+// Check that the same edge continues above and below the suspected marker.
+function actOneSunlitEdge(img,part,dispose) {
+    if(!(part.x>=1450&&part.x<=1700&&part.y>=50&&part.y<=230&&
+         part.height>10&&part.height<=20&&part.width>0&&part.width<part.height&&
+         part.rectangularity>=0&&part.rectangularity<.25))return null;
+    var edge=actOneEdgeCounter(img,part,dispose),pixels=edge.pixels;
     var rockLow=[55,85,185],rockHigh=[90,145,244];
     if(pixels(0,0,20,6,[95,190,245],[150,245,255])!==20*6||
        pixels(12,24,36,8,rockLow,rockHigh)!==36*8||
@@ -796,7 +801,25 @@ function actOneSunlitEdge(img,part,dispose) {
     if(pixels(0,0,48,32,[55,85,185],[150,245,255])!==48*32||
        pixels(0,0,48,32,[0,0,245],[255,110,255])!==0||
        pixels(0,0,48,32,[90,0,230],[255,115,255])!==0)return null;
-    return {left:left,top:top,width:48,height:32};
+    return edge.window;
+}
+
+// At a shallower angle the sunset ridge rises from left to right.
+// Across the same three rows we see sky on the left and rock on the
+// right. Reject the match on even one bright bar pixel or dark outline.
+function actOneSlopingRidge(img,part,dispose) {
+    if(!(part.x>=1720&&part.x<=1790&&part.y>=197&&part.y<=240&&
+        part.width>10&&part.width<=40&&part.height>0&&part.height<=8&&
+        part.rectangularity>=0&&part.rectangularity<.2))return null;
+    var edge=actOneEdgeCounter(img,part,dispose),pixels=edge.pixels;
+    var skyLo=[110,210,250],skyHi=[135,230,255];
+    if(pixels(0,8,6,3,skyLo,skyHi)!==18||
+       pixels(42,8,6,3,[85,100,225],[110,150,250])!==18||
+       pixels(0,0,48,3,skyLo,skyHi)!==144||
+       pixels(0,29,48,3,[90,90,195],[120,180,225])!==144||
+       pixels(0,0,48,32,[70,95,200],[130,225,255])!==48*32||
+       pixels(0,0,48,32,[0,0,245],[255,139,255])!==0)return null;
+    return edge.window;
 }
 
 // At Katheryne's counter a wooden seam falls inside the HUD's warning ring.
@@ -12360,14 +12383,19 @@ function createActOneAdapter(sessionId,options) {
                                     }
                                     // A stationary return-camera request may see sunlit rock above the road.
                                     // Keep the scan ambiguous. Only the camera step can use this evidence.
-                                    else if(request&&request.lowerReturnView===true&&request.mission==='questStep'&&
-                                        request.step==='explorationWaypointRelook'&&!hud.hostileDirectionArrow&&parts.length<=2&&
-                                        pos.map==='Teyvat'&&Math.hypot(pos.x+1187,pos.y-2207)<=2&&Math.abs(pos.cameraAngle-157)<=8&&
-                                        request.waypoints?.length===1&&request.waypoints[0].map==='Teyvat'&&
-                                        Math.hypot(request.waypoints[0].x+1174,request.waypoints[0].y-2196.8)<1){
-                                        enemyBarDiagnostic.fieldCandidates=parts.map(function(c){
+                                    else if(request&&!hud.hostileDirectionArrow&&parts.length<=2&&pos.map==='Teyvat'){
+                                        var bend=p=>p&&p.map==='Teyvat'&&Math.hypot(p.x+1174,p.y-2196.8)<1;
+                                        var rock=request.lowerReturnView===true&&request.mission==='questStep'&&
+                                            request.step==='explorationWaypointRelook'&&
+                                            Math.hypot(pos.x+1187,pos.y-2207)<=2&&Math.abs(pos.cameraAngle-157)<=8&&
+                                            request.waypoints?.length===1&&bend(request.waypoints[0]);
+                                        var slope=request.mission==='navigation'&&request.requireMeasuredGround===true&&
+                                            request.objective==='Explore for Adventure Rank'&&request.groundHandoff==='world'&&
+                                            Math.hypot(pos.x+1185,pos.y-2206)<=2&&Math.abs(pos.cameraAngle-141)<=6&&
+                                            parts.length===1&&Array.isArray(request.waypoints)&&request.waypoints.some(bend);
+                                        if(rock||slope)enemyBarDiagnostic.fieldCandidates=parts.map(function(c){
                                             if(actOneOutdoorEnemyBarCandidate(c,rows))return c;
-                                            var edge=actOneSunlitEdge(img,c,dispose);
+                                            var edge=(slope?actOneSlopingRidge:actOneSunlitEdge)(img,c,dispose);
                                             if(!edge)return c;
                                             return Object.assign({},c,{sunlitEdge:Object.assign({
                                                 session:session,frameId:frame,capturedAt:t0

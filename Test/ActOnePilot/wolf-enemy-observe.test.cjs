@@ -1143,3 +1143,34 @@ test('a similar contour without the surrounding rock, or with even one warning-c
         assert.ok(!observation.hud.enemyBarDiagnostic.fieldCandidates.some(c=>c.sunlitEdge),String(change));
     }
 });
+
+test('on the walk back, identify the sloping ridge but keep the scan ambiguous',async()=>{
+    for(const view of towerSunset.slopes){
+        const read=edit=>towerRead(view,(scene,rgb)=>{
+            scene.map={x:-1184.93,y:2206.08};
+            scene.bearing=140.5;
+            scene.request={mission:'navigation',objective:'Explore for Adventure Rank',
+                groundHandoff:'world',requireMeasuredGround:true,waypoints:scene.request.waypoints};
+            edit?.(scene,rgb);
+        });
+        const {groundScans,observation}=await read();
+        assert.equal(groundScans,1);
+        const {hud,session,frameId}=observation;
+        assert.equal(hud.enemyBarObservation.state,'ambiguous');
+        assert.deepEqual(hud.enemyBarDiagnostic.fieldCandidates[0].sunlitEdge,{
+            session,frameId,capturedAt:hud.captureStamp.capturedAt,
+            left:view.tile.x,top:view.tile.y,width:48,height:32});
+
+        for(const edit of [
+            // RGB of the bar over the ranged enemy. One pixel at the candidate center is enough.
+            (scene,rgb)=>rgb.set([255,90,90],(16*48+24)*3),
+            (scene,rgb)=>rgb.set(rgb.subarray(3*8*48,3*(8*48+6)),3*(8*48+42)),
+            scene=>scene.bearing=157,
+            scene=>scene.request.waypoints[0].x+=24
+        ]){
+            const {observation:obs}=await read(edit);
+            assert.equal(obs.hud.enemyBarObservation.state,'ambiguous');
+            assert.ok(!obs.hud.enemyBarDiagnostic.fieldCandidates.some(c=>c.sunlitEdge),String(edit));
+        }
+    }
+});

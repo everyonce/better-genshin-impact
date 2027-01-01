@@ -281,13 +281,24 @@ const spires = {
     ]
 };
 
+// The edge of the ridge behind the first party slot, seen a few steps after leaving the tower.
+const ridgeCrops = require('./fixtures/tower-exit-sunset.json').slopes;
+const [firstSlope, secondSlope] = ridgeCrops.map(({parts}) =>
+    parts.map(({x, y, width, height, rectangularity}) => [x, y, width, height, rectangularity]));
+const slope = {
+    x: -1184.93, y: 2206.08, yaw: 140.5,
+    beforeStep: {x: -1185.27, y: 2207.07},
+    target: {map: 'Teyvat', x: -1174, y: 2196.8},
+    first: firstSlope, second: secondSlope
+};
+
 // Reach the recorded pose with one step. Changing pitch puts grass behind
 // the party icons and takes the skyline out of view.
 async function walkBackAtSunset(scene, {change, outbound, clear, delay} = {}) {
     const goal = !outbound && scene.target || {map: 'Teyvat', x: outbound ? -1162 : -1120.64, y: outbound ? 2195 : 2190.83};
     const route = {...request, groundHandoff: true, waypoints: [goal], expectedUid: '000000001'};
     const keys = [], pitches = [];
-    const p = {map: 'Teyvat', x: scene.x + (outbound ? 4 : -4), y: scene.y};
+    const p = {map: 'Teyvat', x: scene.x + (outbound ? 4 : -4), y: scene.y, ...scene.beforeStep};
     let yaw = mission.bearing(p, goal), id = 0;
 
     function see(now) {
@@ -299,6 +310,10 @@ async function walkBackAtSunset(scene, {change, outbound, clear, delay} = {}) {
             const rows = id === keys[0] + 1 ? scene.first : scene.second || scene.first;
             const fieldCandidates = rows.map(([x, y, width, height, rectangularity = .3]) =>
                 ({x, y, width, height, rectangularity}));
+            if (scene === slope) {
+                const {x, y, w, h} = ridgeCrops[rows === scene.first ? 0 : 1].tile;
+                fieldCandidates[0].sunlitEdge = {...f.hud.captureStamp, left:x, top:y, width:w, height:h};
+            }
             f.hud.enemyBarDiagnostic = {fieldCandidates};
             Object.assign(f.hud.enemyBarObservation, {
                 candidateCount: rows.length, reason: 'unanchored_bar_shaped_components'
@@ -325,6 +340,7 @@ async function walkBackAtSunset(scene, {change, outbound, clear, delay} = {}) {
             keys.push(id);
             if (keys.length === 1) {
                 p.x = scene.x;
+                p.y = scene.y;
                 if (!outbound) yaw = scene.yaw;
             } else {
                 const distance = Math.hypot(goal.x - p.x, goal.y - p.y);
@@ -361,7 +377,7 @@ test('keep still if a red shape looks less like the distant spires', async () =>
 });
 
 test('change the view in place at the return road glints', async () => {
-    for (const scene of [rim, sails, spires]) {
+    for (const scene of [rim, sails, spires, slope]) {
         const {result, keys, pitches} = await walkBackAtSunset(scene);
         assert.equal(result.status, 'arrived', result.reason);
         const [view] = result.sideSteps;
@@ -372,6 +388,15 @@ test('change the view in place at the return road glints', async () => {
         assert.equal(view.confirmedFrameId, pitches[0] + 2);
         assert.ok(keys[1] >= view.confirmedFrameId);
     }
+});
+
+test('leave the camera up if only the first image explains the ridge', async () => {
+    const walk = await walkBackAtSunset(slope, {change(f, i) {
+        if (i !== 2) return;
+        f.hud.enemyBarDiagnostic.fieldCandidates[0].sunlitEdge.frameId--;
+    }});
+    assert.deepEqual(walk.pitches, []);
+    assert.equal(walk.result.status, 'stopped');
 });
 
 test('keep the camera level for the archer on the way out and on a clear return', async () => {
@@ -1608,8 +1633,10 @@ for(const burst of [null,
     {x:1591.5,y:347.5,width:3,height:3,rectangularity:0},
     {x:1594,y:375,width:2,height:4,rectangularity:.83},
     {x:1593,y:368.5,width:2,height:3,rectangularity:1},
-    {x:1596.5,y:355.5,width:3,height:5,rectangularity:.5625}
-])test((burst?'Pyro button at y='+burst.y:'fountain flicker')+' still requires a fresh clear scan after a stationary recheck',async()=>{
+    {x:1596.5,y:355.5,width:3,height:5,rectangularity:.5625},
+    {x:1621,y:584.5,width:12,height:3,rectangularity:4/11,
+        name:{text:'Lisa',x:1716,y:530,width:49,height:25}}
+])test((burst?(burst.name?.text||'Amber')+' burst at y='+burst.y:'fountain flicker')+' still requires a fresh clear scan after a stationary recheck',async()=>{
     const goal={map:'Teyvat',x:-882.15,y:2262.4},req={...request,expectedUid:'123456789',waypoints:[goal]};
     if(burst)Object.assign(goal,{x:-853.3,y:2199.1});
     const modes=['clear','threat','warning','persistent','damage'];
@@ -1624,8 +1651,8 @@ for(const burst of [null,
                 o.hud.enemyBarObservation.reason='unanchored_bar_shaped_components';
                 o.hud.enemyBarDiagnostic={fieldCandidates:[{x:1188.5,y:467,width:11,height:6,rectangularity:.07}]};
                 if(burst){
-                    if(mode!=='no name')o.ocr.push({text:'Amber',x:1690,y:347,width:71,height:23});
-                    const fleck={...burst};
+                    if(mode!=='no name')o.ocr.push(burst.name??{text:'Amber',x:1690,y:347,width:71,height:23});
+                    const {name,...fleck}=burst;
                     if(mode==='wrong place')fleck.x-=15;
                     if(mode==='big')fleck.width=18;
                     o.hud.enemyBarDiagnostic.fieldCandidates=[fleck];

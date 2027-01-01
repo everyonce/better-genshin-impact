@@ -109,14 +109,25 @@ var ActOneMission = (function () {
             f.redPixels>0&&f.redPixels<=count&&f.unmatchedPixels===0;
     }
 
-    function sunlitEdgeVerified(frame,target,c) {
+    function edgeOnThisImage(frame,c) {
         // An explanation from the previous view cannot authorize this camera turn.
         var edge=c.sunlitEdge,stamp=frame.hud.captureStamp;
         return edge&&stamp&&edge.session===frame.session&&edge.frameId===frame.frameId&&
             edge.capturedAt===stamp.capturedAt&&edge.width===48&&edge.height===32&&
-            edge.left===Math.round(c.x)-24&&edge.top===Math.round(c.y)-16&&
+            edge.left===Math.round(c.x)-24&&edge.top===Math.round(c.y)-16;
+    }
+    function sunlitEdgeVerified(frame,target,c) {
+        return edgeOnThisImage(frame,c)&&
             c.height<=20&&c.width<c.height&&c.rectangularity<.25&&
             Math.hypot(frame.map.x+1187,frame.map.y-2207)<=2&&Math.abs(frame.map.cameraAngle-157)<=8&&
+            Math.hypot(target.x+1174,target.y-2196.8)<1;
+    }
+    // A sloping ridge seen at the bend permits only a tilt in place.
+    function slopingRidgeVerified(frame,target,c) {
+        return edgeOnThisImage(frame,c)&&
+            c.x>=1720&&c.x<=1790&&c.y>=197&&c.y<=240&&c.width>10&&c.width<=40&&
+            c.height>0&&c.height<=8&&c.rectangularity>=0&&c.rectangularity<.2&&
+            Math.hypot(frame.map.x+1185,frame.map.y-2206)<=2&&Math.abs(frame.map.cameraAngle-141)<=6&&
             Math.hypot(target.x+1174,target.y-2196.8)<1;
     }
     function roofVerified(frame,target,c){
@@ -152,6 +163,18 @@ var ActOneMission = (function () {
         var nameCenter=names[0].y+names[0].height/2;
         return fragments.every(c=>c.width<=4&&c.height<=5&&
             Math.abs(c.x-1593)<=4&&Math.abs(c.y-nameCenter)<=25);
+    }
+    // The red flower under Lisa's Electro icon covered just its bottom
+    // edge. Look again without moving. The new scan still decides.
+    function belowLisaBurst(current,fragments) {
+        if(fragments.length!==1||!Array.isArray(current.ocr))return false;
+        var c=fragments[0];
+        if(c.width>12||c.height>3||c.rectangularity>.4||Math.abs(c.x-1620)>4)return false;
+        var names=current.ocr.filter(r=>r&&r.text==='Lisa'&&r.x>=1710&&r.x<=1730&&
+            r.y>=220&&r.y<=560&&r.height>=18&&r.height<=32);
+        if(names.length!==1)return false;
+        var below=c.y-(names[0].y+names[0].height/2);
+        return below>=39&&below<=44;
     }
     // Use the walking bearing only on the streets and bridge where the minimap cone
     // is unreliable. Clip to the measured centerline outside the open guild street.
@@ -343,7 +366,9 @@ var ActOneMission = (function () {
                     return high||Math.abs(radius-495)>55;
                 // The larger glints on the windmills were all well beyond
                 // the warning ring, high up, and irregularly shaped.
-                return high&&radius>550&&c.width<=10&&c.height<=12&&c.rectangularity<.6;
+                return high&&radius>550&&(
+                    c.width<=10&&c.height<=12&&c.rectangularity<.6 ||
+                    view.hud.enemyBarDiagnostic.fieldCandidates.length===1&&slopingRidgeVerified(view,target,c));
             });
         }
         // Only the exploration walk can vary its view of this road. Keep the
@@ -1332,7 +1357,7 @@ var ActOneMission = (function () {
                 Math.hypot(current.map.x+879,current.map.y-2268)<=7&&
                 fragments.every(c=>c.width<=14&&c.height<=10&&c.rectangularity<=.35&&
                     Math.abs(Math.hypot(c.x-960,c.y-540)-495)>55);
-            if(!atFountain&&!besideAmberBurst(current,fragments))return reason;
+            if(!atFountain&&!besideAmberBurst(current,fragments)&&!belowLisaBurst(current,fragments))return reason;
 
             var previous=current;
             api.checkStop();await api.sleep(100);api.checkStop();

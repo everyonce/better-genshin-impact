@@ -1797,13 +1797,15 @@ function actOneLabeledHutGuard(position, stamp, candidates, outdoor, readLabel) 
     if (outdoor.length && outdoor[0] !== tip) return null;
 
     const {x, y, width, height, rectangularity} = tip;
-    if (x >= 350 && x <= 1600 && y >= 200 && y <= 850 &&
+    if (x >= 16 && x <= 1820 && y >= 200 && y <= 850 &&
         width >= 3 && width < 16 && height >= 3 && height <= 8 &&
         rectangularity >= .6 && rectangularity <= 1.05) {
         // Once he reaches the cooking fire, the nameplate grows
         // from 65 to 88 pixels wide. Try the more likely size first.
         const near = 4/3;
         const scales = height >= 6 ? [near, 1] : [1, near];
+        // We measured a 76-pixel rail as the archer sidestepped.
+        if (height === 5 || height === 6) scales.push(7/6);
         for (const scale of scales) {
             if (scale === near ? height < 5 : height > 6) continue;
             const left = x - width/2 - 6 * scale, top = Math.round(y) - 30 * scale;
@@ -1868,7 +1870,7 @@ function actOneSelectedGuard(position, stamp, tips, checkEnd, readArrow) {
     if (!arrow) return null;
     const gap = red.y - arrow.y;
     const offset = arrow.x - left;
-    if (!(gap >= arrow.width * 1.1 && gap <= arrow.width * 1.6 &&
+    if (!(gap >= arrow.width && gap <= arrow.width * 1.6 &&
           Math.abs(offset - 1.9 * arrow.width) <= 3)) return null;
     return {red, bar:{...red, selection:{...stamp, arrow, pointedEnd:true}}};
 }
@@ -1885,39 +1887,48 @@ function actOneReadTargetArrow(img, bar, cv, dispose, scale = 'near') {
             dispose(view);
         }
     }
+    function scan(min) {
+        try {
+            mask = roi.srcMat.inRange(new cv.Scalar(min, min, min), new cv.Scalar(255, 255, 255));
+            var shapes = mask.findContoursAsArray(cv.RetrievalModes.External, cv.ContourApproximationModes.ApproxSimple);
+            var count = shapes && (shapes.length ?? shapes.Length);
+            if (!Number.isInteger(count) || count > 32) return null;
+            var arrow = null;
+            for (var i = 0; i < count; ++i) {
+                var bounds = cv.Cv2.boundingRect(shapes[i]);
+                var l = Number(bounds.x), t = Number(bounds.y), w = Number(bounds.width), h = Number(bounds.height);
+                var dx = l + w / 2 - 30;
+                const atTip = scale === 'pointedEnd';
+                const distant = scale === 'distant';
+                const fits = atTip
+                    ? w >= 20 && w <= 28 && h >= .60*w && h <= .85*w && t >= 9 && t <= 32
+                    : distant
+                    ? w >= 15 && w <= 19 && h >= 10 && h <= 13 && t >= 27 && t <= 33
+                    : w >= 22 && w <= 28 && h >= 14 && h <= 20 && t >= 16 && t <= 24;
+                if (!fits || ![l, t, w, h].every(Number.isInteger) || Math.abs(dx) > (atTip ? 16 : 3))
+                    continue;
+
+                var third = Math.floor(h / 3), wing = Math.floor(w / 3), tip = t + h - third;
+                var middle = coverage(l, t + third, w, h - 2 * third);
+                if (!(middle >= .40 && middle <= .65 && coverage(l, t, w, third) >= (distant ? .75 : .78) &&
+                    coverage(l, tip, wing, third) <= .12 && coverage(l + w - wing, tip, wing, third) <= .12 &&
+                    coverage(l + wing, tip, w - 2 * wing, third) >= .32)) continue;
+
+                if (arrow) return null;
+                arrow = {x: x + l + w / 2, y: y + t + h / 2, width: w, height: h};
+            }
+            return arrow;
+        } finally {
+            dispose(mask);
+            mask = null;
+        }
+    }
     try {
         roi = img.deriveCrop(x, y, 60, 54);
-        mask = roi.srcMat.inRange(new cv.Scalar(170, 170, 170), new cv.Scalar(255, 255, 255));
-        var shapes = mask.findContoursAsArray(cv.RetrievalModes.External, cv.ContourApproximationModes.ApproxSimple);
-        var count = shapes && (shapes.length ?? shapes.Length);
-        if (!Number.isInteger(count) || count > 32) return null;
-        var arrow = null;
-        for (var i = 0; i < count; ++i) {
-            var bounds = cv.Cv2.boundingRect(shapes[i]);
-            var l = Number(bounds.x), t = Number(bounds.y), w = Number(bounds.width), h = Number(bounds.height);
-            var dx = l + w / 2 - 30;
-            const atTip = scale === 'pointedEnd';
-            const distant = scale === 'distant';
-            const fits = atTip
-                ? w >= 20 && w <= 28 && h >= .60*w && h <= .85*w && t >= 9 && t <= 26
-                : distant
-                ? w >= 15 && w <= 19 && h >= 10 && h <= 13 && t >= 27 && t <= 33
-                : w >= 22 && w <= 28 && h >= 14 && h <= 20 && t >= 16 && t <= 24;
-            if (!fits || ![l, t, w, h].every(Number.isInteger) || Math.abs(dx) > (atTip ? 16 : 3))
-                continue;
-
-            var third = Math.floor(h / 3), wing = Math.floor(w / 3), tip = t + h - third;
-            var middle = coverage(l, t + third, w, h - 2 * third);
-            if (!(middle >= .40 && middle <= .65 && coverage(l, t, w, third) >= (distant ? .75 : .78) &&
-                coverage(l, tip, wing, third) <= .12 && coverage(l + w - wing, tip, wing, third) <= .12 &&
-                coverage(l + wing, tip, w - 2 * wing, third) >= .32)) continue;
-
-            if (arrow) return null;
-            arrow = {x: x + l + w / 2, y: y + t + h / 2, width: w, height: h};
-        }
-        return arrow;
+        // If the selected enemy's white arrow overlaps
+        // the grey lettering of his level, separate them.
+        return scan(170) ?? (scale === 'pointedEnd' ? scan(180) : null);
     } finally {
-        dispose(mask);
         dispose(roi);
     }
 }
@@ -6651,21 +6662,32 @@ function createActOneAdapter(sessionId,options) {
                         }
                     }
                 }
-                if (!outdoor.length && railTips?.length) {
-                    const hit = actOneSelectedHillBar(position, stamp, railTips, center =>
+                if (!outdoor.length && railTips && candidates.length && actOneInHillClearing(position)) {
+                    // An archer can sidestep all the way to the edge of
+                    // the screen. Don't OCR every red fleck out there.
+                    // Pair the bar with the game's white targeting arrow.
+                    const tips = candidates.filter(p => p.width >= 4 && p.width < 16 &&
+                        p.height >= 4 && p.height <= 10 && p.y >= 200 && p.y <= 850);
+                    let point;
+                    const hit = actOneSelectedHillBar(position, stamp, tips, center =>
                         actOneReadTargetArrow(img, center, OpenCvSharp.OpenCvSharp, dispose, 'distant')) ??
-                        actOneSelectedGuard(position, stamp, railTips,
-                            red => actOneRedBarEnd(mask,
-                                red.x - red.width/2 - left, red.y - red.height/2 - top,
-                                red.width, red.height, OpenCvSharp.OpenCvSharp, dispose),
+                        actOneSelectedGuard(position, stamp, tips,
+                            red => {
+                                const ok = actOneRedBarEnd(mask,
+                                    red.x - red.width/2 - left, red.y - red.height/2 - top,
+                                    red.width, red.height, OpenCvSharp.OpenCvSharp, dispose);
+                                if (ok) point = red;
+                                return ok;
+                            },
                             center => actOneReadTargetArrow(img, center, OpenCvSharp.OpenCvSharp, dispose, 'pointedEnd'));
-                    if (hit) {
-                        outdoor.push(hit.bar);
-                        if (groundObservation && !enemyBarDiagnostic.fieldCandidates.includes(hit.red))
-                            enemyBarDiagnostic.fieldCandidates.push(hit.red);
-                    }
+                    if (hit) outdoor.push(hit.bar);
+                    // Without the arrow or badge, the pointed red end
+                    // is reason to look again before declaring all clear.
+                    const suspect = hit?.red ?? point;
+                    if (groundObservation && suspect && !enemyBarDiagnostic.fieldCandidates.includes(suspect))
+                        enemyBarDiagnostic.fieldCandidates.push(suspect);
                 }
-                const pending = !outdoor.length || outdoor.length === 1 && outdoor[0].width < 16;
+                const pending = !outdoor.length || outdoor.length === 1 && outdoor[0].width < 16 && !outdoor[0].selection;
                 if (pending && candidates.length === 1 && actOneInHillClearing(position) &&
                     (groundObservation || request?.step === 'actTwoFieldCombat')) {
                     const labeled = actOneHutBadgeReader(img, OpenCvSharp.OpenCvSharp, dispose, detect =>

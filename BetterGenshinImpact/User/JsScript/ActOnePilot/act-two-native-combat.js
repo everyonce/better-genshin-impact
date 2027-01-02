@@ -69,6 +69,7 @@
    return o.hud.health?.max === 4015 && o.hud.enemyBars.length === 1 &&
      b.width >= 3 && b.width < 16 && b.rectangularity >= .6 &&
      (mark.scale === 1 && b.height <= 6 ||
+      mark.scale === 7/6 && (b.height === 5 || b.height === 6) ||
       mark.scale === 4/3 && b.height >= 5 && b.height <= 8) &&
      mark.left === b.x - b.width/2 - 6*mark.scale && mark.top === Math.round(b.y) - 30*mark.scale;
   }
@@ -81,7 +82,7 @@
    return b.width >= 4 && b.width <= 10 && b.height >= 5 && b.height <= 10 &&
      b.rectangularity >= .60 &&
      a.width >= 20 && a.width <= 28 && a.height >= .60*a.width && a.height <= .85*a.width &&
-     gap >= 1.1*a.width && gap <= 1.6*a.width && Math.abs(offset - 1.9*a.width) <= 3;
+     gap >= a.width && gap <= 1.6*a.width && Math.abs(offset - 1.9*a.width) <= 3;
   }
 
   if (a.width < 15 || a.width > 19 || a.height < 10 || a.height > 13) return false;
@@ -96,10 +97,13 @@
   const ambush=o&&thirdCamp(o.map)&&ambushObjective(o.hud&&o.hud.objectives);
   return (o?.hud?.enemyBars || []).filter(b => {
    if (![b.x,b.y,b.width,b.height,b.rectangularity].every(Number.isFinite) ||
-       b.x < 350 || b.x > 1600 || b.y < (ambush ? 30 : 200) || b.y > (ambush ? 900 : 850) ||
+       b.x - b.width/2 < 0 || b.x + b.width/2 > 1920 || b.y < (ambush ? 30 : 200) || b.y > (ambush ? 900 : 850) ||
        b.height < 3 || b.height > 20 || b.rectangularity > 1.05) return false;
 
-   return (b.rectangularity >= .8 && b.width >= 16 && b.width <= 300 && b.width/b.height >= 3.5) || markedShortBar(o,b);
+   const central = b.x >= 350 && b.x <= 1600;
+   // The archer by the pot sidesteps as he fires. Follow him
+   // to the edge only if we have his nameplate or target arrow.
+   return (central && b.rectangularity >= .8 && b.width >= 16 && b.width <= 300 && b.width/b.height >= 3.5) || markedShortBar(o,b);
   });
  }
  // Explicit untracked field combat requires every measured bar to qualify.
@@ -155,8 +159,10 @@
  }
  // Frostgnaw can hit a guard who's a little off to the side.
  function skillInReach(b) {
-  return b.height >= 6 && b.width >= 80 &&
-    Math.hypot((b.x - 960) / 425, (b.y - 550) / 180) <= 1;
+  // Account for the empty part of an injured enemy's bar.
+  const nearBadge = b.levelBadge?.scale === 4/3 || b.selection?.arrow?.width >= 22;
+  return b.height >= 6 && (nearBadge || b.width >= 80) &&
+    Math.hypot((aimX(b) - 960) / 425, (b.y - 550) / 180) <= 1;
  }
 
  // At the hut, a hilichurl charged while the others were still

@@ -838,6 +838,7 @@ test('turn once to see the bar behind the quest icon on the return from the hill
 
 // Red and white masks from the retreating archer's health bar.
 // The second view was farther away as he retreated towards the fence.
+// In the third he sidestepped to the edge of the screen by the pot.
 const lastRedPixels = [
     {
         "red": {
@@ -923,6 +924,47 @@ const lastRedPixels = [
             ".........###.........",
             ".........###.........",
             ".........###........."
+        ]
+    },
+    {
+        "red": {
+            "x": 130,
+            "y": 510,
+            "width": 6,
+            "height": 6,
+            "rectangularity": 0.84
+        },
+        "pixels": [
+            "..####",
+            ".#####",
+            "######",
+            "######",
+            ".#####",
+            "..####"
+        ],
+        "box": {
+            "x": 18,
+            "y": 31,
+            "width": 21,
+            "height": 16
+        },
+        "arrow": [
+            "#####################",
+            ".####################",
+            "..##################.",
+            "..#################..",
+            "...###############...",
+            "....#############....",
+            "....#############....",
+            ".....############....",
+            "......##########.....",
+            ".......########......",
+            ".......#######.......",
+            "........######.......",
+            "........#####........",
+            ".........####........",
+            "..#.......##.........",
+            "..##...#..##........."
         ]
     }
 ];
@@ -1146,13 +1188,13 @@ test('approach the archer at the pot as his badge grows', async () => {
     const stamp = {session, source:'game-capture-start', frameId:12, capturedAt:1000};
     const map = {"x":-1482.24609375,"y":2193.59765625,"map":"Teyvat","cameraAngle":195};
 
-    async function approach(tip, expectedCrop) {
+    async function approach(tip, ...expectedCrops) {
         const reads = [];
         const guard = ctx.actOneLabeledHutGuard(map,stamp,[tip],[],(...region) => {
             reads.push(region);
-            return true;
+            return reads.length === expectedCrops.length;
         });
-        assert.deepEqual(reads,[expectedCrop]);
+        assert.deepEqual(reads,expectedCrops);
         const view = {session,frameId:12,map,timestamp:1200,hud:{
             health:{current:3846,max:4015}, enemyBars:[guard], captureStamp:stamp,
             objectives:[], world:true, groundControls:true
@@ -1172,4 +1214,6 @@ test('approach the archer at the pot as his badge grows', async () => {
     const close = {"x":462,"y":498,"width":6,"height":6,"rectangularity":0.78};
     assert.equal(await approach(distant,[641,449,1]),'turn -126');
     assert.equal(await approach(close,[451,458,4/3]),'forward VK_A');
+    const edge = {"x":156,"y":497,"width":4,"height":6,"rectangularity":0.8666666666666667};
+    assert.equal(await approach(edge,[146,457,4/3],[148,467,1],[147,462,7/6]),'turn -200');
 });

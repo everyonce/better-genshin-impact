@@ -3012,6 +3012,67 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 conversations = sum(q['mission'] == 'dialogue' for q in pilot.calls)
                 self.assertEqual(conversations, int(expected == 'arrived'))
 
+    def test_enemy_appears_after_kaeya_stops_by_the_hut(self):
+        waypoint = dict(map='Teyvat', x=-1486.92, y=2176.88)
+        self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE, waypoints=[
+            dict(map='Teyvat', x=-1481, y=2160), waypoint])
+
+        for case in ('warning', 'combat disabled', 'old scan', 'away', 'still threatened'):
+            with self.subTest(case=case):
+                self.progress = Path(self.temp.name) / f'steps-{case}.json'
+                clear = controller_scene(objective='')
+                clear['map'].update(x=-1487.35, y=2176.15, cameraAngle=247.5)
+                danger = copy.deepcopy(clear)
+                if case == 'away':
+                    danger['map']['y'] -= 4
+                marker = dict(x=1461, y=494.5)
+                danger['hud'].update(
+                    hostileDirectionArrow=dict(kind='single-hostile-direction-arrow', side='right', **marker),
+                    enemyBarDiagnostic=dict(fieldCandidates=[marker]))
+                look = copy.deepcopy(clear)
+                look['map']['cameraAngle'] = 280
+                end = danger if case == 'still threatened' else look
+                script = [dict(self.arrival(2, danger), frames=5),
+                          dict(mission='questStep', source=look, frames=2, result={}),
+                          dict(self.arrival(1, end), frames=5)]
+                pilot = ReplayPilot(self.clock, script, source=clear)
+                pilot.continuous_walk_limit_ms = lambda _: 65000
+                send = pilot.execute
+
+                def game(mission, source, fields, deadline, save_pending):
+                    row = send(mission, source, fields, deadline, save_pending)
+                    frame = pilot.source
+                    n = frame['frameId']
+                    record_ground_scan(frame)
+                    if frame['hud'].get('hostileDirectionArrow'):
+                        frame['hud']['enemyBarObservation'].update(
+                            frameId=n-1 if case == 'old scan' else n, candidateCount=1,
+                            state='ambiguous', reason='unanchored_bar_shaped_components')
+                    result = row['receipt']['details']['result']
+                    if mission == 'navigation':
+                        result['worldArrival'] = dict(session=pilot.session, arrivalFrameId=n-2,
+                            waypoint=waypoint, confirmedFrameId=n-1)
+                    elif fields.get('step') == 'actTwoFaceFieldEnemy':
+                        result.update(side='right', sourceFrameId=n-1, frameId=n,
+                                      capturedAt=frame['timestamp'], viewChanged=True, turnSent=True)
+                    row.update(observation=pilot.current())
+                    return row
+
+                pilot.execute = game
+                report = self.run_controller(pilot, continuous_ground='world',
+                                             allow_field_combat=case != 'combat disabled')
+                turned = case in ('warning', 'still threatened')
+                calls = ['observe', 'navigation']
+                if turned:
+                    calls += ['observe', 'actTwoFaceFieldEnemy', 'observe', 'navigation']
+                self.assertEqual([r.get('step', r['mission']) for r in pilot.calls], calls)
+                self.assertEqual('arrivalThreat' in report, turned)
+                self.assertFalse(report.get('fieldCombatRewards'))
+                self.assertEqual(report['status'], 'arrived' if case == 'warning' else 'stopped')
+                if turned:
+                    self.assertEqual(pilot.calls[-1]['waypoints'], [waypoint])
+                self.assertEqual('worldArrival' in report, case == 'warning')
+
     def test_continuous_arrival_late_after_receipt_wait_gets_bounded_stationary_recheck(self):
         self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
         fresh = ('fresh','slow_ocr','no label','damaged','queued')

@@ -2562,6 +2562,18 @@ def clear_arrival_scene(source, session, now, max_age_ms):
             and hp['current'] >= .85 * hp['max'])
 
 
+def enemy_at_waypoint(frame, waypoint, session, uid, now):
+    """Did an enemy appear where we just stopped? Used only to request a fresh look."""
+    if not positive_parking_field(frame, session, uid) or not fresh_ground_observation(frame, now):
+        return False
+    p = frame['map']
+    if math.hypot(p['x'] - waypoint['x'], p['y'] - waypoint['y']) > 2:
+        return False
+    hud, hp = frame['hud'], frame['hud']['health']
+    return (hp['current'] >= .85 * hp['max'] and not hud.get('lowHealth') and not hud.get('aerialBossVisible')
+            and (field_entry_arrow(frame, session, uid, now) or ground_scan_has_combat_pack(frame, now)))
+
+
 def continuous_ground_ready(source, session, uid, now, *, max_age_ms=1000):
     """A complete reading on the expected account is required to establish arrival."""
     return (isinstance(uid, str) and re.fullmatch(r'[0-9]{9,10}', uid) is not None
@@ -3097,8 +3109,8 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 and type(settled) is int and 0 <= now - settled <= 10000
                 and continuous_ground_ready(image, pilot.session, expected_uid, settled))
 
-    def confirm_arrival_field(field, waypoint, evidence, receipt, *, capture_limit=3):
-        """Wait for a fresh image after a slow OCR pass without repeating the last movement."""
+    def confirm_arrival_field(field, waypoint, evidence, receipt, *, capture_limit=3, approach=None):
+        """Confirm arrival without repeating movement. Leave the waypoint open if an enemy appears."""
         def at_destination(frame, now, max_age_ms=1000):
             return (continuous_ground_ready(frame, pilot.session, expected_uid, now, max_age_ms=max_age_ms)
                     and math.hypot(frame['map']['x'] - waypoint['x'], frame['map']['y'] - waypoint['y']) <= 2)
@@ -3136,6 +3148,11 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             can_refresh = (delayed or at_destination(image, now, max_age_ms=3000)
                            or not captures and unreadable_label(image, now))
             if len(captures) >= capture_limit or not can_refresh:
+                if (approach is not None and allow_field_combat and not talk_to
+                        and objective == EXPLORATION_OBJECTIVE and 'arrivalThreat' not in evidence
+                        and enemy_at_waypoint(image, waypoint, pilot.session, expected_uid, now)):
+                    evidence['arrivalThreat'] = dict(approach, terminalFrameId=image['frameId'])
+                    return None
                 break
             dispatch('observe', image, {}, observation_deadline=min(until, monotonic() + 5))
             newer = state['records'][-1]['observation']
@@ -4030,7 +4047,13 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                                      obscuredCounter=dict(proof, interruptedAt=field['frameId']))
                         save()
                         continue
-                    field = confirm_arrival_field(field, last, state, terminal['receipt'])
+                    field = confirm_arrival_field(field, last, state, terminal['receipt'], approach=proof)
+                    if field is None:
+                        # Rejoin the normal combat loop. It starts with a fresh image.
+                        state['nextWaypointIndex'] = len(points) - 1
+                        unresolved_field_threat = True
+                        save()
+                        continue
                     state['worldArrival']=dict(proof, terminalFrameId=field['frameId'])
                 elif not protected_inventory(result):
                     raise RouteError('Continuous navigation must end on a verified field arrival or protected inventory.')

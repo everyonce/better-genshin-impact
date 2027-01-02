@@ -1138,3 +1138,38 @@ test('keep sight of a nearly defeated guard after his targeting arrow vanishes',
     bar.levelBadge.left += 6;
     assert.equal(native.targets(view).length,0);
 });
+
+test('approach the archer at the pot as his badge grows', async () => {
+    const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
+    const acquisition = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-combat-acquisition.js');
+    const {ctx} = harness(false,true);
+    const stamp = {session, source:'game-capture-start', frameId:12, capturedAt:1000};
+    const map = {"x":-1482.24609375,"y":2193.59765625,"map":"Teyvat","cameraAngle":195};
+
+    async function approach(tip, expectedCrop) {
+        const reads = [];
+        const guard = ctx.actOneLabeledHutGuard(map,stamp,[tip],[],(...region) => {
+            reads.push(region);
+            return true;
+        });
+        assert.deepEqual(reads,[expectedCrop]);
+        const view = {session,frameId:12,map,timestamp:1200,hud:{
+            health:{current:3846,max:4015}, enemyBars:[guard], captureStamp:stamp,
+            objectives:[], world:true, groundControls:true
+        }};
+
+        const batch = await native.fieldSequence(view,{
+            now:() => view.timestamp, checkStop(){}, sleep(){}, encounterDeadline:34000,
+            eligible:v => native.encounter(v,view.timestamp,v.session,() => true,false,true),
+            canStrafe:true, cameraDelta:acquisition.cameraDelta,
+            turn(dx) { throw Error('turn ' + dx); },
+            forward(o, sprint, strafe) { throw Error('forward ' + strafe); }
+        });
+        return batch.error;
+    }
+
+    const distant = {x:649, y:478.5, width:4, height:5, rectangularity:.8};
+    const close = {"x":462,"y":498,"width":6,"height":6,"rectangularity":0.78};
+    assert.equal(await approach(distant,[641,449,1]),'turn -126');
+    assert.equal(await approach(close,[451,458,4/3]),'forward VK_A');
+});

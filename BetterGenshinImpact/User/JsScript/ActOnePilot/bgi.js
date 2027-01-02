@@ -1734,7 +1734,7 @@ function actOneMeasureThinHillBar(position, bar, mask, left, top, cv, dispose) {
 // A level badge was visible over the last red pixels, even
 // after the targeting triangle vanished. Look just there for the
 // light strokes of the whole label. This doesn't identify his level.
-function actOneSeesHutGuardLevel(chip, cv, dispose) {
+function actOneSeesHutGuardLevel(chip, cv, dispose, model) {
     const tmp = [];
     function keep(mat) { tmp.push(mat); return mat; }
 
@@ -1749,16 +1749,42 @@ function actOneSeesHutGuardLevel(chip, cv, dispose) {
             new cv.Point(-1,-1), 1, cv.BorderTypes.Replicate, new cv.Scalar(0)));
         const ink = keep(strokes.threshold(60,60,cv.ThresholdTypes.Trunc));
 
-        const color = keep(file.readImageMatSync('assets/hut-level-label.png'));
-        const model = keep(color.cvtColor(cv.ColorConversionCodes.BGR2GRAY,0));
-        if (model.cols !== 38 || model.rows !== 15) return false;
-
         const area = keep(ink.subMat(new cv.Rect(15,7,49,23)));
         const scores = keep(area.matchTemplate(model,cv.TemplateMatchModes.CCoeffNormed,null));
         const matches = keep(scores.inRange(new cv.Scalar(.65),new cv.Scalar(1)));
         return cv.Cv2.countNonZero(matches) > 0;
     } finally {
         tmp.reverse().forEach(dispose);
+    }
+}
+
+// Share the little filter between scales on this image.
+function actOneHutBadgeReader(img, cv, dispose, scan) {
+    let model;
+    function detect(left, top, scale) {
+        const region = img.deriveCrop(left, top, Math.round(80 * scale), Math.round(36 * scale));
+        let small;
+        try {
+            if (!model) {
+                const color = file.readImageMatSync('assets/hut-level-label.png');
+                try {
+                    model = color.cvtColor(cv.ColorConversionCodes.BGR2GRAY,0);
+                } finally {
+                    dispose(color);
+                }
+            }
+            if (model.cols !== 38 || model.rows !== 15) return false;
+            if (scale !== 1) small = region.srcMat.resize(new cv.Size(80,36));
+            return actOneSeesHutGuardLevel(small ?? region.srcMat, cv, dispose, model);
+        } finally {
+            dispose(small);
+            dispose(region);
+        }
+    }
+    try {
+        return scan(detect);
+    } finally {
+        dispose(model);
     }
 }
 
@@ -1772,11 +1798,18 @@ function actOneLabeledHutGuard(position, stamp, candidates, outdoor, readLabel) 
 
     const {x, y, width, height, rectangularity} = tip;
     if (x >= 350 && x <= 1600 && y >= 200 && y <= 850 &&
-        width >= 3 && width < 16 && height >= 3 && height <= 6 &&
+        width >= 3 && width < 16 && height >= 3 && height <= 8 &&
         rectangularity >= .6 && rectangularity <= 1.05) {
-        const left = x - width/2 - 6, top = Math.round(y) - 30;
-        if (readLabel(left, top))
-            return {...tip, levelBadge:{...stamp, left, top}};
+        // Once he reaches the cooking fire, the nameplate grows
+        // from 65 to 88 pixels wide. Try the more likely size first.
+        const near = 4/3;
+        const scales = height >= 6 ? [near, 1] : [1, near];
+        for (const scale of scales) {
+            if (scale === near ? height < 5 : height > 6) continue;
+            const left = x - width/2 - 6 * scale, top = Math.round(y) - 30 * scale;
+            if (readLabel(left, top, scale))
+                return {...tip, levelBadge:{...stamp, left, top, scale}};
+        }
     }
     return null;
 }
@@ -6633,15 +6666,10 @@ function createActOneAdapter(sessionId,options) {
                     }
                 }
                 const pending = !outdoor.length || outdoor.length === 1 && outdoor[0].width < 16;
-                if (pending && (groundObservation || request?.step === 'actTwoFieldCombat')) {
-                    const labeled = actOneLabeledHutGuard(position, stamp, candidates, outdoor, (x,y) => {
-                        const chip = img.deriveCrop(x,y,80,36);
-                        try {
-                            return actOneSeesHutGuardLevel(chip.srcMat, OpenCvSharp.OpenCvSharp, dispose);
-                        } finally {
-                            dispose(chip);
-                        }
-                    });
+                if (pending && candidates.length === 1 && actOneInHillClearing(position) &&
+                    (groundObservation || request?.step === 'actTwoFieldCombat')) {
+                    const labeled = actOneHutBadgeReader(img, OpenCvSharp.OpenCvSharp, dispose, detect =>
+                        actOneLabeledHutGuard(position, stamp, candidates, outdoor, detect));
                     if (labeled) {
                         outdoor[0] = labeled;
                         if (groundObservation && !enemyBarDiagnostic.fieldCandidates.includes(candidates[0]))

@@ -65,11 +65,12 @@
       !atHillCamp(o.map)) return false;
 
   if (b.levelBadge === mark) {
-   // At this distance the game renders a 65-pixel bar and
-   // centers the label over it even as the bar empties.
+   // Most distant enemies have five-pixel bars or smaller.
    return o.hud.health?.max === 4015 && o.hud.enemyBars.length === 1 &&
-     b.width >= 3 && b.width < 16 && b.height <= 6 && b.rectangularity >= .6 &&
-     mark.left === b.x - b.width/2 - 6 && mark.top === Math.round(b.y) - 30;
+     b.width >= 3 && b.width < 16 && b.rectangularity >= .6 &&
+     (mark.scale === 1 && b.height <= 6 ||
+      mark.scale === 4/3 && b.height >= 5 && b.height <= 8) &&
+     mark.left === b.x - b.width/2 - 6*mark.scale && mark.top === Math.round(b.y) - 30*mark.scale;
   }
 
   const a = mark.arrow;
@@ -110,8 +111,21 @@
     Math.hypot(p.x - hillClearing.x, p.y - hillClearing.y) <= 35;
  }
 
+ // The leftmost red pixels only tell us how much HP remains.
+ // Steer toward the enemy under the nameplate.
+ function aimX(bar) {
+  if (bar.selection?.arrow) return bar.selection.arrow.x;
+  if (bar.levelBadge) return bar.x - bar.width/2 + 32.5 * bar.levelBadge.scale;
+  return bar.x;
+ }
+
+ function markedTargetTurn(bar) {
+  const offset = aimX(bar) - 960;
+  return Math.abs(offset) <= 180 ? 0 : Math.max(-200,Math.min(200,Math.round(offset*.45)));
+ }
+
  function bearing(view, bar) {
-  return view.map.cameraAngle + Math.atan2(bar.x - 960, 730) * 180 / Math.PI;
+  return view.map.cameraAngle + Math.atan2(aimX(bar) - 960, 730) * 180 / Math.PI;
  }
  function angleDiff(a, b) {
   return ((a - b) % 360 + 540) % 360 - 180;
@@ -719,7 +733,11 @@
    const bar = charging || tracked ||
     (firstApproach && routeApproach && api.pack && enemyOnPath(current, bars)) ||
     nearest;
-   let dx = api.cameraDelta([bar]);
+   // The general camera helper returns zero (walk straight)
+   // for bars under 16 pixels wide. This target is confirmed.
+   const marked = routeApproach && bar.width < 16 &&
+    (bar.selection || bar.levelBadge) && markedShortBar(current,bar);
+   let dx = marked ? markedTargetTurn(bar) : api.cameraDelta([bar]);
    if (routeApproach) {
     dx = adjustFromLastTurn(lastMove, current, bar, eastRoadMeleeTurn(current, bar, dx));
     if (lastMove?.dx === 0 && !api.approachBudget?.dashUsed)
@@ -749,7 +767,7 @@
    // still see. Walk toward him beside Kaeya's shoulder instead.
    let strafe;
    if (routeApproach && api.canStrafe && dx && !inReach && atHillCamp(current.map) &&
-       current.hud.health?.max === 4015 && bar.width >= 45 && bar.width <= 90 &&
+       current.hud.health?.max === 4015 && (marked || bar.width >= 45 && bar.width <= 90) &&
        bar.y >= 350 && bar.y < 620) {
     const angle = bearing(current, bar) - current.map.cameraAngle;
     if (Math.abs(angle) >= 22.5 && Math.abs(angle) <= 45 && angle * dx > 0) {

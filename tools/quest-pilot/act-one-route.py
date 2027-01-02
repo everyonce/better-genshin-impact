@@ -1418,6 +1418,20 @@ def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_lo
 LOOKOUT_BEND = ((-1299.41, 2105.71), (-1314.25, 2093.96))
 
 
+def sunset_along_travel(frame, target):
+    """Can we see the sunset behind our next waypoint in this image?"""
+    hud = frame['hud']
+    sky = (hud.get('enemyBarDiagnostic') or {}).get('sunset')
+    p = frame['map']
+    return (isinstance(sky, dict) and sky.get('session') == frame['session']
+            and sky.get('frameId') == frame['frameId'] and sky.get('source') == 'game-capture-start'
+            and sky.get('capturedAt') == hud['captureStamp']['capturedAt']
+            and type(sky.get('horizon')) is int and 55 <= sky['horizon'] <= 290
+            and not hud.get('hillCameraWarning') and p['map'] == target['map'] == 'Teyvat'
+            and math.hypot(p['x'] - target['x'], p['y'] - target['y']) <= 150
+            and abs(street_heading_error(p, target, p['cameraAngle'])) <= 12)
+
+
 WINDRISE_CHEST_PATH = ((-1190, 2060.5), (-1121.26, 2047.11))
 
 
@@ -1826,6 +1840,8 @@ def grid_relook_ready(source, session, expected_uid, target, now_ms):
         return False
     if not travel_fragments(hud, frame=source, target=target):
         return False
+    if sunset_along_travel(source, target):
+        return True
     # Recover the camera's pitch first. If the roof remains, look toward
     # the exit or across the street, depending on the measured yaw.
     if can_reset_at_guild(source, target) or needs_waypoint_view(source, target, city_look=True):

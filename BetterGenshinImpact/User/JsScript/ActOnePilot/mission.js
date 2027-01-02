@@ -294,6 +294,19 @@ var ActOneMission = (function () {
         });
     }
 
+    // A view of the sun going down behind the hills can tell us
+    // both where to look and how far to tilt. Use this view only
+    // when already facing our next waypoint.
+    function sunsetAlongTravel(view, target) {
+        const h = view.hud, sunset = h.enemyBarDiagnostic?.sunset;
+        return !!sunset && sunset.session === view.session && sunset.frameId === view.frameId &&
+            sunset.source === 'game-capture-start' && sunset.capturedAt === h.captureStamp?.capturedAt &&
+            Number.isInteger(sunset.horizon) && sunset.horizon >= 55 && sunset.horizon <= 290 &&
+            !h.hillCameraWarning && view.map.map === 'Teyvat' && target.map === 'Teyvat' &&
+            Math.hypot(view.map.x - target.x, view.map.y - target.y) <= 150 &&
+            Math.abs(waypointHeadingError(view.map, target)) <= 12;
+    }
+
     // At the torch below the lookout, even facing down the path can
     // leave small red flecks in view. Two such views can justify a
     // camera tilt. They cannot establish clear ground for walking.
@@ -430,9 +443,16 @@ var ActOneMission = (function () {
             return p.x>=-1100&&p.x<=-962&&onBridgeApproach(p) || nearPath(p,lowBendRoad);
         }
         var enteringCity=target.x>image.map.x&&onBridgeRoad(target)&&onBridgeRoad(image.map);
-        var trail = trailNeedingLowerView(image, target);
-        var lookDown = returning || enteringCity || !!trail;
-        var needsPitch = trail ? view => trailNeedingLowerView(view, target) === trail : onlySkylineFlecks;
+        const sunset = sunsetAlongTravel(image, target);
+        const trail = sunset ? [[lastClear.map.x, lastClear.map.y], [target.x, target.y]]
+                             : trailNeedingLowerView(image, target);
+        const lookDown = returning || enteringCity || !!trail;
+
+        function needsPitch(view) {
+            if (sunset) return sunsetAlongTravel(view, target);
+            if (trail) return trailNeedingLowerView(view, target) === trail;
+            return onlySkylineFlecks(view);
+        }
         // On these roads, first try looking down if the only red shapes
         // could be part of the skyline. Always require clear ground afterward.
         function onlySkylineFlecks(view){
@@ -567,7 +587,7 @@ var ActOneMission = (function () {
             await api.lowerRoadView(from,()=>{
                 requireInput(false);
                 if(!stillNeedsPitch())throw new Error('Road view changed before camera input');
-            });
+            }, sunset);
             proof.inputMs+=api.now()-began;
             proof.turns++;
             proof.lowerFromFrameId=from.frameId;
@@ -843,6 +863,7 @@ var ActOneMission = (function () {
             // enemy arrow and bar checks before any camera input.
             if(grid&&canResetAtGuild(image))return true;
 
+            if (grid && sunsetAlongTravel(image, target)) return true;
             return cityRoofLook(image,target) || grid && !!trailNeedingLowerView(image, target);
         }
         function trackerPermitsLook(frame,allowFragment,atGate,purpose) {
@@ -1068,7 +1089,10 @@ var ActOneMission = (function () {
         settleMs=resetGate||centerGuild?900:adjustPitch||headingTurn?350:180;
         dx=adjustPitch||resetGate?0:navigationTurnPixels(lastError);
         if(resetGate||centerGuild)await api.resetCamera(o,checkSource,centerGuild?'guild':'gate');
-        else if(adjustPitch)await api.lowerCityView(o,checkSource);
+        else if (adjustPitch) {
+            const sunset = sunsetAlongTravel(start, target) && sunsetAlongTravel(o, target);
+            await api.lowerCityView(o, checkSource, sunset);
+        }
         else if(headingTurn){
             // A large turn here can leave the noticeboard behind the tracker. Aim at the paving in the same mouse move.
             const showPaving=!across&&!tower&&Math.abs(lastError)>90&&clearAtBooth(o);

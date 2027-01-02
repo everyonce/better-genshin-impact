@@ -2564,3 +2564,47 @@ test('walk toward the chest once the mountain is out of view', async () => {
         assert.equal(warning.keys.length, 1);
     }
 });
+
+test('use the sunset to choose a better camera angle', async () => {
+    const meadow = {
+        target: {map: 'Teyvat', x: -1220.5, y: 2065.5},
+        x: -1223.463, y: 2065.441, yaw: 181,
+        first: [[1032, 263.5, 4, 3, .5]],
+        second: [[1018.5, 264, 7, 4, .36], [1006, 261, 16, 4, .1]]
+    };
+
+    function seeSunset(f) {
+        if (f.hud.enemyBarObservation.state === 'ambiguous')
+            f.hud.enemyBarDiagnostic.sunset = {...f.hud.captureStamp, horizon: 266};
+    }
+
+    const walk = await walkAtSunset(meadow, {change: seeSunset});
+    assert.equal(walk.result.status, 'arrived');
+    assert.equal(walk.pitches.length, 1);
+    assert.ok(walk.keys[1] > walk.pitches[0]);
+
+    for (const fault of [
+        h => delete h.enemyBarDiagnostic.sunset,
+        h => h.enemyBarDiagnostic.sunset.capturedAt--,
+        h => h.hostileDirectionArrow = true,
+        h => h.hillCameraWarning = true
+    ]) {
+        const stop = await walkAtSunset(meadow, {
+            change(f, i) {
+                seeSunset(f);
+                if (i === 2) fault(f.hud);
+            }
+        });
+        assert.deepEqual(stop.pitches, []);
+        assert.equal(stop.keys.length, 1);
+    }
+
+    const threat = await walkAtSunset(meadow, {
+        change(f, i) {
+            seeSunset(f);
+            if (i === 4) f.hud.hostileDirectionArrow = true;
+        }
+    });
+    assert.equal(threat.pitches.length, 1);
+    assert.equal(threat.keys.length, 1);
+});

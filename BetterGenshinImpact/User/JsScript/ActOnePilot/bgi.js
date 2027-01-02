@@ -1007,6 +1007,54 @@ function actOneEdgeCounter(img,part,dispose) {
 
     return {pixels:pixels,window:{left:left,top:top,width:48,height:32}};
 }
+// At sunset we sometimes see what looks like a red health bar along
+// the horizon. Does it have gold sky above and a hillside below?
+// This check lets us decide where to look. Keep the threat in the scan.
+function actOneLookForSunset(img, parts, rows, cv, dispose) {
+    if (!parts.length || parts.length > 8) return null;
+
+    for (const c of parts) {
+        if (!(c.x >= 350 && c.x <= 1800 && c.y >= 55 && c.y + c.height/2 < 290 &&
+              c.height > 0 && c.height <= 32 && c.width > 0 &&
+              c.rectangularity < (c.width < 16 ? .72 : .44)) ||
+            actOneOutdoorEnemyBarCandidate(c, rows)) return null;
+    }
+
+    function mean(x, y) {
+        const mat = img.srcMat.subMat(new cv.Rect(x - 20, y, 40, 12));
+        try {
+            return mat.mean();
+        } finally {
+            dispose(mat);
+        }
+    }
+
+    let horizon = 0;
+    for (const c of parts) {
+        const x = Math.round(c.x), y = Math.round(c.y);
+        const sky = mean(x, y - 48);
+        if (!(sky.val2 >= 245 && sky.val1 >= 165 && sky.val1 > sky.val0 + 15)) return null;
+        const hill = mean(x, y + 25);
+        if (!(hill.val2 > hill.val0 + 25 && hill.val2 > hill.val1 &&
+              hill.val1 < sky.val1 - 40)) return null;
+
+        horizon = Math.max(horizon, y + Math.ceil(c.height/2));
+    }
+    return {horizon};
+}
+
+// 1100 units of vertical camera input moved a distant landmark up
+// by about 317 pixels. Tilt just far enough to put this horizon out
+// of view, allowing for camera settling. Keep the road ahead visible.
+function actOneRoadPitch(o, sunset) {
+    if (sunset === true) {
+        const y = o.hud.enemyBarDiagnostic?.sunset?.horizon;
+        if (Number.isInteger(y) && y >= 55 && y <= 290)
+            return Math.round((y + 40) * 1100 / 317);
+    }
+    return 2000;
+}
+
 // The boulder at the first bend forms a diagonal boundary against the sunset.
 // Check that the same edge continues above and below the suspected marker.
 function actOneSunlitEdge(img,part,dispose) {
@@ -13341,13 +13389,13 @@ function createActOneAdapter(sessionId,options) {
                 event.finishedAt=Date.now();
             }
         },
-        // Fixed downward camera motion for a stationary, double-checked city view.
+        // Lower the camera for a stationary, double-checked view.
         // It cannot authorize walking. The controller still needs a new clear capture.
-        lowerCityView: function(o,sourceGuard) {
+        lowerCityView: function(o, sourceGuard, sunset) {
             requireWaypointView(o,sourceGuard);
             // 1100 moved a nearby fruit stall from row 507 to 190.
             // Aim lower to get the pavement in view on the first look.
-            var dy=2000;
+            var dy = actOneRoadPitch(o, sunset);
             events.push({type:'lowerCityView',dy:dy,frameId:o.frameId,startedAt:Date.now()});
             moveMouseBy(0,dy);
         },
@@ -13356,8 +13404,8 @@ function createActOneAdapter(sessionId,options) {
             pitchOnRoad(o,sourceGuard,'raiseMarketView',-1100);
         },
         // Use the same downward camera travel as the standalone lowerCityView.
-        lowerRoadView: function(o,sourceGuard) {
-            pitchOnRoad(o,sourceGuard,'lowerRoadView',2000);
+        lowerRoadView: function(o, sourceGuard, sunset) {
+            pitchOnRoad(o, sourceGuard, 'lowerRoadView', actOneRoadPitch(o, sunset));
         },
         headingAfterTurn: headingAfterTurn,
         towerSidestepDirection: towerSidestepDirection,
@@ -14233,6 +14281,10 @@ function createActOneAdapter(sessionId,options) {
                                                 session:session,frameId:frame,capturedAt:t0
                                             },edge)});
                                         });
+                                    }
+                                    if (!hud.hostileDirectionArrow && !hud.hillCameraWarning) {
+                                        const sunset = actOneLookForSunset(img, parts, rows, OpenCvSharp.OpenCvSharp, dispose);
+                                        if (sunset) enemyBarDiagnostic.sunset = {...sunset, ...hud.captureStamp};
                                     }
                                 }catch(arrowError){/* An unreadable marker grants no camera action. */}
                             }

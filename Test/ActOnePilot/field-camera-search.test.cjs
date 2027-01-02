@@ -1560,3 +1560,35 @@ test('follow a vine that was visible when Amber raised her bow', () => {
         assert.equal(pixels.size,0);
     }
 });
+
+test('measure how far to look down on the way back from the hut', () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+    const seen = [];
+    let freed = 0;
+    const img = {srcMat: {
+        subMat([x, y]) {
+            seen.push([x, y]);
+            // Mean BGR in Kaeya's view over the Windrise meadow.
+            const [val0, val1, val2] = y === 216 ? [137, 204, 255] : [99, 106, 200];
+            return {mean: () => ({val0, val1, val2})};
+        }
+    }};
+    const sunset = parts => ctx.actOneLookForSunset(img, parts, [], {Rect: Array}, () => freed++);
+    const mark = {x: 1032, y: 263.5, width: 4, height: 3, rectangularity: .5};
+
+    assert.equal(sunset([]), null);
+    assert.equal(sunset([{...mark, y: 540}]), null);
+    assert.equal(sunset([mark, {...mark, width: 40, rectangularity: .9}]), null);
+    assert.deepEqual(seen, []);
+
+    const sky = sunset([mark]);
+    assert.equal(sky.horizon, 266);
+    assert.deepEqual(seen, [[1012, 216], [1012, 289]]);
+    assert.equal(freed, 2);
+
+    const view = {hud: {enemyBarDiagnostic: {sunset: sky}}};
+    assert.equal(ctx.actOneRoadPitch(view, true), 1062);
+    assert.equal(ctx.actOneRoadPitch(view, false), 2000);
+    assert.equal(sunset([{...mark, y: 286}]), null);
+});

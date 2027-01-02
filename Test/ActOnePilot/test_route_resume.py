@@ -1001,6 +1001,25 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                     walk = next(q for q in pilot.calls if q['mission'] == 'navigation')
                     self.assertEqual(report['explorationWaypointRelooks'][0]['interruptedWalk'], walk['id'])
 
+    def test_check_the_road_when_the_sun_is_in_kaeyas_eyes(self):
+        target = dict(map='Teyvat', x=-1220.5, y=2065.5)
+        field = controller_scene(objective='')
+        field['map'].update(x=-1223.463, y=2065.441, cameraAngle=181)
+        record_ground_scan(field)
+        hud = field['hud']
+        fleck = dict(x=1032, y=263.5, width=4, height=3, rectangularity=.5)
+        sky = dict(hud['captureStamp'], horizon=266)
+        hud['enemyBarObservation'].update(state='ambiguous', candidateCount=1,
+                                          reason='unanchored_bar_shaped_components')
+        hud['enemyBarDiagnostic'] = dict(fieldCandidates=[fleck], sunset=sky)
+        uid = field['ocr'][0]['text'].split()[-1]
+        scene = field, field['session'], uid, target, field['timestamp']
+
+        self.assertTrue(route_tool.grid_relook_ready(*scene))
+        self.assertFalse(route_tool.ground_scan_is_clear(field, field['timestamp']))
+        sky['frameId'] -= 1
+        self.assertFalse(route_tool.grid_relook_ready(*scene))
+
     def test_check_the_windrise_trail_at_sunset(self):
         target = dict(map='Teyvat', x=-1163.5, y=2055.1)
         field = controller_scene(objective='')

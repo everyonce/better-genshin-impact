@@ -1001,6 +1001,25 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                     walk = next(q for q in pilot.calls if q['mission'] == 'navigation')
                     self.assertEqual(report['explorationWaypointRelooks'][0]['interruptedWalk'], walk['id'])
 
+    def test_check_the_windrise_trail_at_sunset(self):
+        target = dict(map='Teyvat', x=-1163.5, y=2055.1)
+        field = controller_scene(objective='')
+        field['map'].update(x=-1170.535, y=2055.854, cameraAngle=172.5)
+        record_ground_scan(field)
+        hud = field['hud']
+        skyline = [dict(x=1421, y=125.5, width=26, height=15, rectangularity=.023),
+                   dict(x=1460.5, y=134.5, width=37, height=3, rectangularity=.347)]
+        hud['enemyBarObservation'].update(state='ambiguous', candidateCount=len(skyline),
+                                          reason='unanchored_bar_shaped_components')
+        hud['enemyBarDiagnostic'] = dict(fieldCandidates=skyline)
+        uid = field['ocr'][0]['text'].split()[-1]
+        scene = field, field['session'], uid, target, field['timestamp']
+
+        self.assertTrue(route_tool.grid_relook_ready(*scene))
+        self.assertFalse(route_tool.ground_scan_is_clear(field, field['timestamp']))
+        skyline[1]['rectangularity'] = .95
+        self.assertFalse(route_tool.grid_relook_ready(*scene))
+
     def test_look_past_the_torch_after_a_fight(self):
         target = dict(map='Teyvat', x=-1299.41, y=2105.71)
         field = controller_scene(objective='')

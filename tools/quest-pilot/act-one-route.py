@@ -1418,12 +1418,24 @@ def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_lo
 LOOKOUT_BEND = ((-1299.41, 2105.71), (-1314.25, 2093.96))
 
 
-def needs_lower_view_at_torch(position, target, flecks):
-    """When facing the waypoint, ask for a tilt if only small irregular shapes remain."""
-    return (near_path(position, LOOKOUT_BEND) and near_path(target, LOOKOUT_BEND)
-            and bool(flecks) and away_from_warning_ring(flecks)
-            and all(0 < c['width'] <= 24 and 0 < c['height'] <= 10
-                    and c['rectangularity'] < .5 and 30 <= c['y'] <= 540 for c in flecks))
+WINDRISE_CHEST_PATH = ((-1190, 2060.5), (-1121.26, 2047.11))
+
+
+def needs_lower_view_on_trail(position, target, flecks):
+    """Ask Kaeya to look at the trail if distant scenery obscures his view."""
+    if not flecks or not away_from_warning_ring(flecks):
+        return False
+
+    if near_path(position, LOOKOUT_BEND) and near_path(target, LOOKOUT_BEND):
+        return all(c['width'] <= 24 and c['height'] <= 10 and c['rectangularity'] < .5
+                   and 30 <= c['y'] <= 540 for c in flecks)
+
+    # At sunset the mountains above Windrise glow red at the horizon.
+    return (target['x'] >= position['x']
+            and near_path(position, WINDRISE_CHEST_PATH) and near_path(target, WINDRISE_CHEST_PATH)
+            and all(30 <= c['y'] and c['y'] + c['height'] / 2 < 250
+                    and c['width'] <= 48 and c['height'] <= 20 and c['rectangularity'] < .6
+                    for c in flecks))
 
 
 def needs_waypoint_view(source, target, *, city_look):
@@ -1817,7 +1829,7 @@ def grid_relook_ready(source, session, expected_uid, target, now_ms):
     # the exit or across the street, depending on the measured yaw.
     if can_reset_at_guild(source, target) or needs_waypoint_view(source, target, city_look=True):
         return True
-    return needs_lower_view_at_torch(source['map'], target, hud['enemyBarDiagnostic']['fieldCandidates'])
+    return needs_lower_view_on_trail(source['map'], target, hud['enemyBarDiagnostic']['fieldCandidates'])
 
 
 def gate_needs_second_look(turn, source, post, session, uid, target):

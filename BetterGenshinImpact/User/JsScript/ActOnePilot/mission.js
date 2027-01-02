@@ -298,14 +298,27 @@ var ActOneMission = (function () {
     // leave small red flecks in view. Two such views can justify a
     // camera tilt. They cannot establish clear ground for walking.
     const lookoutBend = [[-1299.41, 2105.71], [-1314.25, 2093.96]];
-    function needsLowerViewAtTorch(view, target) {
-        if (!nearPath(view.map, lookoutBend) || !nearPath(target, lookoutBend) ||
-            Math.abs(waypointHeadingError(view.map, target)) > 12) return false;
+    // The hills behind the Windrise chest also glow red. Looking down
+    // puts the meadow behind the HUD and the distant skyline out of view.
+    const windriseChestPath = [[-1190, 2060.5], [-1121.26, 2047.11]];
 
+    function trailNeedingLowerView(view, target) {
         const flecks = view.hud.enemyBarDiagnostic?.fieldCandidates;
-        return Array.isArray(flecks) && flecks.length > 0 && flecks.every(c =>
-            c && c.width <= 24 && c.height <= 10 && c.rectangularity < .5 &&
-            c.y >= 30 && c.y <= 540 && Math.abs(Math.hypot(c.x - 960, c.y - 540) - 495) > 55);
+        if (!Array.isArray(flecks) || !flecks.length ||
+            Math.abs(waypointHeadingError(view.map, target)) > 12 ||
+            !flecks.every(c => c && Math.abs(Math.hypot(c.x - 960, c.y - 540) - 495) > 55)) return null;
+
+        function on(trail) { return nearPath(view.map, trail) && nearPath(target, trail); }
+
+        if (on(lookoutBend) && flecks.every(c =>
+            c.width <= 24 && c.height <= 10 && c.rectangularity < .5 &&
+            c.y >= 30 && c.y <= 540)) return lookoutBend;
+
+        if (target.x >= view.map.x && on(windriseChestPath) && flecks.every(c =>
+            c.y >= 30 && c.y + c.height / 2 < 250 &&
+            c.width <= 48 && c.height <= 20 && c.rectangularity < .6)) return windriseChestPath;
+
+        return null;
     }
 
     function cityRoofLook(o,target){
@@ -415,9 +428,9 @@ var ActOneMission = (function () {
             return p.x>=-1100&&p.x<=-962&&onBridgeApproach(p) || nearPath(p,lowBendRoad);
         }
         var enteringCity=target.x>image.map.x&&onBridgeRoad(target)&&onBridgeRoad(image.map);
-        var byTorch=needsLowerViewAtTorch(image,target);
-        var lookDown=returning||enteringCity||byTorch;
-        var needsPitch=byTorch?needsLowerViewAtTorch:onlySkylineFlecks;
+        var trail = trailNeedingLowerView(image, target);
+        var lookDown = returning || enteringCity || !!trail;
+        var needsPitch = trail ? view => trailNeedingLowerView(view, target) === trail : onlySkylineFlecks;
         // On these roads, first try looking down if the only red shapes
         // could be part of the skyline. Always require clear ground afterward.
         function onlySkylineFlecks(view){
@@ -451,12 +464,12 @@ var ActOneMission = (function () {
             deadline=Math.min(deadline,request.createdAt+request.deadlineMs);
         }
         function onRoad(p){
-            if(byTorch)return nearPath(p,lookoutBend);
+            if (trail) return nearPath(p, trail);
             if(enteringCity)return p.x<=target.x&&onBridgeRoad(p);
             if(returning)return target.x>=p.x&&returningToGate(p,target);
             return atTower ? nearPath(p,towerRoadEnd) : onOpenMarket(p);
         }
-        function pathToGoal(p){return atTower || returning || byTorch ? onRoad(p) : marketPathClear(p,target);}
+        function pathToGoal(p){return atTower || returning || trail ? onRoad(p) : marketPathClear(p,target);}
         if(!onRoad(lastClear.map)||!onRoad(target))return null;
         var current=image, proof={waypoint:target,sourceFrameId:image.frameId,turns:0,steps:[],inputMs:0};
         function gap(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
@@ -828,7 +841,7 @@ var ActOneMission = (function () {
             // enemy arrow and bar checks before any camera input.
             if(grid&&canResetAtGuild(image))return true;
 
-            return cityRoofLook(image,target) || grid && needsLowerViewAtTorch(image,target);
+            return cityRoofLook(image,target) || grid && !!trailNeedingLowerView(image, target);
         }
         function trackerPermitsLook(frame,allowFragment,atGate,purpose) {
             var rows=frame.hud.objectives;

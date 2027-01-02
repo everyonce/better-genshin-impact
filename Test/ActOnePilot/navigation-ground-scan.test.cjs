@@ -2528,3 +2528,30 @@ test('Amber can try to burn thorns when the route reaches her vantage point', as
         assert.equal(shots,expected);
     }
 });
+
+test('walk toward the chest once the mountain is out of view', async () => {
+    const sunset = {
+        target: {map: 'Teyvat', x: -1163.5, y: 2055.1},
+        x: -1170.535, y: 2055.854, yaw: 172.5,
+        first: [[1421, 125.5, 26, 15, .023], [1460.5, 134.5, 37, 3, .347]],
+        second: [[1420.5, 127.5, 33, 17, .063], [1463, 135, 42, 4, .398], [1395, 117, 10, 4, .556]]
+    };
+    const pass = await walkAtSunset(sunset);
+    assert.equal(pass.pitches.length, 1);
+    assert.ok(pass.keys[1] > pass.pitches[0]);
+    assert.equal(pass.result.status, 'arrived');
+
+    const clear = await walkAtSunset(sunset, {clear: true});
+    assert.equal(clear.result.status, 'arrived');
+    assert.deepEqual(clear.pitches, []);
+
+    for (const view of [2, 3, 4]) {
+        const warning = await walkAtSunset(sunset, {
+            change(f, i) {
+                if (i === view) f.hud.hostileDirectionArrow = true;
+            }
+        });
+        assert.equal(warning.pitches.length, Number(view > 2));
+        assert.equal(warning.keys.length, 1);
+    }
+});

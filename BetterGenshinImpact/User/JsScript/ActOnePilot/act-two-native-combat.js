@@ -54,11 +54,35 @@
   return !!(o&&o.session===session&&Number.isFinite(o.timestamp)&&now>=o.timestamp&&now-o.timestamp<=1000&&original(o)&&h&&h.world===true&&!h.climbing&&!h.auto&&!h.dialogueReady&&!h.choice&&!h.bigMap&&!h.journal&&!h.tutorialStep&&hp&&Number.isFinite(hp.current)&&Number.isFinite(hp.max)&&([2313,2635].includes(hp.max)||(ordinary===true&&hp.max===4015))&&hp.current>0&&hp.current>=hp.max*0.85&&hp.current<=hp.max&&p&&p.map==='Teyvat'&&p.x>=-1600&&p.x<=-700&&p.y>=1450&&p.y<=2700);
  }
  function deadlineProbe(o,now,session,original){return field(o,now,session,original)&&o.hud.health.current===o.hud.health.max&&(o.hud.enemyBars||[]).length===0&&Math.hypot(o.map.x+1265.917,o.map.y-1928.381)<=8;}
+ // A short red segment is meaningful when the game itself shows Kaeya
+ // targeting that bar. The mark and red segment are from the same image.
+ function selectedShortBar(o,b) {
+  const mark=b?.selection, stamp=o?.hud?.captureStamp;
+  if (!mark || stamp?.source !== 'game-capture-start' || !o.session ||
+      stamp.session !== o.session || stamp.frameId !== o.frameId || !Number.isInteger(o.frameId) ||
+      mark.session !== o.session || mark.frameId !== o.frameId ||
+      !Number.isInteger(stamp.capturedAt) || stamp.capturedAt !== mark.capturedAt ||
+      !atHillCamp(o.map)) return false;
+
+  const a = mark.arrow;
+  if (!a || ![a.x,a.y,a.width,a.height].every(Number.isFinite) ||
+      a.width < 15 || a.width > 19 || a.height < 10 || a.height > 13) return false;
+  return b.width >= 8 && b.width < 16 && b.height >= 4 && b.height <= 5 &&
+      b.rectangularity >= .90 && Math.abs(a.x - (b.x - b.width/2 + 31)) <= 3 &&
+      b.y - a.y >= 22 && b.y - a.y <= 28;
+ }
  function targets(o){
   // Exact level OCR is deliberately unnecessary. Require a substantial,
   // rectangular enemy health segment in the central combat view instead.
+  // Keep a smaller segment when we have also verified Kaeya's targeting arrow.
   const ambush=o&&thirdCamp(o.map)&&ambushObjective(o.hud&&o.hud.objectives);
-  return (o&&o.hud&&o.hud.enemyBars||[]).filter(b=>[b.x,b.y,b.width,b.height,b.rectangularity].every(Number.isFinite)&&b.x>=350&&b.x<=1600&&b.y>=(ambush?30:200)&&b.y<=(ambush?900:850)&&b.width>=16&&b.width<=300&&b.height>=3&&b.height<=20&&b.width/b.height>=3.5&&b.rectangularity>=0.8&&b.rectangularity<=1.05);
+  return (o?.hud?.enemyBars || []).filter(b => {
+   if (![b.x,b.y,b.width,b.height,b.rectangularity].every(Number.isFinite) ||
+       b.x < 350 || b.x > 1600 || b.y < (ambush ? 30 : 200) || b.y > (ambush ? 900 : 850) ||
+       b.height < 3 || b.height > 20 || b.rectangularity < .8 || b.rectangularity > 1.05) return false;
+
+   return (b.width >= 16 && b.width <= 300 && b.width/b.height >= 3.5) || selectedShortBar(o,b);
+  });
  }
  // Explicit untracked field combat requires every measured bar to qualify.
  // At Thousand Winds, the hilichurls by the cooking pot can join

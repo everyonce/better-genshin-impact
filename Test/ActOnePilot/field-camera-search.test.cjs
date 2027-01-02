@@ -729,3 +729,64 @@ test('center a nameplate that overlaps the party list', async () => {
     fresh.map = {...here,x:-1300};
     assert.equal(side(fresh, fresh.timestamp), null);
 });
+
+test('stay on the slope archer as his gold damage animation fades', () => {
+    const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
+    const {ctx} = harness(false, true);
+    const map = {map:'Teyvat', x:-1503.9921875, y:2181.87890625};
+    const red = {x:1049, y:426, width:14, height:4, rectangularity:.987};
+    const stamp = {session, frameId:22, capturedAt:7200, source:'game-capture-start'};
+
+    // White pixels in the game's targeting triangle, measured in the
+    // frame where the controller lost sight of the wounded archer.
+    const bounds = {x:22, y:31, width:17, height:11};
+    let pixels = [
+        "#################",
+        ".###############.",
+        "..#############..",
+        "...###########...",
+        "....#########....",
+        ".....#######.....",
+        ".....#######.....",
+        ".....######......",
+        "......####.......",
+        ".......###.......",
+        "........##......."
+    ];
+    class Rect {
+        constructor(x,y,w,h) { Object.assign(this,{x,y,w,h}); }
+    }
+    const cv = {
+        Rect, Scalar:Rect, RetrievalModes:{}, ContourApproximationModes:{},
+        Cv2:{
+            boundingRect:() => bounds,
+            countNonZero({x,y,w,h}) {
+                return pixels.slice(y-bounds.y, y-bounds.y+h).reduce((n, row) =>
+                    n + row.slice(x-bounds.x, x-bounds.x+w).split('#').length - 1, 0);
+            }
+        }
+    };
+    const mask = {findContoursAsArray:() => [bounds], subMat:r => r};
+    const crop = {srcMat:{inRange:() => mask}};
+    const img = {deriveCrop(...args) {
+        assert.deepEqual(args,[1043,366,60,54]);
+        return crop;
+    }};
+    const read = center => ctx.actOneReadTargetArrow(img, center, cv, () => {}, true);
+    const mustNotRead = () => assert.fail('Only check a single short bar in the clearing');
+    for (const tips of [[],[red,red],[{...red,rectangularity:.6}]]) {
+        assert.equal(ctx.actOneSelectedHillBar(map, stamp, tips, mustNotRead), null);
+    }
+    assert.equal(ctx.actOneSelectedHillBar({...map,x:-1300}, stamp, [red], mustNotRead), null);
+
+    const {bar} = ctx.actOneSelectedHillBar(map, stamp, [red], read);
+    const source = {session, frameId:22, map, hud:{captureStamp:stamp,enemyBars:[bar]}};
+    assert.equal(native.targets(source)[0].width, 14);
+    assert.equal(native.targets({...source,frameId:23}).length, 0);
+    assert.equal(native.targets({...source,map:{...map,x:-1300}}).length, 0);
+    delete bar.selection;
+    assert.equal(native.targets(source).length, 0);
+
+    pixels = pixels.map(r => '#'.repeat(r.length));
+    assert.equal(ctx.actOneSelectedHillBar(map, stamp, [red], read), null);
+});

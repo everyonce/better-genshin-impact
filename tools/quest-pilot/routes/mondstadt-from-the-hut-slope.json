@@ -1,0 +1,15 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1503.23,
+    "y": 2181.33,
+    "radius": 6
+  },
+  "provenance": "The wounded archer backed up toward the tree. From the slope, the last sighting and the warning both put him at a bearing of 62 degrees. Approach across the grass and return by the same opening in the fence.",
+  "waypoints": [
+    {"map": "Teyvat", "x": -1506.37, "y": 2177.48},
+    {"map": "Teyvat", "x": -1496.61, "y": 2180.7},
+    {"map": "Teyvat", "x": -1478.27, "y": 2195.04}
+  ]
+}

@@ -1594,7 +1594,25 @@ function actOneOutdoorEnemyBarCandidate(bar,rows) {
 // The white arrow over the selected enemy tapers to a centered point. Read
 // just the space above the bar so level text, or an icon elsewhere in the HUD,
 // cannot stand in for that arrow.
-function actOneReadTargetArrow(img, bar, cv, dispose) {
+// Keep following an enemy when his gold damage animation disappears.
+// The fence and slope sightings give a full bar width of 62–65 pixels.
+// Its targeting arrow stays centered over the full bar as it empties.
+function actOneSelectedHillBar(position, stamp, tips, readArrow) {
+    if (!stamp || !tips?.length || tips.length > 3 || !actOneInHillClearing(position))
+        return null;
+    const [red, other] = tips.filter(p =>
+        p.width >= 8 && p.width < 16 && p.height >= 4 && p.height <= 5 &&
+        p.rectangularity >= .90 && p.rectangularity <= 1.05);
+    if (!red || other) return null;
+
+    const x = red.x - red.width/2 + 31;
+    const arrow = readArrow({x, y:red.y, height:red.height});
+    if (!arrow || Math.abs(arrow.x - x) > 3 || red.y - arrow.y < 22 || red.y - arrow.y > 28)
+        return null;
+    return {red, bar:{...red, selection:{...stamp, arrow}}};
+}
+
+function actOneReadTargetArrow(img, bar, cv, dispose, distant = false) {
     var x = Math.round(bar.x) - 30, y = bar.y - bar.height / 2 - 58;
     if (!Number.isInteger(y) || x < 0 || y < 0 || x + 60 > 1920 || y + 54 > 1080) return null;
     var roi, mask;
@@ -1616,12 +1634,15 @@ function actOneReadTargetArrow(img, bar, cv, dispose) {
         for (var i = 0; i < count; ++i) {
             var bounds = cv.Cv2.boundingRect(shapes[i]);
             var l = Number(bounds.x), t = Number(bounds.y), w = Number(bounds.width), h = Number(bounds.height);
-            if (![l, t, w, h].every(Number.isInteger) || Math.abs(l + w / 2 - 30) > 3 ||
-                w < 22 || w > 28 || h < 14 || h > 20 || t < 16 || t > 24) continue;
+            const fits = distant
+                ? w >= 15 && w <= 19 && h >= 10 && h <= 13 && t >= 27 && t <= 33
+                : w >= 22 && w <= 28 && h >= 14 && h <= 20 && t >= 16 && t <= 24;
+            if (!fits || ![l, t, w, h].every(Number.isInteger) || Math.abs(l + w / 2 - 30) > 3)
+                continue;
 
             var third = Math.floor(h / 3), wing = Math.floor(w / 3), tip = t + h - third;
             var middle = coverage(l, t + third, w, h - 2 * third);
-            if (!(middle >= .40 && middle <= .65 && coverage(l, t, w, third) >= .78 &&
+            if (!(middle >= .40 && middle <= .65 && coverage(l, t, w, third) >= (distant ? .75 : .78) &&
                 coverage(l, tip, wing, third) <= .12 && coverage(l + w - wing, tip, wing, third) <= .12 &&
                 coverage(l + wing, tip, w - 2 * wing, third) >= .32)) continue;
 
@@ -5634,7 +5655,7 @@ function createActOneAdapter(sessionId,options) {
             return bars;
         }finally{dispose(mask);dispose(crop);}
     }
-    function readEnemyBars(img, rows, level, nativeAcquisition, groundObservation, position) {
+    function readEnemyBars(img, rows, level, nativeAcquisition, groundObservation, position, stamp) {
         // Red pixels from Amber's burst button survive the health-bar threshold when
         // its orange ring overlays a sunlit wall. Match her three-arrow glyph beside her name.
         var amberButton;
@@ -6304,6 +6325,15 @@ function createActOneAdapter(sessionId,options) {
                             if(tipIndex>=0)outdoor[tipIndex]=verifiedRail;else outdoor.push(verifiedRail);
                             if(groundObservation===true&&enemyBarDiagnostic.fieldCandidates.indexOf(tip)<0)enemyBarDiagnostic.fieldCandidates.push(tip);
                         }
+                    }
+                }
+                if (!outdoor.length && railTips?.length) {
+                    const hit = actOneSelectedHillBar(position, stamp, railTips, center =>
+                        actOneReadTargetArrow(img, center, OpenCvSharp.OpenCvSharp, dispose, true));
+                    if (hit) {
+                        outdoor.push(hit.bar);
+                        if (groundObservation && !enemyBarDiagnostic.fieldCandidates.includes(hit.red))
+                            enemyBarDiagnostic.fieldCandidates.push(hit.red);
                     }
                 }
                 // The selected enemy can appear above the usual melee view
@@ -13180,6 +13210,7 @@ function createActOneAdapter(sessionId,options) {
                     // The party portrait column is outside the field interaction menu.
                     interact: rows.some(function (r) { return (/^F$/.test(r.text.trim()) && r.x > 850 && r.x < 1600 && r.y > 300 && r.y < 800) || (/^Teleport[- ]Waypoint$/i.test(r.text.trim()) && r.x>1100 && r.y>400 && r.y<700); }),
                     objectives: objectiveRows.map(function (r) { return r.text; }) };
+                hud.captureStamp = { session: session, frameId: frame, capturedAt: t0, source: 'game-capture-start' };
                 if(groundObjectiveIgnored.length)hud.groundObjectiveIgnored=groundObjectiveIgnored;
                 if(request&&request.step==='actTwoHideoutAerial'&&actTwoHideoutPauseOnly({map:pos,hud:hud,ocr:rows})&&!rows.some(function(r){return r.text==='Lumina'&&r.x>1600&&r.y>380&&r.y<440;})){
                     rows=actOneMergeControlCropRows(rows,scaledRows(img,1640,380,150,65),1640,380);
@@ -13226,7 +13257,8 @@ function createActOneAdapter(sessionId,options) {
                     if(request.step==='actTwoField'){
                         try{fieldLevel=eval(file.readTextSync('act-two-field.js')+'\nActTwoField;').enemyLevel(JSON.parse(file.readTextSync('act-two-field-request.json')),request);}catch(fieldLevelError){fieldLevel='any';}
                     }
-                    hud.enemyBars=readEnemyBars(img,rows,request.step==='actTwoInformantCombat'?5:fieldLevel);hud.enemyBarDiagnostic=enemyBarDiagnostic;
+                    hud.enemyBars=readEnemyBars(img,rows,request.step==='actTwoInformantCombat'?5:fieldLevel,
+                        false,false,pos,hud.captureStamp);hud.enemyBarDiagnostic=enemyBarDiagnostic;
                 if(regionalObservation&&JSON.parse(file.readTextSync('act-two-field-request.json')).phaseReact===true){
                     var phaseRows=rows.concat(objectiveRows);for(var pr of hud.enemyBarDiagnostic.localReads||[])phaseRows=phaseRows.concat(pr.rows||[]);
                     hud.combatTargetState=eval(file.readTextSync('combat-target-state.js')+'\nCombatTargetState;').read(img,OpenCvSharp.OpenCvSharp,phaseRows,13);
@@ -13356,7 +13388,7 @@ function createActOneAdapter(sessionId,options) {
                        hp&&Number.isInteger(hp.current)&&Number.isInteger(hp.max)&&hp.current>0&&hp.current<=hp.max){
                         try{
                             // Full-width same-image scan includes edge bars; existing level anchoring remains strict.
-                            hud.enemyBars=readEnemyBars(img,rows,'any',true,true,pos);
+                            hud.enemyBars=readEnemyBars(img,rows,'any',true,true,pos,hud.captureStamp);
                             hud.enemyBarDiagnostic=enemyBarDiagnostic;
                             groundEnemy.candidateCount=enemyBarDiagnostic.fieldCandidates?enemyBarDiagnostic.fieldCandidates.length:
                                 enemyBarDiagnostic.overloaded&&!enemyBarDiagnostic.rawCandidates?null:enemyBarDiagnostic.candidates;
@@ -13443,7 +13475,6 @@ function createActOneAdapter(sessionId,options) {
                 // Preserve this invocation's capture start through engine HUD serialization.
                 // This is neither compositor acquisition time nor evidence of physical input delivery.
                 if(towerGroundRequested)hud.bowAimBars=bowAimBars(img);
-                hud.captureStamp = { session: session, frameId: frame, capturedAt: t0, source: 'game-capture-start' };
                 // If both map matching and control OCR failed, the visible skill labels
                 // can qualify this frame for a retry at rest. Leave groundControls as read.
                 if(groundEnemyRequested && request && request.mission==='navigation' && request.groundHandoff &&

@@ -7,8 +7,8 @@ const amber = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/amber
 const ledge = {map:'Teyvat', x:-1125.86, y:2047.59};
 const briars = {x:1152, y:609, quality:.91, scale:.7};
 
-async function aim({change, atRelease, beforeInput, keys=[], stock='charged', budget=25000}={}) {
-    let name = 'Kaeya', sight = false, time = 1000, id = 0;
+async function aim({change, atRelease, beforeInput, keys=[], stock='charged', budget=25000, active='Kaeya'}={}) {
+    let name = active, sight = false, time = 1000, id = 0;
     let b = {...briars}, raised;
     const session = 'on-the-ledge';
 
@@ -74,6 +74,21 @@ test('Amber watches how far the camera moved, aims and charges her arrow', async
 
     const fire = await aim({stock:'burned'});
     assert.ok(fire.shot.restored > fire.shot.released);
+});
+
+test('Amber can pick up where she left off on the ledge', async () => {
+    // White rocks made Kaeya's name unreadable in this party layout.
+    function morning(o) {
+        if (o.hud.groundControls && o.hud.health.max === 1809)
+            o.ocr = [{"text":"Amber","x":1662,"y":355,"width":69,"height":23},{"text":"2","x":1858,"y":353,"width":29,"height":27},{"text":"3","x":1856,"y":443,"width":33,"height":29},{"text":"R","x":1588,"y":1024,"width":29,"height":29}];
+    }
+    const view = {hud:{groundControls:true,health:{max:1809}}};
+    morning(view);
+    for (const label of ['3','R','Amber'])
+        assert.ok(!party.party({...view,ocr:view.ocr.filter(r=>r.text!==label)},'Amber',true));
+
+    const shot = await aim({active:'Amber', change:morning});
+    assert.deepEqual(shot.keys,['VK_R','VK_LBUTTON','VK_R','VK_3']);
 });
 
 test('keep walking when the briars are gone', async () => {

@@ -88,15 +88,17 @@
 
         await see(150);
         if (!fresh()) return result('Image of the ledge has expired');
-        if (!canStart() || api.now() + 15000 >= finishAiming) return result();
-
-        shot.kaeya = view.frameId;
-        const track = target();
-        await press('VK_2', canStart);
-        await see(450, track);
+        if (canStart() && api.now() + 15000 < finishAiming) {
+            shot.kaeya = view.frameId;
+            const track = target();
+            await press('VK_2', canStart);
+            await see(450, track);
+        } else if (!amber()) {
+            return result();
+        }
 
         async function takeShot() {
-            if (!canRaise()) return;
+            if (!canRaise() || api.now() + 15000 >= finishAiming) return;
             shot.amber = view.frameId;
             await press('VK_R', canRaise);
             const charged = api.now() + 1650;

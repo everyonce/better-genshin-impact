@@ -93,8 +93,12 @@
    // A bright sky also makes the dim 2 legible. Require the independently
    // benched Kaeya row when Amber's name alone is lost in that lighting.
    const litSlot=k2===1&&amber===0&&kaeya===1&&row(o,'Kaeya',1686,1705,428,442)===1;
+   // On Windrise's white rocks Kaeya's name disappears and the dim
+   // 2 is readable. Amber's shifted name identifies the active row.
+   const namedSlot = kaeya === 0 && k2 === 1 && amber === 1 &&
+       row(o,'Amber',1656,1674,350,363) === 1;
    return allowBowHud&&active==='Amber'&&o.hud.health.max===1809&&amber<=1&&kaeya<=1&&
-    (k2===0||litSlot)&&k3===1&&row(o,'R',1550,1625,995,1055)===1&&
+    (k2===0||litSlot||namedSlot)&&k3===1&&row(o,'R',1550,1625,995,1055)===1&&
     (amber===0||row(o,'Amber',1648,1678,339,367)===1)&&(kaeya===0||row(o,'Kaeya',1680,1710,423,448)===1);
   }
   if(active==='Kaeya'){

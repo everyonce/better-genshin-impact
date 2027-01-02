@@ -1056,3 +1056,41 @@ test('keep looking left when the warning fades against the sand', async () => {
     assert.deepEqual(await look(previous),[[7,-600]]);
     assert.deepEqual(await look(arrow,false),[[7,-600]]);
 });
+
+test('reuse a blank tracker reading during a fight at the hut', () => {
+    const {ctx} = harness(false,true);
+    const previous = {frameId:13,session,map:{"x":-1481.296875,"y":2201.478515625,"map":"Teyvat","cameraAngle":39}};
+    const req = {mission:'questStep', step:'actTwoFieldCombat', session};
+    const rows = [{...uid,width:182,height:17}];
+    const quest = {x:80,y:242,width:290,height:18,text:'Go to the Guild'};
+    const tryWith = (screen, frame=14, p=previous) => ctx.actOneMayReuseBlankTracker(req,p,frame,screen);
+    assert.ok(tryWith(rows));
+    assert.equal(tryWith(rows.concat(quest)),false);
+    assert.equal(tryWith([]),false);
+    assert.equal(tryWith(rows,15),false);
+    assert.equal(tryWith(rows,14,{...previous,session:'old'}),false);
+
+    class Scalar extends Array {}
+    ctx.OpenCvSharp = {OpenCvSharp:{Scalar,Cv2:{countNonZero:n => n}}};
+    let pixel, disposed;
+    const srcMat = {
+        inRange(low,high) {
+            return Number(pixel.every((v,i) => low[i] <= v && v <= high[i]));
+        }
+    };
+    const img = {deriveCrop:(x,y,w,h) => {
+        assert.deepEqual([x,y,w,h],[65,230,630,85]);
+        return {srcMat};
+    }};
+
+    const blank = bgr => {
+        pixel = bgr;
+        disposed = [];
+        return ctx.noTrackerInk(img,obj => disposed.push(obj),65,630,85,true);
+    };
+    assert.ok(blank([31,60,51]));
+    assert.deepEqual(disposed,[0,0,{srcMat}]);
+    for (const color of [[175,175,175],[0,135,190],[255,255,255],[110,205,255]])
+        assert.equal(blank(color),false);
+    assert.equal(blank(null),false); // Failed mask requires the ordinary OCR pass.
+});

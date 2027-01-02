@@ -196,20 +196,33 @@ function readTrackerMargin(screen){
 
 // Actual quest titles are white, and distances are yellow. Keep the
 // objective even if only a few pixels of either survive in the crop.
-function noTrackerInk(img,dispose,x,width,height=85){
+function noTrackerInk(img,dispose,x,width,height=85,includeDimText=false){
+    const ink = includeDimText
+        ? {white:175, red:190, green:135, blue:145}
+        : {white:225, red:212, green:155, blue:110};
     const cv=OpenCvSharp.OpenCvSharp;
     let crop,white,gold;
     try{
         crop=img.deriveCrop(x,230,width,height);
-        white=crop.srcMat.inRange(new cv.Scalar(225,225,225),new cv.Scalar(255,255,255,255));
+        white=crop.srcMat.inRange(new cv.Scalar(ink.white,ink.white,ink.white),new cv.Scalar(255,255,255,255));
         if(Number(cv.Cv2.countNonZero(white))!==0)return false;
-        gold=crop.srcMat.inRange(new cv.Scalar(0,155,212),new cv.Scalar(110,255,255,255));
+        gold=crop.srcMat.inRange(new cv.Scalar(0,ink.green,ink.red),new cv.Scalar(ink.blue,255,255,255));
         return Number(cv.Cv2.countNonZero(gold))===0;
     }catch(_){
         return false;
     }finally{
         [gold,white,crop].forEach(dispose);
     }
+}
+
+// At the hut, a second OCR pass repeatedly read "8" on a
+// wooden post. Reuse the blank full-screen reading when the
+// current image has no text-colored pixels in that region.
+function actOneMayReuseBlankTracker(request, previous, frame, rows) {
+    return previous?.frameId === frame - 1 && previous?.session === request?.session &&
+        actOneInHillClearing(previous?.map) && (request?.mission === 'observe' ||
+            request?.step === 'actTwoFieldCombat' || request?.objective === 'Explore for Adventure Rank') &&
+        fullScreenTrackerEmpty(rows);
 }
 
 // Match the banner in the source image when its OCR box overlaps the tracker.
@@ -13073,6 +13086,10 @@ function createActOneAdapter(sessionId,options) {
                 var health0 = Date.now(), healthRead = readHealth(img, rows), healthRows = healthRead.rows;
                 var healthOcrMs = Date.now() - health0, objective0 = Date.now();
                 var reusedObjectiveRows = actOneObjectiveRows(rows, request && request.objective);
+                var blankTracker = !walkingHud && !reusedObjectiveRows &&
+                    actOneMayReuseBlankTracker(request, published, frame, rows) &&
+                    noTrackerInk(img, dispose, 65, 630, 85, true);
+                if (blankTracker) reusedObjectiveRows = [];
                 var objectiveRows = walkingHud ? walkingHud.tracker.rows : reusedObjectiveRows || readRows(img, 65, 230, 630, 85);
                 if(request&&request.mission==='navigation'&&request.objective==='Talk to Kaeya'&&
                    !objectiveRows.some(function(r){return String(r.text).replace(/\s/g,'')==='TalktoKaeya';})&&actOneHealth(healthRows)){
@@ -13148,6 +13165,17 @@ function createActOneAdapter(sessionId,options) {
                 } catch (mapError) { mapDiagnostic={reason:String(mapError&&mapError.message||mapError)}; }
                 var mapMs = Date.now() - map0 + (earlyPose?step.earlyMapMs:0), text = rows.map(function (r) { return r.text; }).join(' ');
                 var hp = actOneHealth(healthRows);
+                // The previous position only tells us whether to try the
+                // shortcut. Check the current position and character.
+                if (blankTracker && (!actOneInHillClearing(pos) || hp?.max !== 4015)) {
+                    blankTracker = false;
+                    reusedObjectiveRows = null;
+                    const start = Date.now();
+                    objectiveRows = readRows(img, 65, 230, 630, 85);
+                    const elapsed = Date.now() - start;
+                    objectiveOcrMs += elapsed;
+                    ocrMs += elapsed;
+                }
                 var scopedStatueDialogue=actOneStatueDialogueScope(request)&&actOneStatueDialogueAnchors(rows,false);
                 var auto = rows.some(function (r) { return /^Auto$/i.test(r.text.trim()) && r.x < 350 && r.y < 150; })||!!scopedStatueDialogue;
                 // The recorded three-dot Lisa subtitle is omitted even by
@@ -13721,7 +13749,7 @@ function createActOneAdapter(sessionId,options) {
                     // ocrFindMultiMs times only OCR findMulti calls; it excludes image preparation and postprocessing.
                     // With overlap, pngWriteMs counts only copy/schedule plus the final wait,
                     // not background encoding time hidden behind recognition.
-                    timings: { mapDiagnostic:mapDiagnostic, captureMs: captureMs, ocrMs: ocrMs, ocrFindMultiMs:ocrPrimitiveMs, ocrReadCount:ocrReadCount, fullOcrMs: fullOcrMs, uidCropMs:uidCropMs, reviveStockOcrMs:reviveStockOcrMs, healthOcrMs: healthOcrMs, objectiveOcrMs: objectiveOcrMs, controlOcrMs:controlOcrMs, bowControlSource:bowControlSource, cooldownOcrMs:cooldownOcrMs, spikeSurfaceMs:spikeSurfaceMs, levelPanelOcrMs:levelPanelOcrMs, interactionOcrMs:interactionOcrMs, objectiveSource: walkingHud ? 'walkingCrop' : reusedObjectiveRows ? 'fullFrame' : 'crop', pngWriteMs: pngMs, pngWriteMode:pngWriteMode, pngScheduleMs:pngScheduleMs, pngWaitMs:pngWaitMs, mapMs: mapMs, templateMapSource: templateMapSource, totalMs: Date.now() - t0 } };
+                    timings: { mapDiagnostic:mapDiagnostic, captureMs: captureMs, ocrMs: ocrMs, ocrFindMultiMs:ocrPrimitiveMs, ocrReadCount:ocrReadCount, fullOcrMs: fullOcrMs, uidCropMs:uidCropMs, reviveStockOcrMs:reviveStockOcrMs, healthOcrMs: healthOcrMs, objectiveOcrMs: objectiveOcrMs, controlOcrMs:controlOcrMs, bowControlSource:bowControlSource, cooldownOcrMs:cooldownOcrMs, spikeSurfaceMs:spikeSurfaceMs, levelPanelOcrMs:levelPanelOcrMs, interactionOcrMs:interactionOcrMs, objectiveSource: blankTracker ? 'blankTracker' : walkingHud ? 'walkingCrop' : reusedObjectiveRows ? 'fullFrame' : 'crop', pngWriteMs: pngMs, pngWriteMode:pngWriteMode, pngScheduleMs:pngScheduleMs, pngWaitMs:pngWaitMs, mapMs: mapMs, templateMapSource: templateMapSource, totalMs: Date.now() - t0 } };
                 if(pngResult&&pngResult.elapsedMs)lastObservation.timings.screenshotMs=pngResult.elapsedMs;
                 if(pngResult&&pngResult.retention)lastObservation.timings.retention=pngResult.retention;
                 if(released){

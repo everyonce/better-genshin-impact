@@ -12343,13 +12343,14 @@ function createActOneAdapter(sessionId,options) {
                 }else{
                     // Match the ledge in a new capture at the moment of letting go.
                     if (landmark === 'hillLedge') {
+                        // This crease near the shelf stays visible in sun and shade.
                         mat = file.readImageMatSync('assets/hill-ledge.png');
-                        ro = RecognitionObject.TemplateMatch(mat, 1112, 273, 281, 266);
+                        ro = RecognitionObject.TemplateMatch(mat, 576, 616, 236, 249);
                     } else {
                         mat = file.readImageMatSync('assets/mondstadt-cyrus-low-stair.png');
                         ro = RecognitionObject.TemplateMatch(mat, 1350, 660, 371, 251);
                     }
-                    ro.threshold = .90;
+                    ro.threshold = landmark === 'hillLedge' ? .93 : .90;
                     ro.use3Channels = false;
                     found = img.findMulti(ro);
                     if (found.count < 1) throw new Error('The surveyed wall is no longer visible');

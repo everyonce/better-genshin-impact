@@ -207,8 +207,8 @@ var ActOneMission = (function () {
         const flecks = view.hud.enemyBarDiagnostic?.fieldCandidates;
         return Array.isArray(flecks) && flecks.length > 0 &&
             flecks.every(c => c && c.y >= 30 && c.y + c.height/2 < 270 &&
-                c.width > 0 && c.width <= 6 && c.height > 0 && c.height <= 10 &&
-                c.rectangularity >= 0 && c.rectangularity < .5) &&
+                c.width > 0 && c.width <= 20 && c.height > 0 && c.height <= 24 &&
+                c.rectangularity >= 0 && c.rectangularity < .35) &&
             target.x >= p.x &&
             (Math.hypot(p.x-target.x, p.y-target.y) <= 2 ||
                 Math.abs(waypointHeadingError(p, target)) <= 12) &&

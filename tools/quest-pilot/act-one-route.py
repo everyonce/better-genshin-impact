@@ -1436,8 +1436,8 @@ def needs_waypoint_view(source, target, *, city_look):
     # The same sunset spires are visible before Kaeya reaches the bridge.
     if (city_look and x >= 0 and (math.hypot(x, y) <= 2 or abs((angle-bearing+180)%360-180) <= 12)
             and items and all(all(type(c.get(k)) in (int, float) for k in ('width', 'height', 'rectangularity'))
-                and 0 < c['width'] <= 6 and 0 < c['height'] <= 10
-                and 0 <= c['rectangularity'] < .5 and c['y'] >= 30 and c['y'] + c['height']/2 < 270
+                and 0 < c['width'] <= 20 and 0 < c['height'] <= 24
+                and 0 <= c['rectangularity'] < .35 and c['y'] >= 30 and c['y'] + c['height']/2 < 270
                 for c in items)
             and near_path(position, LOW_BEND_ROAD) and near_path(target, LOW_BEND_ROAD)):
         return True

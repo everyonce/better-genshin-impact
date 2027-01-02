@@ -1126,6 +1126,12 @@ test('look past the sunset spires when returning from Windrise', async () => {
     assert.equal((await clear.result).measuredClear,true);
     assert.deepEqual(clear.inputs,['lower']);
 
+    // At the same spot a few minutes later more of the skyline glowed red.
+    const sunset = [{"x":510,"y":229.5,"width":16,"height":17,"rectangularity":0.21041666666666667},{"x":473.5,"y":239.5,"width":11,"height":11,"rectangularity":0.23},{"x":471.5,"y":229.5,"width":3,"height":7,"rectangularity":0.16666666666666666},{"x":429,"y":190.5,"width":4,"height":7,"rectangularity":0.16666666666666666},{"x":449,"y":212.5,"width":4,"height":5,"rectangularity":0.08333333333333333},{"x":873,"y":248,"width":2,"height":4,"rectangularity":0},{"x":529.5,"y":221.5,"width":11,"height":3,"rectangularity":0.1}];
+    const later = gridRun(scene(58,1268,sunset),scene(59,1442,sunset),after,request);
+    assert.equal((await later.result).measuredClear,true);
+    assert.deepEqual(later.inputs,['lower']);
+
     const redBar = {...spires[0],width:50,height:4,rectangularity:.96};
     const threat = gridRun(start,scene(59,1442,[redBar]),after,request);
     await assert.rejects(threat.result, /zero-accepted scan/);

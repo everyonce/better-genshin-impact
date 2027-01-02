@@ -15,6 +15,34 @@ function actTwoCampLevelLabel(rows,pos,scan,arrow,candidates){
         rows.every(r=>/^Lv[.]?\s*1$/.test(String(r.text).trim())&&r.x>=100&&
             r.width>=15&&r.width<=100&&r.x+r.width<=695&&r.height>=8&&r.height<=38&&r.y>=230&&r.y<315));
 }
+
+// Here his level floated over the quest tracker. Keep any
+// other text. Compare the tracker row with the Lv. 9 already
+// matched to this enemy, in this image.
+function actOneTrackerShowsGuard(rows, pos, hud) {
+    if (rows?.length !== 1 || hud?.enemyBars?.length !== 1 ||
+        !(actOneInHillClearing(pos) || actOneTorchClearing(pos))) return false;
+
+    const bar = hud.enemyBars[0];
+    const match = bar.levelBadge || bar.nameplate || bar.depletedRail;
+    const stamp = hud.captureStamp;
+    if (!match || stamp?.source !== 'game-capture-start' || match.source !== stamp.source ||
+        !stamp.session || stamp.session !== match.session ||
+        !Number.isSafeInteger(stamp.frameId) || match.frameId !== stamp.frameId ||
+        !Number.isSafeInteger(stamp.capturedAt) || match.capturedAt !== stamp.capturedAt) return false;
+
+    const {x,y,width:w,height:h,text} = rows[0];
+    if (!/^Lv[.,]?\s*9$/i.test(text?.trim())) return false;
+
+    // In an 80 by 36 patch, the center of the lettering
+    // is about 39 px across and 18 px down.
+    const {left,top,scale} = match.level ?? match;
+    const cx = (x + w/2 - left) / scale;
+    const cy = (y + h/2 - top) / scale;
+    return w/scale >= 20 && w/scale <= 60 && h/scale >= 8 && h/scale <= 30 &&
+        Math.abs(cx - 39) <= 7 && Math.abs(cy - 18) <= 5;
+}
+
 function actTwoGroundObjectiveRows(rows){return rows.length&&rows.every(r=>Number.isFinite(r.x)&&Number.isFinite(r.y)&&Number.isFinite(r.width)&&r.x>=350&&r.x+r.width<=695&&r.y>=230&&r.y<315)?[]:rows;}
 // The tracker crop can cut through a floating name. Identify the name and
 // its centered <title> in the full capture before excluding any crop rows.
@@ -7071,8 +7099,13 @@ function createActOneAdapter(sessionId,options) {
         }
         enemyBarDiagnostic={level:level||1,candidates:0,localReads:[],greenMask:null};
         var top=nativeAcquisition===true?30:100;
-        var left=nativeAcquisition===true||level===12||level===13?0:350;
-        var crop=img.deriveCrop(left,top,nativeAcquisition===true||level===12||level===13?1920:1250,900-top),mask=null;
+        // After firing a volley Amber stepped back and the
+        // guard moved to x=254. The ground detector could see him.
+        // Keep that view while fighting so he stays in sight.
+        const wide = nativeAcquisition === true || level === 12 || level === 13 ||
+            (request?.step === 'actTwoFieldCombat' && actOneTorchClearing(position));
+        var left = wide ? 0 : 350;
+        var crop = img.deriveCrop(left, top, wide ? 1920 : 1250, 900-top), mask = null;
         try {
             mask=crop.srcMat.inRange(new OpenCvSharp.OpenCvSharp.Scalar(75,75,230),new OpenCvSharp.OpenCvSharp.Scalar(110,110,255));
             var contours=mask.findContoursAsArray(OpenCvSharp.OpenCvSharp.RetrievalModes.External,OpenCvSharp.OpenCvSharp.ContourApproximationModes.ApproxSimple),candidates=[],bars=[];
@@ -14750,8 +14783,10 @@ function createActOneAdapter(sessionId,options) {
                     !trackQuest && !pos && hud.groundControls===false &&
                     hud.enemyBarObservation && hud.enemyBarObservation.state==='unavailable' &&
                     actOneSeesSkillLabels(img))hud.skillLabelStamp=Object.assign({},hud.captureStamp);
-                if(groundEnemyRequested&&actTwoCampLevelLabel(objectiveRows,pos,hud.enemyBarObservation,
-                    hud.hostileDirectionArrow,hud.enemyBarDiagnostic&&hud.enemyBarDiagnostic.fieldCandidates)){
+                if ((groundEnemyRequested && actTwoCampLevelLabel(objectiveRows,pos,hud.enemyBarObservation,
+                    hud.hostileDirectionArrow,hud.enemyBarDiagnostic && hud.enemyBarDiagnostic.fieldCandidates)) ||
+                    ((groundEnemyRequested || request?.step === 'actTwoFieldCombat') && hud.objectives.length &&
+                       actOneTrackerShowsGuard(objectiveRows,pos,hud))) {
                     hud.groundObjectiveIgnored=objectiveRows;
                     hud.objectives=[];
                 }

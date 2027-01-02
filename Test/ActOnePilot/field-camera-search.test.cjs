@@ -1873,3 +1873,23 @@ test('follow the archer only while there is fresh evidence of him', () => {
     assert.deepEqual(native.targets(fresh),[track]);
     assert.equal(native.assessProgress(fresh,fresh).evidence,null);
 });
+
+
+test('distinguish the torch guard’s level from a quest', () => {
+    const {ctx,fresh} = harness(), hud = fresh.hud;
+    const pos = {map:'Teyvat',x:-1310.31,y:2093.22};
+    const levelBadge = {...hud.captureStamp,left:301,top:286,scale:13/12};
+    const bars = hud.enemyBars = [{x:317,y:319,width:18,height:4,levelBadge}];
+    const level = {text:'Lv, 9',x:322,y:293,width:45,height:21};
+    const shows = (...rows) => ctx.actOneTrackerShowsGuard(rows,pos,hud);
+    assert.equal(shows(level),true);
+    for (const edit of [{x:223},{y:239},{text:'Lv. 1'},{text:'Go to the guild'}]) {
+        assert.equal(shows({...level,...edit}),false);
+        assert.equal(shows({...level,...edit},level),false);
+    }
+    bars.push({...bars[0],x:815});
+    assert.equal(shows(level),false);
+    bars.pop();
+    levelBadge.capturedAt--;
+    assert.equal(shows(level),false);
+});

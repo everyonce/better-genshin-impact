@@ -3686,6 +3686,38 @@ class GuardedPilotProtocolTests(unittest.TestCase):
     def test_look_toward_the_hut_reaches_the_request_file_after_revalidation(self):
         self.check_hut_camera_request(x=-1496, cameraAngle=309.5)
 
+    def test_after_a_fight_on_the_torch_road(self):
+        self.source = controller_scene(objective='')
+        self.source.update(
+            frameId=201, timestamp=self.clock.milliseconds(),
+            screenshotPath='observations/route-session/frame-0201.png',
+            map=dict(map='Teyvat', x=-1295.35, y=2101.96, cameraAngle=325))
+        record_ground_scan(self.source)
+        hud = self.source['hud']
+        hud['enemyBarObservation'].update(
+            state='ambiguous', candidateCount=1, reason='unanchored_bar_shaped_components')
+        hud['enemyBarDiagnostic'] = dict(fieldCandidates=[dict(x=1461.5, y=511)])
+        hud['hostileDirectionArrow'] = dict(
+            kind='single-hostile-direction-arrow', side='right', x=1461.5, y=511)
+        self.save_frame(self.source)
+        self.write_heartbeat('idle', 201)
+
+        def face_archer(**extra):
+            turn = dict(step='actTwoFaceRemainingEnemy',
+                        combatRequestId='mission-' + 'a' * 32, rewardFrameId=182)
+            self.pilot.execute('questStep', self.source, dict(turn, **extra),
+                               self.clock.monotonic() + 10, lambda _: None)
+
+        with self.assertRaisesRegex(route_tool.RouteError, 'mission fields'):
+            face_archer(expectedUid='693306810')
+        self.assertFalse(self.writes)
+
+        face_archer()
+        request, = [r for path, r in self.writes if path == 'request.json']
+        self.assertEqual(request['rewardFrameId'], 182)
+        self.assertEqual(request['expectedFrameId'], 201)
+        self.assertNotIn('expectedUid', request)
+
     def check_hut_camera_request(self, **pose):
         hut = dict(map='Teyvat', x=-1478.27, y=2195.04)
         self.source = controller_scene(objective='')

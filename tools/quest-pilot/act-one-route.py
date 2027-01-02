@@ -621,7 +621,10 @@ class GuardedPilot:
                 expected_fields['questStep'].add('lookAt')
             if 'approachShooter' in fields:
                 expected_fields['questStep'].add('approachShooter')
-            expected_fields['questStep'].add('expectedUid')
+            # First contact names the account. After a fight the native
+            # pilot looks up that fight's receipt and original images.
+            if fields['step'] == 'actTwoFaceFieldEnemy':
+                expected_fields['questStep'].add('expectedUid')
         if mission == 'questStep' and fields.get('step') == 'receiveStarfellBlessing':
             uid = fields.get('expectedUid')
             if not isinstance(uid, str) or not re.fullmatch(r'[0-9]{9,10}', uid) or not source_account_matches(source, uid):

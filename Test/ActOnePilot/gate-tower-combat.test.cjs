@@ -211,19 +211,26 @@ test('read a missing active name from this camp image alone',()=>{
   assert.equal(tower.campPartyRows(v,()=>assert.fail('Unexpected OCR')),v.ocr);
 });
 test('recenter the wide post-melee view before selecting Amber',async()=>{
- // Frames 83 and 84 saw this archer. Stop at selection to isolate the camera turn.
- function side(n,x){
+ for(const view of [
+  // The first two sightings in each pair are from the game. The third
+  // position assumes a successful turn. Stop when she takes out her bow.
+  {p:[-1179.69,2204,335], width:66,height:4, x:[700,703.5,856]},
+  {p:[-1183.48,2203.52,334.5], width:69,height:5, x:[528.5,528.5,683]}
+ ])await tryTurn(view);
+});
+async function tryTurn({p:[px,py,cameraAngle],width,height,x}){
+ function side(n,barX){
   const f=next(n,'Kaeya');
-  Object.assign(f.map,{x:-1179.69,y:2204,cameraAngle:335});
-  Object.assign(f.hud.enemyBars[0],{x,y:189,width:66,height:4,rectangularity:.97});
+  Object.assign(f.map,{x:px,y:py,cameraAngle});
+  Object.assign(f.hud.enemyBars[0],{x:barX,y:189,width,height,rectangularity:.97});
   return f;
  }
  for(const issue of [null,'angle','health','motion','sidestep','other target']){
-  const start=side(83,700),repeat=side(84,703.5),centered=side(85,856);
+  const [start,repeat,centered]=x.map((bar,i)=>side(83+i,bar));
   centered.map.cameraAngle-=14;
   if(issue==='angle')centered.map.cameraAngle+=12;
   if(issue==='health')centered.hud.health.current=1;
-  if(issue==='motion')centered.hud.enemyBars[0].x=665;
+  if(issue==='motion')centered.hud.enemyBars[0].x=x[0]-35;
   if(issue==='sidestep')centered.map.x-=2;
   if(issue==='other target')centered.hud.enemyBars[0].y+=50;
   let events=[],current=start,frames=[repeat,centered];
@@ -234,7 +241,7 @@ test('recenter the wide post-melee view before selecting Amber',async()=>{
   const camera=[[84,mission.navigationTurnPixels(14)]];
   assert.deepEqual(events,issue?camera:[...camera,'VK_2']);
  }
-});
+}
 test('confirm a nearby enemy twice as the camera settles after a swing',async()=>{
  // Real poses and bars from frames 48–50. Kaeya stayed still while the camera turned.
  function ground(n,x,angle){

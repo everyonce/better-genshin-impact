@@ -130,12 +130,20 @@
  function wideSideView(o,b){
   if(!firingLane(o.map,5.5))return false;
   const yaw=(o.map.cameraAngle-292.5+540)%360-180;
+  if(!(yaw>38&&yaw<=44&&b.width>=55&&b.width<=69&&b.height<=6&&b.y>=160&&b.y<=230))return false;
+
+  // Kaeya's lunge left him facing away at the same angle as in the
+  // grass, but much nearer the center of the road.
+  if(firingLane(o.map,2))return inViewFromRoad(yaw,b);
+
   const x=o.map.x+1186.2,y=o.map.y-2206.3;
   const across=x*.924+y*.383,along=-x*.383+y*.924;
   const left=666-11*(yaw-42.5)+32*(across-5.2);
-  return yaw>38&&yaw<=44&&Math.hypot(across-5.2,along+4.6)<=1&&
-   b.width>=55&&b.width<=69&&b.height<=6&&b.y>=160&&b.y<=230&&
-   Math.abs(b.x-b.width/2-left)<=24;
+  return Math.hypot(across-5.2,along+4.6)<=1&&Math.abs(b.x-b.width/2-left)<=24;
+ }
+ // Our camera pans within the lane measured 11 pixels per degree.
+ function inViewFromRoad(yaw,b){
+  return Math.abs(b.x-b.width/2-(1004-11*yaw))<=65;
  }
  // At the end of Kaeya's sword combo the archer can sit farther left
  // than the firing-lane projection predicts (seen from this spot across
@@ -154,10 +162,7 @@
   const yaw=(o.map.cameraAngle-292.5+540)%360-180;
   if(Math.abs(yaw)>38)return false;
   const left=b.x-b.width/2;
-  if(firingLane(o.map)){
-   // The original pans within the lane measured 11 pixels per degree.
-   return Math.abs(left-(1004-11*yaw))<=65;
-  }
+  if(firingLane(o.map))return inViewFromRoad(yaw,b);
 
   // Melee can leave Kaeya beside the lane. Fit from ground frames at this tower
   // (1920x1080). Moving sideways changes the platform's screen position even

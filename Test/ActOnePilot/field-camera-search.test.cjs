@@ -1651,7 +1651,7 @@ test('Kaeya looks down when he sees the down arrow and takes the fight', async (
         expectedUid:'693306810', expectedFrameId:6, createdAt:10000, deadlineMs:35000};
     const {fresh} = harness();
     const bar = {x:999.5, y:603, width:158, height:12, rectangularity:.96};
-    let views, now = 10300, tilted = false;
+    let views, now = 10300, tilted = false, tiltFrame = 8;
 
     function atHisFeet(frameId,bars=[]) {
         const t = 10100 + (frameId-7)*400;
@@ -1675,7 +1675,7 @@ test('Kaeya looks down when he sees the down arrow and takes the fight', async (
             return next;
         },
         lowerCamera(view,pitch) {
-            assert.equal(view.frameId,8);
+            assert.equal(view.frameId,tiltFrame);
             assert.equal(pitch,1100);
             tilted = true;
         }
@@ -1691,6 +1691,30 @@ test('Kaeya looks down when he sees the down arrow and takes the fight', async (
     assert.equal((await native.lookBelow(first,request,api)).frameId,8);
     assert.equal(tilted,false);
 
+    // If Kaeya's two most recent views show the slime at his feet,
+    // waiting for a third before looking down loses him another swing.
+    now = first.timestamp;
+    api.acceptedView = () => atHisFeet(6);
+    views = [atHisFeet(8,[bar])];
+    tiltFrame = 7;
+    assert.equal((await native.lookBelow(first,request,api)).frameId,8);
+    assert.equal(tilted,true);
+
+    now = first.timestamp;
+    const low = {
+        ...bar, y:771, dither:{...first.hud.captureStamp,repeat:.003,opposite:.37,painted:.2,solid:1}
+    };
+    views = [atHisFeet(8,[bar])];
+    assert.equal((await native.lookBelow(atHisFeet(7,[low]),request,api)).frameId,8);
+
+    // If that earlier image is too old, don't count it.
+    now = first.timestamp;
+    api.acceptedView = () => ({...atHisFeet(6),timestamp:first.timestamp-1001});
+    views = [atHisFeet(8),atHisFeet(9,[bar])];
+    tiltFrame = 8;
+    assert.equal((await native.lookBelow(first,request,api)).frameId,9);
+
+    now = first.timestamp;
     first.hud.enemyBarDiagnostic.fieldCandidates[0].frameId--;
     assert.equal(await native.lookBelow(first,request,api),null);
 });

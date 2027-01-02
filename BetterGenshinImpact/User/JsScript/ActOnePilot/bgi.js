@@ -1952,7 +1952,7 @@ function actOneDitheredBar(parts, mask, origin, stamp, cv, dispose) {
         }
 
         const painted = fraction(chip(tile, x0, 12, width, h));
-        if (!(painted >= .14 && painted <= .25)) return null;
+        if (!(painted >= .14 && painted <= .27)) return null;
         const repeat = disagreement(20), opposite = disagreement(10);
         if (!(repeat < .015 && opposite > .28)) return null;
 
@@ -8015,6 +8015,10 @@ function createActOneAdapter(sessionId,options) {
             function cameraForFight() {
                 return {
                     original: original, now: Date.now, checkStop: checkStop, observe: observeTower,
+                    acceptedView() {
+                        const n = String(request.expectedFrameId).padStart(4,'0');
+                        return acceptedFrame ?? JSON.parse(file.readTextSync('observations/'+request.session+'/frame-'+n+'.json'));
+                    },
                     raiseCamera(view,pitch) { return this.tilt(view,pitch,-1); },
                     lowerCamera(view,pitch) { return this.tilt(view,pitch,1); },
                     tilt: async function(view,pitch,sign) {
@@ -8086,7 +8090,7 @@ function createActOneAdapter(sessionId,options) {
                         if (!admitted && !centered)
                             centered = await native.centerEastRoadTarget(initial, request, camera);
                         // The warning is still visible if the bar has dropped below the screen.
-                        if (!admitted && !centered)
+                        if (!centered)
                             centered = await native.lookBelow(initial, request, camera);
                         if (centered) {
                             current = centered;

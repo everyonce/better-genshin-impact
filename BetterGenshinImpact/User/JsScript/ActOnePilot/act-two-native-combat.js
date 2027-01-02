@@ -100,7 +100,7 @@
    d.frameId === view.frameId && Number.isInteger(d.capturedAt) &&
    d.capturedAt === view.hud.captureStamp?.capturedAt &&
    d.solid >= .99 && d.repeat >= 0 && d.repeat < .015 && d.opposite > .28 &&
-   d.painted >= .14 && d.painted <= .25 && b.width >= 100 && b.height >= 8;
+   d.painted >= .14 && d.painted <= .27 && b.width >= 100 && b.height >= 8;
  }
 
  function targets(o){
@@ -408,14 +408,20 @@
   return p?.map === 'Teyvat' && Math.hypot(p.x+1125.77, p.y-2048.77) <= 22;
  }
 
- function warningUnderfoot(view) {
-  const hits = view.hud.enemyBarDiagnostic?.fieldCandidates;
-  if (view.hud.enemyBars.length || hits?.length !== 1) return false;
-  const [mark] = hits;
-  return mark?.warning === 'enemy-below' && Math.abs(mark.x-960) <= 96 &&
-    mark.y >= 920 && mark.y <= 940 && mark.source === 'game-capture-start' &&
-    mark.session === view.session && mark.frameId === view.frameId &&
-    mark.capturedAt === fieldTime(view);
+ // An intact bar may still be visible through Kaeya while the enemy
+ // itself drops below the screen. Check before the camera swings into
+ // his head on the first attack.
+ function underTheCamera(view) {
+  const {enemyBars:bars, enemyBarDiagnostic:d} = view.hud;
+  const hits = d?.fieldCandidates;
+  if (!Array.isArray(hits) || bars.length > 1 || hits.length > bars.length + 1) return false;
+  if (bars.length && (!barThroughKaeya(view,bars[0]) || bars[0].y < 700)) return false;
+  if (hits.length === bars.length) return bars.length === 1;
+
+  const mark = hits.find(hit => hit?.warning === 'enemy-below');
+  return !!mark && Math.abs(mark.x-960) <= 96 && mark.y >= 920 && mark.y <= 940 &&
+    mark.source === 'game-capture-start' && mark.session === view.session &&
+    mark.frameId === view.frameId && mark.capturedAt === fieldTime(view);
  }
 
  // As Kaeya starts down the ledge, the slime can land at his feet
@@ -426,7 +432,7 @@
       first?.frameId !== request.expectedFrameId + 1 || !byWindriseLedge(first.map)) return null;
 
   const end = request.createdAt + request.deadlineMs;
-  function stillHere(view, before) {
+  function stillHere(view, before, scanRequest=request) {
    const now = api.now(), h = view?.hud;
    return now + 2000 < end && field(view,now,request.session,api.original,true) &&
      h.health.max === 4015 && !h.swimming && !h.interact && !h.aerialBossVisible &&
@@ -434,16 +440,25 @@
      Array.isArray(h.enemyBars) && !view.mapPositionInherited && !view.fastSample &&
      sameFieldPose(view,first) && (!before || view.frameId === before.frameId + 1 &&
        fieldTime(view) > fieldTime(before)) &&
-     verifiedWorldEnemyScan(view,request,now,h.enemyBars.length ? 'threat' : 'ambiguous');
+     verifiedWorldEnemyScan(view,scanRequest,now,h.enemyBars.length ? 'threat' : 'ambiguous');
   }
 
-  if (!stillHere(first) || !warningUnderfoot(first)) return null;
+  if (!stillHere(first) || !underTheCamera(first)) return null;
   api.checkStop();
-  const next = await api.observe();
-  if (!stillHere(next,first)) throw Error('Lost Kaeya before he could look down');
-  if (fieldPack(next)) return next;
-  if (!warningUnderfoot(next)) throw Error('Lost the down arrow');
-
+  let next = first;
+  // The sighting that prompted this request may still be fresh.
+  // We can confirm it in the first live image and tilt right away.
+  const last = api.acceptedView?.();
+  if (!(last?.frameId === request.expectedFrameId && last.timestamp <= request.createdAt &&
+      last.timestamp < fieldTime(first) &&
+      stillHere(last,null,{...request,createdAt:api.now()-2000}) && underTheCamera(last))) {
+   next = await api.observe();
+   if (!stillHere(next,first)) throw Error('Lost Kaeya before he could look down');
+   if (!underTheCamera(next)) {
+    if (fieldPack(next)) return next;
+    throw Error('Lost the down arrow');
+   }
+  }
   api.checkStop();
   await api.lowerCamera(next,1100);
   const released = api.now();

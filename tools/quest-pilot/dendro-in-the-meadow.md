@@ -53,3 +53,11 @@ In the two walks this warning showed up in eight images. The diamond was 12–13
 We only check at this ledge. With no enemy present we usually just count pink pixels (median 1 ms). With enough pink we look for both shapes (first reading 16 ms, median 1 ms). Measurements include JavaScript / OpenCV interoperability and exclude loading the image from disk. No OCR or second screenshot.
 
 Kaeya can also swing as soon as the slime closes in on him. In our first encounter turning at that point was what pushed the camera into the back of his head. The warning can be there *at the same time* as the bar and should never hide it.
+
+## Getting there before he jumps
+
+When the slime landed, Kaeya saw the down arrow in two pictures **777 ms apart**. He was standing still at the foot of the ledge both times. He waited for a third picture, and the slime jumped again.
+
+So use the image where we saw him in the first place. Give it the same checks as the new image (including a one-second freshness limit). If he's still under our feet in the new image, look down right away. Then, as usual, see if we have a good view for taking the fight.
+
+On one walk we also saw a brighter bar through Kaeya, with 26% of the pixels painted instead of the 20% we were used to seeing. It was still a single bar with a solid core and the same 20-pixel dither pattern (99.4% agreement across its length).

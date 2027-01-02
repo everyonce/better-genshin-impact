@@ -2478,7 +2478,7 @@ test('walk out from under the guild awning if the camera stays still after a tur
 
 
 test('Amber can try to burn thorns when the route reaches her vantage point', async () => {
-    const ledge = {map:'Teyvat', x:-1125.86, y:2047.59};
+    const ledge = {map:'Teyvat', x:-1121.26, y:2047.11};
     let id = 2;
     function see(place, now) {
         const o = frame(++id, now, place.y, 'clear');
@@ -2486,6 +2486,23 @@ test('Amber can try to burn thorns when the route reaches her vantage point', as
         o.ocr.push({text:lootUid, x:1700, y:1050});
         return o;
     }
+
+    // Kaeya made it up this rock with one long step (then kept going
+    // with another). When he slowed to 142 ms taps he couldn't get up it.
+    const foot = {map:'Teyvat', x:-1128.42, y:2048};
+    foot.cameraAngle = mission.bearing(foot,ledge);
+    const top = {...foot, x:-1125.86, y:2047.59};
+    let pos = top, from;
+    const climb = await run(see(foot,8000),now => see(pos,now),{
+        async burnThorns(view, observe) {
+            from = view.map.x;
+            pos = ledge;
+            return {shot:{}, view:await observe(), inputMs:0};
+        }
+    }, {...lootWalk,burnThorns:true,deadlineMs:45000,waypoints:[ledge]});
+    assert.equal(climb.result.status,'arrived',climb.result.reason);
+    assert.equal(climb.moves[0],800);
+    assert.equal(from,top.x);
 
     for (const [place, burnThorns, expected] of [
         [ledge, undefined, 0], [target, true, 0], [ledge, true, 1]

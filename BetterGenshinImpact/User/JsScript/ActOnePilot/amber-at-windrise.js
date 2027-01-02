@@ -5,7 +5,7 @@
 
     function nearChest(p) {
         return p?.map === 'Teyvat' && Number.isFinite(p.x) && Number.isFinite(p.y) &&
-            Math.hypot(p.x + 1125.86, p.y - 2047.59) <= 2;
+            Math.hypot(p.x + 1121.26, p.y - 2047.11) <= 5.5;
     }
 
     function visible(b) {

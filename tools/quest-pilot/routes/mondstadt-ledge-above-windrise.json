@@ -6,7 +6,7 @@
     "y": 2067.5,
     "radius": 5
   },
-  "provenance": "Kaeya climbed the ledge above Windrise and found thorns wrapped around a chest. The second-to-last point is on the ledge where he could see the vines but was still a few steps back from them.",
+  "provenance": "Kaeya climbed the ledge above Windrise and found thorns wrapped around a chest. Once on top he can see the vines clearly about five units short of the last point.",
   "waypoints": [
     {
       "map": "Teyvat",
@@ -32,11 +32,6 @@
       "map": "Teyvat",
       "x": -1141.5,
       "y": 2051.2
-    },
-    {
-      "map": "Teyvat",
-      "x": -1125.86,
-      "y": 2047.59
     },
     {
       "map": "Teyvat",

@@ -2054,9 +2054,7 @@ var ActOneMission = (function () {
                     statueHealingApproach(request, current)) arrivalRadius = 2.5;
                 // Leave 0.25 map units for localization jitter during the independent arrival checks.
                 // Also walk within reach of an item at the last waypoint.
-                const ledge = exploring && request.burnThorns && pickups &&
-                    target.x === -1125.86 && target.y === 2047.59;
-                if (ledge || (request.groundHandoff || pickups) && w === request.waypoints.length - 1)
+                if ((request.groundHandoff || pickups) && w === request.waypoints.length - 1)
                     arrivalRadius = Math.min(arrivalRadius, 1.75);
                 if (namedFinal) arrivalRadius = Math.min(arrivalRadius, .75);
                 if (distance > 150) return stop('Waypoint farther than the allowed local segment');
@@ -2112,7 +2110,11 @@ var ActOneMission = (function () {
                     }
                 }
                 // From here Amber can shoot from outside the burning grass.
-                if (ledge && distance <= arrivalRadius && !thorns) {
+                // Keep walking toward the chest as he gets onto the ledge. Short
+                // steps toward a firing position left Kaeya hanging on the rock.
+                if (exploring && request.burnThorns && pickups && !thorns &&
+                    current.hud.groundControls && target.x === -1121.26 && target.y === 2047.11 &&
+                    distance <= 5.5) {
                     const aimUntil = Math.min(began + request.deadlineMs - 6500, api.now() + 25000);
                     if (aimUntil - api.now() >= 19500) {
                         const attempt = await api.burnThorns(current, observe, aimUntil,

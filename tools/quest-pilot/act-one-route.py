@@ -3880,6 +3880,10 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 phase, value = 'navigation', inventory_navigation
             look = first_enemy_view()
             if look and deadline - monotonic() >= 3:
+                # Following a shooter can take us several strides onto the
+                # grass. Verify and save the departure before taking them.
+                if start_near and 'startNearVerified' not in state:
+                    state['startNearVerified'] = require_start_near(source, pilot.session, expected_uid, start_near, now_ms)
                 search = dict(sourceFrameId=source['frameId'], turnSent=None, **look)
                 state['fieldEntryCamera'] = search
                 save()

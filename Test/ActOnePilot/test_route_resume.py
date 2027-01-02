@@ -2232,7 +2232,12 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         self.route['waypoints'] = [dict(map='Teyvat', x=-1478.27, y=2195.04)]
         self.check_camera_only(at_hut=True)
 
-    def check_camera_only(self, *, at_hut=False):
+    def test_follow_the_shooter_away_from_our_start(self):
+        self.route['waypoints'] = [dict(map='Teyvat', x=-1299.41, y=2105.71)]
+        self.route['startNear'] = dict(map='Teyvat', x=-1299.4, y=2102.8, radius=3)
+        self.check_camera_only(torch=True)
+
+    def check_camera_only(self, *, at_hut=False, torch=False):
         self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
         for enabled, changed, after_bars in ((False, True, False), (True, False, False),
                                               (True, True, False), (True, True, True),
@@ -2248,6 +2253,12 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 marker = dict(kind='single-hostile-direction-arrow', side='right', x=1451, y=428.5)
                 arrow['hud'].update(hostileDirectionArrow=marker,
                                     enemyBarDiagnostic=dict(fieldCandidates=[dict(x=1451, y=428.5)]))
+            if torch:
+                arrow['map'].update(x=-1299.4, y=2102.8, cameraAngle=270.5)
+                if after_bars:
+                    post['map'] = dict(arrow['map'])
+                    if changed:
+                        post['map'].update(x=-1307.1, y=2099.5, cameraAngle=23.5)
             turn = dict(mission='questStep', source=post, frames=2,
                         result=dict(turnSent=True,viewChanged=changed,side=side,sourceFrameId=3,frameId=4))
             if changed is None:
@@ -2281,6 +2292,9 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 self.assertEqual(pilot.calls[1].get('lookAt'), self.route['waypoints'][-1] if at_hut else None)
                 self.assertEqual(calls[:2], ['observe','actTwoFaceFieldEnemy'])
                 self.assertEqual(calls[2:], ['observe','worldInventory'] if after_bars else ['observe'] if changed else [])
+                if torch:
+                    self.assertTrue(pilot.calls[1]['approachShooter'])
+                    self.assertLess(result['startNearVerified']['distance'], .1)
                 entry = result['fieldEntryCamera']
                 self.assertEqual(entry['viewChanged'], changed)
                 self.assertEqual('alreadyVisibleFrameId' in entry, already_seen)

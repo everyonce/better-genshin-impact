@@ -91,6 +91,14 @@ test('stay still while the third guard is off-screen to the left', async()=>{
  assert.equal(result.reacquisition.frames[0].afterFrameId,395);
 });
 
+test('meet the rush just before Kaeya would have switched to Amber',async()=>{
+ const {api,inputs,fight}=prepare([60,61,62],62);
+ api.runTower=(o,i,deadline)=>tower.run(o,i,{...api,deadline});
+ const result=await fight();
+ assert.deepEqual(result.guardHandoff,{towerFrameId:60,rushFrameId:62});
+ assert.deepEqual(inputs,[[62,'turn',-200]]);
+});
+
 test('follow the last guard as the archer moves across the platform', async()=>{
  const {inputs,fight}=prepare([403,404,405,406],406);
  const result=await fight();

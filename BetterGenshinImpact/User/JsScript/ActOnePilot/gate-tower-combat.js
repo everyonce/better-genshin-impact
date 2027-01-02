@@ -591,6 +591,14 @@
     throw Error('New tower observation required');
    current=next;return current;
   }
+  // A rush can also start before Amber draws her bow. Kaeya is
+  // already out and can face the nearest of the guards he's seen.
+  function kaeyaSeesRush(from){
+   if(!guardsAtFence(current,api))return false;
+   result.guardJoined={towerFrameId:from.frameId,rushFrameId:current.frameId};
+   result.restored=true;
+   return true;
+  }
   function budget(ms){api.checkStop();if(api.deadline-api.now()<ms)throw Error('Tower shot deadline reached');}
   async function engage(){
    budget(7000);
@@ -604,6 +612,7 @@
      await fresh(probe?150:100);
      if(!base(current,api)||anchor.hud.health.max!==current.hud.health.max||!samePose(anchor,current))break;
      if(!selected(current,startAvatar))continue;
+     if(startAvatar==='Kaeya'&&kaeyaSeesRush(anchor))break;
      repeated=candidate(current,api)&&scan(current,'threat',1)&&associated(bar(anchor),bar(current),40);
      // At the same position the rail can be three pixels high, then six, then three again.
      // Stop on a different position. If only its thickness changed, let the
@@ -619,7 +628,7 @@
    // Far from the platform the red bar can disappear while the archer's
    // level stays visible. Its label permits approach only. Confirm the
    // reacquired tower normally on two frames before switching or shooting.
-   if(!repeated&&api.aimed&&api.followLabel&&startAvatar==='Kaeya'&&scan(initial,'threat',1)&&
+   if(!repeated&&!result.guardJoined&&api.aimed&&api.followLabel&&startAvatar==='Kaeya'&&scan(initial,'threat',1)&&
       canFollow(current)&&samePose(initial,current)){
     budget(9000);
     const target=bar(initial),missing=current;
@@ -633,6 +642,7 @@
      repeated=await confirmAt(current);
     }
    }
+   if(result.guardJoined)return;
    if(!repeated)throw Error('Tower hostile did not repeat on the independent ground scan');
    if(wideSideView(current,bar(current))||api.aimed&&archerAfterMelee(current,bar(current))){
     const before=current;

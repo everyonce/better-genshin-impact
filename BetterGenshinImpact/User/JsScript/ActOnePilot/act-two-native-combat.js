@@ -847,11 +847,11 @@
      });
      const ranged=await api.runTower(current,index,deadline,followLabel);
      turns.push(...ranged.turns);current=ranged.current;
-     // A confirmed switch back without firing leaves this rotation unused.
-     // Permit one such transition. Re-enter through the normal melee guards.
+     // If the guards arrive before Amber shoots, Kaeya can still
+     // take this turn. He may need to close the distance first.
      const joined=ranged.result.guardJoined;
      if(joined&&!guardHandoff&&!ranged.result.error&&ranged.result.restored&&!ranged.turns.length&&
-      api.closeTargets&&api.closeTargets(current).length){
+      (api.closeTargets?.(current).length||api.guardsAtFence?.(current))){
       guardHandoff=joined;
       continue;
      }

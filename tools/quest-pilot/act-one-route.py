@@ -1293,10 +1293,14 @@ def near_path(position, points):
     return path_distance(position, points) < 3
 
 
+MEADOW_APPROACH = [[-1092, 2141], [-1080, 2149.5], [-1069, 2161.5], [-1052.1, 2171.9]]
+
+
 def on_market_walk(position):
     """Check the same surveyed centerline as native steering before requesting a look."""
     return position.get('map') == 'Teyvat' and (
-        math.hypot(position['x']+902, position['y']-2246) < 16 or near_path(position, MARKET_WALK))
+        math.hypot(position['x']+902, position['y']-2246) < 16 or near_path(position, MARKET_WALK)
+        or near_path(position, MEADOW_APPROACH))
 
 
 RETURN_ROAD = [[-1187,2207],[-1174,2196.8],[-1162,2195],[-1148,2193],[-1120.64,2190.83]]

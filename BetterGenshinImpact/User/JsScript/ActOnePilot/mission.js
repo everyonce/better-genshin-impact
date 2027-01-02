@@ -195,6 +195,13 @@ var ActOneMission = (function () {
         [-881.6,2264.2],[-893,2257.1],[-902,2244],[-911.31,2240.56],[-913.51,2232.67],[-920,2237],
         [-925.9,2233.1],[-937.3,2227.9],[-962.6,2216.7],[-999.8,2198.8],[-1052.1,2171.9],[-1100,2190],[-1120.64,2190.83]
     ];
+    // The hut route joins the bridge from the meadow.
+    var meadowApproach = [[-1092,2141],[-1080,2149.5],[-1069,2161.5],[-1052.1,2171.9]];
+
+    function onBridgeApproach(p) {
+        return nearPath(p,marketAndBridge) || nearPath(p,meadowApproach);
+    }
+
     function nearPath(p, points, tolerance=3) {
         if(p.map!=='Teyvat')return false;
         for(var i=1;i<points.length;i++) {
@@ -217,7 +224,7 @@ var ActOneMission = (function () {
         return withinMarketWalk(p)||nearPath(p,guildLowerStreet);
     }
     function withinMarketWalk(p) {
-        return p.map==='Teyvat'&&(Math.hypot(p.x+902,p.y-2246)<16||nearPath(p,marketAndBridge));
+        return p.map==='Teyvat'&&(Math.hypot(p.x+902,p.y-2246)<16||onBridgeApproach(p));
     }
     // Check the sunset skyline while walking back to the waypoint. Leave the
     // camera height alone on the way to the tower so the archer stays in view.
@@ -355,7 +362,8 @@ var ActOneMission = (function () {
         var dx=to.x-from.x,dy=to.y-from.y,count=Math.ceil(Math.hypot(dx,dy)),previous=from;
         for(var n=1;n<=count;n++){
             var next={map:to.map,x:from.x+dx*n/count,y:from.y+dy*n/count};
-            if(!covered(previous,next,guildLowerStreet)&&!covered(previous,next,marketAndBridge))return false;
+            if(!covered(previous,next,guildLowerStreet)&&!covered(previous,next,marketAndBridge)&&
+                !covered(previous,next,meadowApproach))return false;
             previous=next;
         }
         return true;
@@ -386,7 +394,7 @@ var ActOneMission = (function () {
         // On the way into Mondstadt Kaeya sees the windmill tops and
         // gate banners above the bridge. Both can set off the red warning.
         function onBridgeRoad(p){
-            return p.x>=-1100&&p.x<=-962&&nearPath(p,marketAndBridge);
+            return p.x>=-1100&&p.x<=-962&&onBridgeApproach(p);
         }
         var enteringCity=target.x>image.map.x&&onBridgeRoad(target)&&onBridgeRoad(image.map);
         var byTorch=needsLowerViewAtTorch(image,target);
@@ -404,6 +412,8 @@ var ActOneMission = (function () {
                 if(enteringCity){
                     // Vertical streaks on the gold trim, or thin horizontal
                     // glints on the sails. Neither extends into the warning ring.
+                    if (radius > 550 && high && c.width <= 10 && c.height <= 20 &&
+                        c.rectangularity < .6 && nearPath(view.map,meadowApproach)) return true;
                     return radius>550&&(
                         c.width<=3&&c.height<=14 ||
                         c.width<=15&&c.height<=4&&c.rectangularity<.5);

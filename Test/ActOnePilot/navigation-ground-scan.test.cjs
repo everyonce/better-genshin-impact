@@ -310,6 +310,35 @@ const windmillTop = {
     ]
 };
 
+// Sunset over the windmills, coming home from the hut.
+const fieldJunction = {
+    x: -1069.001953125, y: 2161.388671875, yaw: 212,
+    beforeStep: {x: -1072, y: 2159},
+    target: {"map":"Teyvat","x":-1052.1,"y":2171.9},
+    first: [
+        [418.5,77,3,4,0.4166666666666667]
+    ],
+    second: [
+        [485.5,64,5,6,0]
+    ]
+};
+
+const sunlitSails = {
+    x: -1069.001953125, y: 2161.388671875, yaw: 212,
+    beforeStep: {x: -1072, y: 2159},
+    target: {"map":"Teyvat","x":-1052.1,"y":2171.9},
+    first: [
+        [482,78.5,10,19,0.09876543209876543],
+        [555,39.5,8,11,0.1357142857142857],
+        [560,46,2,4,0],
+        [471.5,34,3,4,0.4166666666666667]
+    ],
+    second: [
+        [417.5,82.5,7,15,0.30952380952380953],
+        [501.5,31.5,3,3,0.5]
+    ]
+};
+
 // The red pennants above the arch as Kaeya enters Mondstadt by daylight.
 const highBanner = {
     x: -980.498046875, y: 2206.556640625, yaw: 209.5,
@@ -437,7 +466,7 @@ test('keep still if a red shape looks less like the distant spires', async () =>
 });
 
 test('look down in place when sunlight catches the skyline ahead', async () => {
-    for (const scene of [rim, sails, spires, slope, windmillTop, highBanner]) {
+    for (const scene of [rim, sails, spires, slope, windmillTop, highBanner, fieldJunction, sunlitSails]) {
         const {result, keys, pitches} = await walkAtSunset(scene);
         assert.equal(result.status, 'arrived', result.reason);
         const [view] = result.sideSteps;

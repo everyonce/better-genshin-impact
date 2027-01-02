@@ -894,6 +894,25 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                     self.assertGreater(look['independentFrameId'], terminal)
                     self.assertEqual(pilot.calls[-1]['expectedFrameId'], look['independentFrameId'])
 
+    def test_look_down_coming_home_from_the_meadow_at_sunset(self):
+        field = controller_scene(objective='')
+        field['map'].update(x=-1069.001953125, y=2161.388671875, cameraAngle=212)
+        target = dict(map='Teyvat', x=-1052.1, y=2171.9)
+        record_ground_scan(field)
+        field['hud']['enemyBarObservation'].update(
+            state='ambiguous', candidateCount=1, reason='unanchored_bar_shaped_components')
+        sail = dict(x=418.5, y=77, width=3, height=4, rectangularity=0.4166666666666667)
+        field['hud']['enemyBarDiagnostic'] = dict(fieldCandidates=[sail])
+        uid = field['ocr'][0]['text'].split()[-1]
+        args = (field, field['session'], uid, target, field['timestamp'])
+        self.assertTrue(route_tool.grid_relook_ready(*args))
+
+        # Still exclude bars and arrows.
+        sail.update(width=48, rectangularity=.92)
+        self.assertFalse(route_tool.grid_relook_ready(*args))
+        sail.update(width=12, height=12, y=540, x=465)
+        self.assertFalse(route_tool.grid_relook_ready(*args))
+
     def test_aligned_city_look_only_checks_roofs_toward_the_fountain(self):
         field = controller_scene(objective='')
         field['map'].update(x=-867.68, y=2281.37, cameraAngle=53)

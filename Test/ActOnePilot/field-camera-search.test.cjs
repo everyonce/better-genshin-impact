@@ -1492,9 +1492,9 @@ test('let Amber fight the Dendro enemy in the grass', async () => {
         assert.equal(native.canUseBow({...view,...change}),false);
 
 
-    async function fight() {
+    async function fight(encounterDeadline=34000) {
         return native.fieldSequence(view, {
-            now:() => 1530, checkStop(){}, sleep(){}, encounterDeadline:34000,
+            now:() => 1530, checkStop(){}, sleep(){}, encounterDeadline,
             eligible:o => native.encounter(o,1530,session,() => true,false,true),
             actionId:() => 'fiery-rain',
             run(o,index,_,amber) { throw Error(native.fieldStrategy(o,index,amber)); },
@@ -1502,6 +1502,12 @@ test('let Amber fight the Dendro enemy in the grass', async () => {
         });
     }
     assert.equal((await fight()).error,fieryRain);
+
+    assert.equal(native.rotationBudget(fieryRain), 5500);
+    assert.equal(native.rotationBudget('安柏 attack(1); 凯亚 wait(0.16)'), 4000);
+    const tooLate = await fight(1530 + 5800);
+    assert.notEqual(tooLate.error, fieryRain);
+    assert.ok(!tooLate.turns?.length);
     view.hud.amberFit = false;
     assert.notEqual((await fight()).error,fieryRain);
 });

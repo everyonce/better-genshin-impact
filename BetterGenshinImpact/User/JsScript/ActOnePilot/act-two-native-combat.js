@@ -198,11 +198,19 @@
   return !used && view?.hud?.amberFit === true && canUseBow(view);
  }
 
+ const fieryRain = '安柏 q; 凯亚 wait(0.16)';
+
+ // Under the ledge, Fiery Rain and the switch back to Kaeya took 4259 ms.
+ // Use the same time limit in the fight planner and the native executor.
+ function rotationBudget(strategy) {
+  return strategy === fieryRain ? 5500 : 4000;
+ }
+
  function fieldStrategy(view, index, bowShot = false) {
   // BetterGI recognizes the party and checks the active member
   // on both switches. Wait a beat at the end for the HUD to settle.
   if (bowShot && loneDendroTarget(view, view.hud.enemyBars[0]))
-   return '安柏 q; 凯亚 wait(0.16)';
+   return fieryRain;
   if (bowShot) return '安柏 attack(1); 凯亚 wait(0.16)';
 
   const inReach = b => (b.height >= 7 || (b.height >= 6 && b.width >= 80)) &&
@@ -642,9 +650,13 @@
      if(deadline-api.now()<4500){reason='native_drain_headroom';break;}
      closeWitness=first.frameId;
     }
+    const bowShot = timed && takeBowShot(current, scope.approachBudget.bowUsed);
+    if (bowShot && deadline - api.now() < rotationBudget(fieldStrategy(current,index,true)) + 500) {
+     reason = 'native_drain_headroom';
+     break;
+    }
     const before=current,turn={actionId:api.actionId(index),beforeFrameId:before.frameId,beforeHealth:before.hud.health,beforeBars:close.length?close:targets(before),startedAt:api.now(),nativeAttempted:true,nativeReturned:false};turns.push(turn);
     if(closeWitness!==undefined)turn.closeWitnessFrameId=closeWitness;
-    const bowShot = timed && takeBowShot(before, scope.approachBudget.bowUsed);
     if (bowShot) scope.approachBudget.bowUsed = true;
     try{Object.assign(turn,await api.run(before,index,false,bowShot));}catch(e){turn.error=String(e&&e.message||e);throw e;}finally{turn.finishedAt=api.now();}
     if (!bowShot && atHillCamp(before.map)) scope.approachBudget.frostgnawReadyAt = turn.finishedAt + 6000;
@@ -984,6 +996,6 @@
   if(p.shieldProbe===true){if(p.shieldReviewed!==true||p.nativeAvatar!=='Kaeya'||p.enemyLevel!==13)throw new Error('Reviewed Kaeya shield probe required');return {strategy:'English Whopperflower Shield Probe',seconds:2,deadlineMs:3000,sampleAfterMs:750,minimumHealth:.85};}
   return {strategy:p.nativeAvatar==='Lumina'?'English Ley Line Anemo':'English Ley Line Defense',seconds:6,deadlineMs:8000,sampleAfterMs:2500,minimumHealth:.5};
  }
- root.ActTwoNativeCombat={inDendroMeadow,barInGrass,canUseBow,rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
+ root.ActTwoNativeCombat={inDendroMeadow,barInGrass,canUseBow,rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,rotationBudget,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.ActTwoNativeCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

@@ -7835,7 +7835,7 @@ function createActOneAdapter(sessionId,options) {
                                 if (bowShot) keyUp('VK_2');
                             }
                         }
-                    },function(){checkStop();ready();},{now:Date.now,sleep:sleep,timeoutMs:4000,strategy:rotation,sampleAfterMs:900,sample:defensive?async function(){
+                    },function(){checkStop();ready();},{now:Date.now,sleep:sleep,timeoutMs:native.rotationBudget(rotation),strategy:rotation,sampleAfterMs:900,sample:defensive?async function(){
                         var sampled=await observe(),hp=sampled.hud&&sampled.hud.health;
                         if(!result.midFightObservations)result.midFightObservations=[];
                         result.midFightObservations.push({frameId:sampled.frameId,health:hp,map:sampled.map});

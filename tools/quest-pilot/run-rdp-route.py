@@ -640,7 +640,9 @@ def run_worker(config, *, control, rdp, execute=execute_route, game_probe=foregr
             if config.get('compareImageWrites') is True:
                 identity['compareImageWrites'] = True
             goal = config.get('gpuGoalEmbedding')
-            calibration = dict(minimum_tap_ms=200) if config.get('patrolLaps') else {}
+            calibration = {}
+            if config.get('patrolLaps') or config.get('usePatrolTaps') is True:
+                calibration['minimum_tap_ms'] = 200
             if config.get('recordAdviserFrames') is True:
                 calibration['record_frames'] = True
             if 'gpuRuntime' in config:
@@ -855,6 +857,8 @@ def parse_args(argv=None):
                         help='Read the next straight bridge step while W is still held.')
     parser.add_argument('--observe-forward-advice', action='store_true',
                         help='Log the proposed W holds without applying them.')
+    parser.add_argument('--use-patrol-taps', action='store_true',
+                        help='Apply the patrol’s 200 ms walking calibration to short forward suggestions on a custom route.')
     parser.add_argument('--record-adviser-frames', action='store_true',
                         help='Save the exact sequence seen by the GPU model for local replay (one lap, up to 1 GiB).')
     timing.add_argument('--measure-release-frames', action='store_true',
@@ -1329,8 +1333,10 @@ def run(args, *, expected_owner=None, expected_game=None, dependencies=None):
     moving_samples = getattr(args, 'measure_moving_frames', False)
     require(not moving_samples or use_gpu, '--measure-moving-frames requires --gpu-adviser.')
     bridge_reads = getattr(args, 'overlap_bridge_reads', False)
+    patrol_taps = getattr(args, 'use_patrol_taps', False)
     observe_advice = getattr(args, 'observe_forward_advice', False)
     require(not bridge_reads or use_gpu, '--overlap-bridge-reads requires --gpu-adviser.')
+    require(not patrol_taps or use_gpu, '--use-patrol-taps requires --gpu-adviser.')
     require(not observe_advice or use_gpu, '--observe-forward-advice requires --gpu-adviser.')
     record = getattr(args, 'record_adviser_frames', False)
     require(not record or (use_gpu and (getattr(args, 'patrol_laps', 0) or 0) <= 1),
@@ -1423,6 +1429,8 @@ def run(args, *, expected_owner=None, expected_game=None, dependencies=None):
         config['measureMovingFrames'] = True
     if bridge_reads:
         config['overlapBridgeReads'] = True
+    if patrol_taps:
+        config['usePatrolTaps'] = True
     if observe_advice:
         config['observeForwardAdvice'] = True
     if record:

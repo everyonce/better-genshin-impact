@@ -353,6 +353,8 @@ No movement is allowed during the check. Two fresh views must agree that Kaeya m
 
 ## Measure what the GPU model changes
 
+On a custom route, watch for Kaeya lifting his foot without going anywhere. Genshin can miss a 50 ms W tap over RDP. Add `--use-patrol-taps` to use the same timing as the regular patrols. P2P gets a chance to renew its advice while Kaeya is moving. Each suggestion still expires, and the hold cannot exceed BetterGI's original deadline. Look for `minimumTapMs` of 200 in the GPU report.
+
 To test whether P2P's forward advice helps, run the same route with `--observe-forward-advice` and the GPU adviser enabled. All navigation checks remain active. BetterGI chooses its normal W hold while the model processes the live images throughout the press.
 
 - In the regular run, look for accepted decisions and applied `pulses` on the key event.

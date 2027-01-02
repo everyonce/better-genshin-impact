@@ -747,7 +747,10 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(len(routes),20)
         launcher.verify_split_routes(dict(routes=routes, splitRoutes=originals))
 
-    def check_launched_goal(self, *, runtime=None, explicit_goal=True):
+    def test_walk_a_custom_route_with_patrol_timing(self):
+        self.check_launched_goal(patrol_taps=True)
+
+    def check_launched_goal(self, *, runtime=None, explicit_goal=True, patrol_taps=False):
         """Keep the source instruction and weights pinned across the broker and adviser launch."""
         f=Fixture(self.root)
         source=self.root/'my walking goal.json'
@@ -759,6 +762,8 @@ class LauncherTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
             paths += ['--gpu-runtime', str(runtime)]
+        if patrol_taps:
+            paths += ['--use-patrol-taps']
         if explicit_goal:
             paths += ['--gpu-goal-embedding', str(source)]
         else:
@@ -785,6 +790,11 @@ class LauncherTests(unittest.TestCase):
             else:
                 self.assertNotIn('--gpu-runtime', gpu_argv)
                 self.assertNotIn('gpuRuntime', f.config)
+            if patrol_taps:
+                self.assertEqual(gpu_argv[gpu_argv.index('--minimum-tap-ms')+1], '200')
+                self.assertEqual(result['gpuAdviser']['minimumTapMs'], 200)
+            else:
+                self.assertNotIn('--minimum-tap-ms', gpu_argv)
             frozen=Path(gpu_argv[gpu_argv.index('--goal-embedding')+1])
             self.assertEqual(frozen.parent,f.output);self.assertEqual(frozen.read_bytes(),content)
             self.assertNotIn('--goal-embedding',f.calls[0])

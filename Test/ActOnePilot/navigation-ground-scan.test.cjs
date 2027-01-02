@@ -2541,6 +2541,15 @@ test('walk toward the chest once the mountain is out of view', async () => {
     assert.ok(pass.keys[1] > pass.pitches[0]);
     assert.equal(pass.result.status, 'arrived');
 
+    // Through the same walk at dusk the ridge glowed red across ~200 px.
+    const dusk = await walkAtSunset({
+        ...sunset,
+        second: [[1436, 126, 96, 22, .10], [1356, 124, 25, 8, .29],
+                 [1315, 133, 22, 4, .18], [1514, 124, 9, 4, .17]]
+    });
+    assert.equal(dusk.result.status, 'arrived');
+    assert.equal(dusk.pitches.length, 1);
+
     const clear = await walkAtSunset(sunset, {clear: true});
     assert.equal(clear.result.status, 'arrived');
     assert.deepEqual(clear.pitches, []);

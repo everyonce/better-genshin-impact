@@ -1017,6 +1017,10 @@ class SupervisedRouteControllerTests(unittest.TestCase):
 
         self.assertTrue(route_tool.grid_relook_ready(*scene))
         self.assertFalse(route_tool.ground_scan_is_clear(field, field['timestamp']))
+
+        skyline[0].update(x=1436, y=126, width=96, height=22, rectangularity=.10)
+        skyline[1].update(x=1315, y=133)
+        self.assertTrue(route_tool.grid_relook_ready(*scene))
         skyline[1]['rectangularity'] = .95
         self.assertFalse(route_tool.grid_relook_ready(*scene))
 

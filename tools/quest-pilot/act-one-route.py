@@ -1423,18 +1423,19 @@ WINDRISE_CHEST_PATH = ((-1190, 2060.5), (-1121.26, 2047.11))
 
 def needs_lower_view_on_trail(position, target, flecks):
     """Ask Kaeya to look at the trail if distant scenery obscures his view."""
-    if not flecks or not away_from_warning_ring(flecks):
+    if not flecks:
         return False
 
     if near_path(position, LOOKOUT_BEND) and near_path(target, LOOKOUT_BEND):
-        return all(c['width'] <= 24 and c['height'] <= 10 and c['rectangularity'] < .5
-                   and 30 <= c['y'] <= 540 for c in flecks)
+        return away_from_warning_ring(flecks) and all(
+            c['width'] <= 24 and c['height'] <= 10 and c['rectangularity'] < .5
+            and 30 <= c['y'] <= 540 for c in flecks)
 
-    # At sunset the mountains above Windrise glow red at the horizon.
+    # As on the bridge, keep the whole skyline above the warning band.
     return (target['x'] >= position['x']
             and near_path(position, WINDRISE_CHEST_PATH) and near_path(target, WINDRISE_CHEST_PATH)
             and all(30 <= c['y'] and c['y'] + c['height'] / 2 < 250
-                    and c['width'] <= 48 and c['height'] <= 20 and c['rectangularity'] < .6
+                    and c['height'] <= 32 and c['rectangularity'] < (.6 if c['width'] <= 48 else .3)
                     for c in flecks))
 
 

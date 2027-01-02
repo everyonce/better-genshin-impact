@@ -305,18 +305,20 @@ var ActOneMission = (function () {
     function trailNeedingLowerView(view, target) {
         const flecks = view.hud.enemyBarDiagnostic?.fieldCandidates;
         if (!Array.isArray(flecks) || !flecks.length ||
-            Math.abs(waypointHeadingError(view.map, target)) > 12 ||
-            !flecks.every(c => c && Math.abs(Math.hypot(c.x - 960, c.y - 540) - 495) > 55)) return null;
+            Math.abs(waypointHeadingError(view.map, target)) > 12) return null;
 
         function on(trail) { return nearPath(view.map, trail) && nearPath(target, trail); }
 
         if (on(lookoutBend) && flecks.every(c =>
-            c.width <= 24 && c.height <= 10 && c.rectangularity < .5 &&
-            c.y >= 30 && c.y <= 540)) return lookoutBend;
+            c && c.width <= 24 && c.height <= 10 && c.rectangularity < .5 &&
+            c.y >= 30 && c.y <= 540 &&
+            Math.abs(Math.hypot(c.x - 960, c.y - 540) - 495) > 55)) return lookoutBend;
 
+        // At dusk the red outline merges into long, mostly empty boxes.
+        // As on the bridge, keep every box above the warning band.
         if (target.x >= view.map.x && on(windriseChestPath) && flecks.every(c =>
-            c.y >= 30 && c.y + c.height / 2 < 250 &&
-            c.width <= 48 && c.height <= 20 && c.rectangularity < .6)) return windriseChestPath;
+            c && c.y >= 30 && c.y + c.height / 2 < 250 && c.height <= 32 &&
+            c.rectangularity < (c.width <= 48 ? .6 : .3))) return windriseChestPath;
 
         return null;
     }

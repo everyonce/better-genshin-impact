@@ -60,6 +60,17 @@
         const canStart = () => kaeya() && visible(target());
         const canRaise = () => amber() && visible(target());
 
+        async function confirm(name, track) {
+            // The party slots are still animating after the switch.
+            // Don't press another key while we wait for the name to settle.
+            const expected = name === 'Amber' ? 1809 : 4015;
+            for (let i = 0; i < 2 && !active(name); i++) {
+                if (!fresh() || !nearChest(view.map) || !api.roadClear(view) ||
+                    view.hud.health.max !== expected || api.now() + 800 >= finishAiming) break;
+                await see(180, track);
+            }
+        }
+
         function inSight() {
             return fresh() && party.aimMode(view) && view.hud.sight === true;
         }
@@ -93,6 +104,7 @@
             const track = target();
             await press('VK_2', canStart);
             await see(450, track);
+            await confirm('Amber', track);
         } else if (!amber()) {
             return result();
         }
@@ -138,6 +150,7 @@
             if (amber()) {
                 await press('VK_3', amber);
                 await see(430);
+                await confirm('Kaeya');
             }
         }
 

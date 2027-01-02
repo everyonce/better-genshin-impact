@@ -142,3 +142,16 @@ test('recognizes that Kaeya is back even when the benched Amber fades out', () =
     for (const label of rows)
         assert.equal(kaeya(rows.filter(r=>r!==label)),false);
 });
+
+
+test('wait when the party name is moving after a switch', async () => {
+    const moving = [{"text":"Amber","x":1657,"y":349,"width":84,"height":35},{"text":"2","x":1860,"y":357,"width":23,"height":21},{"text":"Kaeya","x":1689,"y":433,"width":76,"height":36},{"text":"3","x":1856,"y":445,"width":33,"height":27},{"text":"R","x":1588,"y":1024,"width":29,"height":29}];
+    const still = [{"text":"Amber","x":1662,"y":355,"width":75,"height":23},{"text":"Kaeya","x":1688,"y":434,"width":79,"height":37},{"text":"2","x":1806,"y":451,"width":11,"height":13},{"text":"3","x":1856,"y":445,"width":33,"height":27},{"text":"R","x":1588,"y":1026,"width":29,"height":25}];
+    let frames = 0;
+    const shot = await aim({change(o) {
+        if (!o.hud.sight && o.hud.health.max === 1809)
+            o.ocr = frames++ ? still : moving;
+    }});
+    assert.deepEqual(shot.keys,['VK_2','VK_R','VK_LBUTTON','VK_R','VK_3']);
+    assert.ok(frames >= 2);
+});

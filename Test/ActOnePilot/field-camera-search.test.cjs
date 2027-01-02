@@ -1315,7 +1315,7 @@ test('follow the warning to the shooter as his health bar fades', async () => {
     const combat = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
     const {ctx, fresh} = harness(true, true);
 
-    async function follow(change = () => {}) {
+    async function follow(change = () => {}, x=-1487.1, y=2176.7) {
         let n = 7, now = 1200, steps = 0;
         const pans = [];
 
@@ -1325,7 +1325,7 @@ test('follow the warning to the shooter as his health bar fades', async () => {
             const d = steps * 1.55, r = yaw * Math.PI / 180;
             Object.assign(o, {session, frameId:i, timestamp:now,
                 map:{map:'Teyvat', cameraAngle:yaw,
-                    x:-1487.1 - d*Math.cos(r), y:2176.7 - d*Math.sin(r)}});
+                    x:x - d*Math.cos(r), y:y - d*Math.sin(r)}});
             Object.assign(h, {
                 health:{current:3700,max:4015}, enemyBars:i === 8 ? [{"x":1520,"y":299,"width":56,"height":4,"rectangularity":0.9878787878787879}]: [],
                 hostileDirectionArrow:i < 8 ? {x:1462,y:493,side:'right',kind:'single-hostile-direction-arrow'} : null,
@@ -1361,6 +1361,7 @@ test('follow the warning to the shooter as his health bar fades', async () => {
 
     const followed = await follow();
     assert.deepEqual(followed, {pans:[600, 290], steps:4});
+    assert.deepEqual(await follow(undefined,-1295.35,2101.97), followed);
     const heading = 305 + Math.atan((1486.5 - 960) / 910) * 180 / Math.PI;
     for (const [yaw, x] of [[305,1445], [334.5,941]]) {
         const crop = ctx.actOneShooterLabelRegion({heading, y:310-14}, yaw);

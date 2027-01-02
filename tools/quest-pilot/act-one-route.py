@@ -758,8 +758,9 @@ class GuardedPilot:
                 if uid != '693306810':
                     raise RouteError('Unexpected account for an enemy search.')
                 if 'approachShooter' in fields:
-                    if fields['approachShooter'] is not True or 'lookAt' in fields or not at_hill_camp(source):
-                        raise RouteError('Kaeya can only follow a shot at the hill camp.')
+                    if (fields['approachShooter'] is not True or 'lookAt' in fields
+                            or not (at_hill_camp(source) or in_torch_clearing(source))):
+                        raise RouteError('Kaeya can only follow a shot at the hut or on the torch road.')
                 if 'lookAt' in fields:
                     # Revalidate the destination and current view just before publishing.
                     if not look_toward_hut(source, self.session, uid, now, [fields['lookAt']]):
@@ -2042,11 +2043,17 @@ def bar_under_quest_icon(parts):
                     and 2 <= q['height'] <= 6 for q in others))
 
 
+def in_torch_clearing(source):
+    """Kaeya has followed a shooter here on the way back to Mondstadt."""
+    p = source.get('map') or {}
+    return (p.get('map') == 'Teyvat'
+            and all(type(p.get(k)) in (int, float) and math.isfinite(p[k]) for k in ('x', 'y'))
+            and math.hypot(p['x'] + 1305, p['y'] - 2109) <= 24)
+
+
 def roadside_camera_direction(source, parts):
     """Look toward a bar on the road back from the hill. BetterGI checks both views before turning."""
-    p = source.get('map') or {}
-    if (p.get('map') != 'Teyvat' or not all(type(p.get(k)) in (int, float) and math.isfinite(p[k])
-            for k in ('x', 'y')) or math.hypot(p['x'] + 1305, p['y'] - 2109) > 24):
+    if not in_torch_clearing(source):
         return None
 
     if len(parts) == 1 and isinstance(parts[0], dict):
@@ -2142,7 +2149,7 @@ def enemy_search_options(look, source, points):
     """Decide whether Kaeya may follow a shot after turning."""
     if 'lookAt' in look:
         return dict(lookAt=look['lookAt'])
-    if ENCOUNTERS.hill_camp_destination(points) and at_hill_camp(source):
+    if in_torch_clearing(source) or (ENCOUNTERS.hill_camp_destination(points) and at_hill_camp(source)):
         return dict(approachShooter=True)
     return {}
 

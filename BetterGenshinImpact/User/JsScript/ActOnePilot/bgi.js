@@ -141,6 +141,12 @@ function actOneShooterLabelRegion(target, yaw) {
         width:160, height:96, threshold:.78};
 }
 
+// These are the two clearings where we know how to
+// follow an incoming shot on foot.
+function actOneShooterClearing(pos, api) {
+    return actOneTorchClearing(pos) || api.atHillCamp(pos);
+}
+
 async function actOneApproachShooter(origin, request, deadline, canTurn, api, warning) {
     const result = {turns: 0, steps: 0};
     const distance = (a, b) => Math.hypot(b.map.x - a.map.x, b.map.y - a.map.y);
@@ -150,7 +156,7 @@ async function actOneApproachShooter(origin, request, deadline, canTurn, api, wa
     function sight(view) {
         const h = view.hud, level = h.shooterLevel;
         if (h.interact || h.aerialBossVisible || !fromBar && h.health.current !== origin.hud.health.current ||
-            h.enemyBarDiagnostic?.overloaded || !api.atHillCamp(view.map) || distance(origin, view) > 15) return null;
+            h.enemyBarDiagnostic?.overloaded || !actOneShooterClearing(view.map,api) || distance(origin, view) > 15) return null;
 
         let x, y;
         if (h.enemyBars?.length) {
@@ -1686,7 +1692,8 @@ async function actOneFaceCampEnemy(source, initial, request, api) {
         Math.abs(diff(initial.map.cameraAngle, source.map.cameraAngle)) > (hut ? 12 : 4)) return null;
 
     var deadline = request.createdAt + Math.min(request.deadlineMs ?? 6000, 6000);
-    const approach = !hut && !first.sighting && request.approachShooter === true && api.atHillCamp(initial.map);
+    const approach = !hut && !first.sighting && request.approachShooter === true &&
+        actOneShooterClearing(initial.map,api);
     var view = initial, result, followedSideWarning = false;
     for (var n = 0; n < 3 && sameField(view, warning); n++) {
         api.checkStop();

@@ -646,6 +646,16 @@ class GuardedPilot:
                     or not isinstance(fields.get('expectedUid'), str) or not re.fullmatch(r'[0-9]{9,10}', fields['expectedUid'])):
                 raise RouteError('Invalid direct field combat entry.')
             expected_fields['questStep'].update(('entryScene', 'expectedUid'))
+            if 'resumeAfterTower' in fields:
+                road = fields.get('waypoints')
+                if (fields['resumeAfterTower'] is not True or fields['deadlineMs'] < 31000
+                        or source['frameId'] < 1 or fields.get('groundHandoff') != 'world'
+                        or fields.get('objective') != EXPLORATION_OBJECTIVE
+                        or not ENCOUNTERS.tower_destination(road) or len(road) != 1):
+                    raise RouteError('Kaeya needs a walk to the tower after combat.')
+                if self.field_combat_capabilities(source).get('resumeAfterFieldCombat') is not True:
+                    raise RouteError('This pilot cannot continue the walk after combat.')
+                expected_fields['questStep'].update(('resumeAfterTower', 'waypoints', 'groundHandoff', 'objective'))
         relook = mission == 'questStep' and fields.get('step') == 'namedWaypointRelook'
         grid_relook = mission == 'questStep' and fields.get('step') == 'explorationWaypointRelook'
         if grid_relook:

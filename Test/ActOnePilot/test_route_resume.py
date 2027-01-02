@@ -3981,6 +3981,34 @@ class GuardedPilotProtocolTests(unittest.TestCase):
             else:
                 self.assertIs(send()['request']['resumeAfterTower'], True)
 
+    def test_continue_on_foot_when_combat_starts_before_the_next_walk(self):
+        uid = '1' * 9
+        target = dict(map='Teyvat', x=-1178.748, y=2208.9365)
+        fields = dict(step='actTwoFieldCombat', entryScene='world', expectedUid=uid, deadlineMs=35000,
+                      resumeAfterTower=True, waypoints=[target], groundHandoff='world',
+                      objective=route_tool.EXPLORATION_OBJECTIVE)
+        self.source['ocr'][0]['text'] = 'UID: ' + uid
+        self.source['map'].update(x=-1181, y=2201)
+        self.source['hud'].update(objectives=[], enemyBars=controller_scene(enemies=True)['hud']['enemyBars'])
+        record_ground_scan(self.source)
+        self.save_frame(self.source)
+
+        def send(**options):
+            return self.pilot.execute('questStep', self.source, dict(fields, **options),
+                                      self.clock.monotonic() + 60, lambda _: None)
+
+        with self.assertRaisesRegex(route_tool.RouteError, 'cannot continue'):
+            send()
+
+        path = self.root / 'controller-status.json'
+        heartbeat = dict(read_json(path), resumeAfterFieldCombat=True)
+        path.write_text(json.dumps(heartbeat), encoding='utf-8')
+        for change in (dict(deadlineMs=25000), dict(resumeAfterTower=1), dict(waypoints=[target, target])):
+            with self.subTest(change), self.assertRaises(route_tool.RouteError):
+                send(**change)
+        self.assertFalse(self.writes)
+        self.assertIs(send()['request']['resumeAfterTower'], True)
+
     def test_publish_return_camera_option_only_for_a_clear_return_walk(self):
         uid = '1' * 9
         target = dict(map='Teyvat', x=-1162, y=2195)

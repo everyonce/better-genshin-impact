@@ -318,6 +318,8 @@ To collect free items during an exploration walk, set `"collectLoot": true` in i
 
 When the game offers a known chest or item, BetterGI stops and reads the active F prompt from the current walk image. It skips “Cook,” conversations and ambiguous prompts. In the walk result, `pickups` records what Kaeya tried to collect. A `reward` with a `received` frame means the game also displayed a new matching reward. Without those fields the pickup is unconfirmed. On the way out to the camps, Kaeya also restores the camera at the end of the bridge so the horizon is visible again after looking down in town.
 
+When Kaeya stops at a known obstacle, he may be able to return to the gate on a shorter route and try the hill again. For example, if you ask for two hill laps and he gets blocked on the second, `verifiedLaps` stays at 1 during the recovery trip. If that trip succeeds, `recoveryLaps` increases and he sets off for the hut again. He has to finish a hill lap before he can take another recovery trip. His original assignment is in `requestedTravel`, and `travel` shows the current route.
+
 ## Update idle pilot scripts
 
 After a public route has retired, replace named scripts in its existing RDP child. Pass the completed run’s `.rdp` directory, the Git commit matching the installed files, the desired commit and the top-level JavaScript filenames.

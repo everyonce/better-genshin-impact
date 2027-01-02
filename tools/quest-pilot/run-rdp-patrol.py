@@ -399,7 +399,10 @@ def play(args, *, expected_owner=None, expected_game=None):
     pilot = Path(owner['child']['appDirectory'])/'User/JsScript/ActOnePilot'
     require(not output.is_relative_to(pilot.resolve()), 'Keep patrol evidence separate from native files.')
     output.mkdir(parents=True)
-    status = dict(status='starting', verifiedLaps=0, currentStreak=0, recoveries=0, archerDefeats=0, startedUtc=utc(), processId=os.getpid())
+    hill = args.travel == 'hill'
+    hill_retry = False
+    status = dict(status='starting', verifiedLaps=0, currentStreak=0, recoveries=0, recoveryLaps=0,
+                  requestedTravel=args.travel, archerDefeats=0, startedUtc=utc(), processId=os.getpid())
 
     def publish(phase, **fields):
         """Between batches the main thread owns status publication."""
@@ -445,9 +448,16 @@ def play(args, *, expected_owner=None, expected_game=None):
             # Credit laps verified before any later failure. Keep the status count durable.
             laps = worker.get('completedLaps', [])
             require(all(l['session'] == worker['session'] for l in laps), 'Mixed patrol sessions.')
-            publish('checking', verifiedLaps=status['verifiedLaps'] + len(laps),
+            if hill:
+                require(all(l.get('path') == travel for l in laps), 'Wrong route in completed lap.')
+            detour = hill and travel != 'hill'
+            earned = 0 if detour else len(laps)
+            if earned:
+                hill_retry = False
+            publish('checking', verifiedLaps=status['verifiedLaps'] + earned,
+                    recoveryLaps=status['recoveryLaps'] + (len(laps) if detour else 0),
                     archerDefeats=status['archerDefeats'] + sum(l['defeat'] is not None for l in laps),
-                    currentStreak=status['currentStreak'] + len(laps), live=leg_progress(directory, pilot))
+                    currentStreak=status['currentStreak'] + earned, live=leg_progress(directory, pilot))
             try:
                 freed, warnings = patrol_report_archive.retire(pilot, directory)
             except (ValueError, OSError, LookupError, TypeError, RuntimeError) as exc:
@@ -461,6 +471,11 @@ def play(args, *, expected_owner=None, expected_game=None):
                 path = restart_path(deps[2], directory, pilot, args.expected_uid, worker)
                 require(path in ('repeat','bridge','windmill'), reason)
                 if path != 'repeat':
+                    if hill:
+                        # If the hill is still blocked after a recovery trip,
+                        # leave Kaeya parked with the original failure reason.
+                        require(not hill_retry, reason)
+                        hill_retry = True
                     if args.retry_bridge and path == 'windmill':
                         # Even a persistent obstacle can clear. Space retries out.
                         if laps:
@@ -477,7 +492,9 @@ def play(args, *, expected_owner=None, expected_game=None):
             recovering = False
             retired(worker)
             game = worker['game']
-            if args.retry_bridge:
+            if detour:
+                args.travel = travel = 'hill'
+            elif args.retry_bridge:
                 # Change plans only here, with Kaeya back at the gate and the
                 # pilot retired. The next batch still checks its start position.
                 if travel == 'bridge':

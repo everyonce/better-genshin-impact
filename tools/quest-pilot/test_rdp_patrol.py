@@ -187,13 +187,14 @@ class PatrolTests(unittest.TestCase):
             directory = args.progress.with_suffix('.rdp')
             directory.mkdir(parents=True)
             session = directory.parent.name
+            paths = getattr(args, 'patrol_paths', None) or [args.patrol_path] * args.patrol_laps
             state = dict(game=expected_game, session=session, status='arrived',
-                         completedLaps=[dict(session=session,defeat=None)]*args.patrol_laps,
+                         completedLaps=[dict(session=session, defeat=None, path=path) for path in paths],
                          ownerAfter=dict(scriptSession=session), pilotRetired=True,
                          leaseRemoved=True, groupRemoved=True,
                          cleanupErrors=['failed'] if cleanup_failed else [])
             if routes is not None:
-                routes.append(args.patrol_paths[0])
+                routes.append(paths[0])
             if calls.call_count-1 in interrupt_pairs:
                 self.assertEqual(launcher.read(args.route[0])['teleportTo'], 'mondstadt-gate')
             if calls.call_count in interrupt_pairs:
@@ -405,6 +406,28 @@ class PatrolTests(unittest.TestCase):
         """PARK leaves the last completed inventory pause intact."""
         count, code, result = self.play(park=True)
         self.assertEqual((count,code,result['status']), (1,0,'parked'))
+
+    def test_a_recovery_lap_takes_kaeya_back_to_the_hill_route(self):
+        routes = []
+        with patch.object(patrol, 'restart_path', return_value='bridge'):
+            count, code, status = self.play('--travel', 'hill', '--laps', '2', routes=routes, interrupt_pairs=[2])
+
+        self.assertEqual(routes, ['hill', 'hill', 'bridge', 'hill'])
+        self.assertEqual((count, code), (4, 0))
+        self.assertEqual(status['verifiedLaps'], 2)
+        self.assertEqual(status['recoveryLaps'], 1)
+        self.assertEqual(status['currentStreak'], 1)
+
+    def test_stops_if_the_hill_is_still_blocked_after_a_recovery_lap(self):
+        routes = []
+        with patch.object(patrol, 'restart_path', return_value='bridge'):
+            _, code, status = self.play('--travel', 'hill', '--laps', '1', routes=routes, interrupt_pairs=[1, 3])
+
+        self.assertEqual(routes, ['hill', 'bridge', 'hill'])
+        self.assertEqual(status['status'], 'stopped')
+        self.assertNotEqual(code, 0)
+        self.assertEqual(status['verifiedLaps'], 0)
+        self.assertEqual(status['recoveryLaps'], 1)
 
     def test_restart_pins_the_game_and_only_credits_new_complete_laps(self):
         """After a stop on lap two, earn lap two again without losing credit for lap one."""

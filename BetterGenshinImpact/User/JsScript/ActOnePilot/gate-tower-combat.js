@@ -88,6 +88,13 @@
   const k2=row(o,'2',1840,1900,330,410),k3=row(o,'3',1840,1900,420,480);
   const amber=row(o,'Amber',1640,1810,330,410),kaeya=row(o,'Kaeya',1640,1810,420,480);
   if(amber!==1||kaeya!==1){
+   // After the switch back on the ledge, Amber's benched row
+   // washed out. Kaeya's active name, HP and Q were clear.
+   if (allowBowHud && active === 'Kaeya' && kaeya === 1 && amber === 0)
+       return k3 === 0 && k2 === 1 && o.hud.health.max === 4015 &&
+           row(o,'Kaeya',1658,1678,439,456) === 1 &&
+           row(o,'Q',1790,1880,970,1055) === 1 && row(o,'R',1550,1625,995,1055) === 0;
+
    // After selecting slot 2, the new 1809-HP bow user exposes R and a live benched slot 3.
    // Daylight combat can hide both name glyphs; contradicting visible rows still veto this identity.
    // A bright sky also makes the dim 2 legible. Require the independently

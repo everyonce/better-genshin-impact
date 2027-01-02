@@ -132,3 +132,13 @@ test('check again at the instant Amber releases the mouse', async () => {
     assert.deepEqual(keys,['VK_2','VK_R','VK_R','VK_3']);
     assert.deepEqual((await aim({budget:5000})).keys,[]);
 });
+
+
+test('recognizes that Kaeya is back even when the benched Amber fades out', () => {
+    const rows = [{"text":"2","x":1856,"y":353,"width":33,"height":29},{"text":"Kaeya","x":1667,"y":444,"width":83,"height":31},{"text":"Q","x":1807.3333333333333,"y":1040,"width":21.333333333333332,"height":11.333333333333334}];
+    const kaeya = ocr => party.party({hud:{health:{max:4015}},ocr},'Kaeya',true);
+    assert.ok(!party.party({hud:{health:{max:4015}},ocr:rows},'Kaeya'));
+    assert.equal(kaeya(rows),true);
+    for (const label of rows)
+        assert.equal(kaeya(rows.filter(r=>r!==label)),false);
+});

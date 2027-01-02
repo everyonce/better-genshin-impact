@@ -1868,7 +1868,10 @@ function actOneDendroOverBar(img, cv, dispose, tip, stamp) {
 // At six pixels per sample the briars are still sharp enough to aim
 // at. Check both sides because the chest looks quite different when
 // Kaeya turns around on the ledge.
-function actOneFindBriars(img, cv, dispose, track) {
+function actOneFindBriars(img, cv, dispose, track, throughBow = false) {
+    // The bow magnifies the top of the chest until the
+    // lower vine is out of view. Track the crown at half resolution.
+    const px = throughBow ? 12 : 6;
     const temps = [];
     function keep(mat) { temps.push(mat); return mat; }
 
@@ -1878,7 +1881,7 @@ function actOneFindBriars(img, cv, dispose, track) {
         response.minMaxLoc(min.out, max.out);
         const l = max.value.x, t = max.value.y;
         return {
-            x: 360 + (l + chip.cols/2) * 6, y: 258 + (t + chip.rows/2) * 6,
+            x: 360 + (l + chip.cols/2) * px, y: 258 + (t + chip.rows/2) * px,
             quality: keep(response.subMat(new cv.Rect(l,t,1,1))).mean().val0,
             scale: chip.cols/40
         };
@@ -1888,15 +1891,15 @@ function actOneFindBriars(img, cv, dispose, track) {
         const examples = keep(file.readImageMatSync('assets/brambles.png'));
         const book = keep(examples.cvtColor(cv.ColorConversionCodes.BGR2GRAY,0));
         const roi = keep(img.srcMat.subMat(new cv.Rect(360,258,1236,720)));
-        const down = keep(roi.resize(new cv.Size(206,120),0,0,cv.InterpolationFlags.Area));
+        const down = keep(roi.resize(new cv.Size(1236/px,720/px),0,0,cv.InterpolationFlags.Area));
         const area = keep(down.cvtColor(cv.ColorConversionCodes.BGR2GRAY,0));
         let best = {quality:-1};
         const tracked = track && track.side != null;
-        const widths = tracked ? [1,.88,1.12].map(r=>4*Math.round(10*r*track.scale)) : [40,36,44,32,48,28,54,24,60,68,76,84];
+        const widths = tracked ? (throughBow ? [1,.88,1.12,.8,1.2] : [1,.88,1.12]).map(r=>4*Math.round(10*r*track.scale)) : [40,36,44,32,48,28,54,24,60,68,76,84];
 
         // Kaeya usually walks up to the front of the chest. In low
         // light check the night view first.
-        const order = tracked ? [track.side] : area.mean().val0 < 90 ? [2,0,1] : [0,2,1];
+        const order = throughBow ? [3] : tracked ? [track.side] : area.mean().val0 < 90 ? [2,0,1] : [0,2,1];
         const examplesToTry = order.map(side => ({
             chip:keep(book.subMat(new cv.Rect(0,side*36,40,36))), side
         }));
@@ -7674,7 +7677,7 @@ function createActOneAdapter(sessionId,options) {
                         return {
                             sight: questFrames.isBowSightVisible(img.srcMat),
                             bars: bowAimBars(img,true),
-                            spot: actOneFindBriars(img, OpenCvSharp.OpenCvSharp, dispose, track)
+                            spot: actOneFindBriars(img, OpenCvSharp.OpenCvSharp, dispose, track, true)
                         };
                     } finally { dispose(img); }
                 },
@@ -14139,13 +14142,13 @@ function createActOneAdapter(sessionId,options) {
                 if(towerGroundRequested)hud.bowAimBars=bowAimBars(img);
                 if (atBriars) {
                     const cv = OpenCvSharp.OpenCvSharp;
-                    hud.briars = actOneFindBriars(img,cv,dispose,atBriars.track);
-                    if (hud.health?.max === 4015 && hud.briars.quality >= .85)
-                        hud.amberFit = actOneAmberCanFight(img,cv,dispose);
                     if (hud.groundControls === false) {
                         hud.sight = questFrames.isBowSightVisible(img.srcMat);
                         if (hud.sight) hud.bowAimBars = bowAimBars(img,true);
                     }
+                    hud.briars = actOneFindBriars(img,cv,dispose,atBriars.track,hud.sight);
+                    if (hud.health?.max === 4015 && hud.briars.quality >= .85)
+                        hud.amberFit = actOneAmberCanFight(img,cv,dispose);
                 }
                 // If both map matching and control OCR failed, the visible skill labels
                 // can qualify this frame for a retry at rest. Leave groundControls as read.

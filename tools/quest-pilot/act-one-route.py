@@ -1874,10 +1874,40 @@ def ready_to_find_enemy(source, session, expected_uid, now_ms):
             and hp['current'] >= .85 * hp['max'] and not any(hud['objectives']))
 
 
+def field_camera_direction(source):
+    """Keep every potential threat when the arrow is seen through Pyro light."""
+    hud = source.get('hud') or {}
+    count = (hud.get('enemyBarObservation') or {}).get('candidateCount')
+    if count == 1 and (side := field_direction_side(source)):
+        return side
+
+    mark = hud.get('hillCameraWarning')
+    parts = (hud.get('enemyBarDiagnostic') or {}).get('fieldCandidates')
+    if (hud.get('hostileDirectionArrow') or not isinstance(mark, dict)
+            or any(source.get(k) is None or source[k] != mark.get(k)
+                   for k in ('session', 'frameId', 'capturedAt'))
+            or not isinstance(parts, list) or type(count) is not int
+            or count != len(parts) or count > 24 or not at_hill_camp(source)):
+        return None
+
+    tips = [p for p in parts
+            if isinstance(p, dict) and type(p.get('width')) is int and 3 <= p['width'] <= 7
+            and type(p.get('height')) is int and 8 <= p['height'] <= 13
+            and type(p.get('x')) in (int, float) and abs(abs(p['x'] - 960) - 516) <= 12
+            and type(p.get('y')) in (int, float) and abs(p['y'] - 540) <= 45]
+    if len(tips) == 1:
+        tip = tips[0]
+        right = tip['x'] > 960
+        side = 'right' if right else 'left'
+        if (mark.get('x') == tip['x'] - (14 if right else -14)
+                and mark.get('y') == tip['y'] and mark.get('side') == side):
+            return side
+    return None
+
+
 def field_entry_arrow(source, session, expected_uid, now_ms):
-    """A single verified warning can direct the camera."""
-    return (ready_to_find_enemy(source, session, expected_uid, now_ms) and bool(field_direction_side(source))
-            and source['hud']['enemyBarObservation']['candidateCount'] == 1)
+    """Direct the camera toward an incoming shot confirmed in this capture."""
+    return ready_to_find_enemy(source, session, expected_uid, now_ms) and bool(field_camera_direction(source))
 
 
 def hut_focus(here, hut):
@@ -1907,8 +1937,8 @@ def look_toward_hut(source, session, expected_uid, now_ms, points):
 
 def field_enemy_look(source, session, expected_uid, now_ms, points):
     """Prefer a measured incoming shot when deciding where to look."""
-    if field_entry_arrow(source, session, expected_uid, now_ms):
-        return dict(side=field_direction_side(source))
+    if ready_to_find_enemy(source, session, expected_uid, now_ms) and (side := field_camera_direction(source)):
+        return dict(side=side)
     return look_toward_hut(source, session, expected_uid, now_ms, points)
 
 

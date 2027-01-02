@@ -1209,6 +1209,69 @@ function actOneCanLookForEnemy(o,request,now){
     return true;
 }
 
+// Light from a Pyro arrow can flood the enemy scan, but leave a
+// sliver of the warning visible. This tells us where to look in *this*
+// image. Nothing here drops components from the threat scan.
+function actOneArrowTipAtHill(pos, parts) {
+    if (pos?.map !== 'Teyvat' || !(Math.hypot(pos.x + 1478.27, pos.y - 2195.04) <= 35) ||
+        !Array.isArray(parts) || parts.length > 24) return null;
+
+    const [tip, other] = parts.filter(p =>
+        Number.isInteger(p?.width) && p.width >= 3 && p.width <= 7 &&
+        Number.isInteger(p.height) && p.height >= 8 && p.height <= 13 &&
+        Math.abs(p.y - 540) <= 45 && Math.abs(Math.abs(p.x - 960) - 516) <= 12);
+    if (!tip || other) return null;
+    return {x: tip.x - 14 * Math.sign(tip.x - 960), y: tip.y, tip};
+}
+
+// Verify both pieces of the horizontal warning in one crop. The
+// outline must include the concave notch that distinguishes a
+// chevron from a bright flare.
+function actOneWarningThroughFire(center, shapes, vertices) {
+    const [diamond, arrowhead, other] = shapes
+        .filter(s => s.height >= 7 && s.area >= 40)
+        .sort((a, b) => a.area - b.area);
+    if (!arrowhead || other || diamond.area < 60 || diamond.area > 85 ||
+        arrowhead.area < 160 || arrowhead.area > 240) return null;
+
+    const side = Math.sign(center.x - 960);
+    const points = shape => vertices(shape).map(([x, y]) => [side * (x - 28), y - 24]);
+    const near = (outline, landmarks, tolerance) => landmarks.every(([a, b]) =>
+        outline.some(([x, y]) => Math.hypot(x - a, y - b) <= tolerance));
+
+    const corners = points(diamond);
+    if (corners.length !== 4 || !near(corners, [[-8, 0], [8, 0], [0, -5], [0, 5]], 2.5))
+        return null;
+    if (!near(points(arrowhead), [[0, -14], [2, 14], [23, 0], [12, 0]], 4))
+        return null;
+    return {x: center.x, y: center.y, side: side > 0 ? 'right' : 'left'};
+}
+
+// This measurement is only for the camera. In particular, the archer
+// still has to come into view before Kaeya can approach or attack.
+function actOneHillCameraWarning(o) {
+    const h = o?.hud, mark = h?.hillCameraWarning, scan = h?.enemyBarObservation;
+    if (!mark || h.hostileDirectionArrow || scan?.state !== 'ambiguous' ||
+        scan.version !== 1 || scan.kind !== 'normal-ground-enemy-observation-v1' ||
+        scan.reason !== 'unanchored_bar_shaped_components' || scan.acceptedCount !== 0 ||
+        mark.session !== o.session || mark.frameId !== o.frameId ||
+        !Number.isInteger(o.capturedAt) || mark.capturedAt !== o.capturedAt) return null;
+    const parts = h.enemyBarDiagnostic?.fieldCandidates;
+    const center = actOneArrowTipAtHill(o.map, parts);
+    return center && center.x === mark.x && center.y === mark.y &&
+        mark.side === (center.x > 960 ? 'right' : 'left') &&
+        parts.length === scan.candidateCount ? mark : null;
+}
+
+// Keep the single-warning rule for combat. A warning seen through
+// fire can also qualify a look.
+function actOneCameraArrowSide(o, request, now) {
+    const side = actOneFieldArrowSide(o, request, now);
+    if (side) return side;
+    const mark = actOneHillCameraWarning(o);
+    return mark && actOneCanLookForEnemy(o, request, now) ? mark.side : null;
+}
+
 function actOneFieldArrowSide(o, request, now) {
     if (!actOneCanLookForEnemy(o, request, now)) return null;
     const h = o.hud, arrow = h.hostileDirectionArrow;
@@ -1280,7 +1343,7 @@ function actOneFieldDirectionPixels(source,initial,side){
 // the camera. At the east bend, two sightings 18 degrees apart put the
 // remaining enemy's compass bearing within one degree of each other.
 function actOneCampWarning(view, inSurveyedCamp) {
-    var p = view?.map, h = view?.hud, arrow = h?.hostileDirectionArrow;
+    var p = view?.map, h = view?.hud, arrow = h?.hostileDirectionArrow ?? actOneHillCameraWarning(view);
     if (!arrow || p?.map !== 'Teyvat' || !Number.isFinite(p.cameraAngle) ||
         !inSurveyedCamp(p) || h.interact || h.aerialBossVisible) return null;
 
@@ -1299,7 +1362,7 @@ async function actOneFaceCampEnemy(source, initial, request, api) {
     const locate = view => hut ? actOneHutBearing(view, hut) : actOneCampWarning(view, api.inSurveyedCamp);
     var first = locate(source);
     if (!first) return null;
-    var side = hut ? first.side : source.hud.hostileDirectionArrow.side;
+    var side = hut ? first.side : (first.relative < 0 ? 'left' : 'right');
     var warning = locate(initial);
     var diff = (a, b) => ((a - b) % 360 + 540) % 360 - 180;
 
@@ -5327,7 +5390,7 @@ function createActOneAdapter(sessionId,options) {
         }
     }
     // Restrict the warning-color measurement to one compact group of ambiguous components.
-    function readHostileDirection(img,c,parts,several){
+    function readHostileDirection(img,c,parts,several,throughFire = false){
         if (!c || !Number.isFinite(c.x) || !Number.isFinite(c.y)) return null;
         const dx = c.x - 960, dy = c.y - 540;
         const diagonal = several && actOneInDiagonalWarningBand(dx, dy);
@@ -5347,14 +5410,15 @@ function createActOneAdapter(sessionId,options) {
             if(!Number.isInteger(count)||count>24)return null;
             for(var i=0;i<count;i++){var b=C.Cv2.boundingRect(contours[i]);
                 shapes.push({x:Number(b.x),y:Number(b.y),width:Number(b.width),height:Number(b.height),area:Number(C.Cv2.contourArea(contours[i],false))});}
-            if (!parts) return actOneWarningArrow(c, shapes);
-            const arrow = actOneJoinedWarning(parts, c, shapes);
-            if (arrow || !several) return arrow;
             const vertices = shape => {
                 const polygon = C.Cv2.approxPolyDP(contours[shapes.indexOf(shape)], 1.5, true);
                 return Array.from({length:Number(polygon.length ?? polygon.Length)}, (_, i) =>
                     [Number(polygon[i].x ?? polygon[i].X), Number(polygon[i].y ?? polygon[i].Y)]);
             };
+            if (throughFire) return actOneWarningThroughFire(c, shapes, vertices);
+            if (!parts) return actOneWarningArrow(c, shapes);
+            const arrow = actOneJoinedWarning(parts, c, shapes);
+            if (arrow || !several) return arrow;
             if (diagonal)
                 return actOneDiagonalWarning(c, shapes, vertices);
             return actOneOverlappingWarning(parts, c, shapes, vertices);
@@ -6859,7 +6923,7 @@ function createActOneAdapter(sessionId,options) {
                 return {status:'completed',turnSent:false};
             var source=JSON.parse(file.readTextSync('observations/'+request.session+'/frame-'+String(request.expectedFrameId).padStart(4,'0')+'.json'));
             const hut = request.lookAt;
-            const direction = hut ? actOneHutLookSide : actOneFieldArrowSide;
+            const direction = hut ? actOneHutLookSide : actOneCameraArrowSide;
             var now=Date.now(),side=direction(initial,request,now);
             function matchingGround(o){
                 return o.hud&&!o.hud.interact&&!o.hud.aerialBossVisible&&Number.isFinite(o.map&&o.map.cameraAngle);
@@ -6869,8 +6933,8 @@ function createActOneAdapter(sessionId,options) {
                source.timestamp>=initial.hud.captureStamp.capturedAt||
                source.hud.health.max!==initial.hud.health.max||Math.hypot(source.map.x-initial.map.x,source.map.y-initial.map.y)>(hut?4:2))
                 return {status:'completed',turnSent:false};
-            if(hut) {
-                // A wind hit can turn the camera and move Kaeya between
+            if (hut || actOneHillCameraWarning(initial)) {
+                // A light hit can turn the camera and move Kaeya between
                 // these views. Recompute from his actual position.
                 const damage = source.hud.health.current - initial.hud.health.current;
                 if (!(damage >= 0 && damage <= source.hud.health.max * .025))
@@ -6895,7 +6959,7 @@ function createActOneAdapter(sessionId,options) {
             var search = await followCampWarning(source, initial, observe,
                 (view, at) => direction(view, request, at),
                 {type: 'fieldEntryDirectionTurn', waypoint: hut});
-            if (search || hut) return search ?? {status:'completed', turnSent:false};
+            if (search || hut || actOneHillCameraWarning(source) || actOneHillCameraWarning(initial)) return search ?? {status:'completed', turnSent:false};
             var dx=actOneFieldDirectionPixels(source,initial,side),started=Date.now();
             events.push({type:'fieldEntryDirectionTurn',frameId:initial.frameId,dx:dx,startedAt:started});
             moveMouseBy(dx,0);await sleep(250);
@@ -13279,6 +13343,12 @@ function createActOneAdapter(sessionId,options) {
                                             enemyBarDiagnostic.fieldCandidates=[joined.diamond];
                                             groundEnemy.candidateCount=1;
                                             hud.hostileDirectionArrow=joined.arrow;
+                                        } else {
+                                            const center = actOneArrowTipAtHill(pos, parts);
+                                            const mark = center && readHostileDirection(img, center, parts, true, true);
+                                            if (mark) hud.hillCameraWarning = {
+                                                ...mark, session, frameId: frame, capturedAt: t0
+                                            };
                                         }
                                     }
                                     // Collect extra evidence only at the desk. Other scenes pay no

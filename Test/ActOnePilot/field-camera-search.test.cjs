@@ -602,3 +602,69 @@ test('look down the hut path for another attacker after earning EXP', () => {
     before.ocr.push(award.ocr[1]);
     assert.equal(side(), null);
 });
+
+test('turn toward the hut archer as his arrow passes through the warning', async () => {
+    const {ctx, request, source, fresh} = harness(true, true);
+    source.map = fresh.map = {map:'Teyvat', x:-1487.9, y:2176, cameraAngle:237};
+    // The warning was clear in the first view.
+    const arrow = {kind:'single-hostile-direction-arrow', side:'right', x:1461.5, y:513.5};
+    source.hud.hostileDirectionArrow = arrow;
+    source.hud.enemyBarDiagnostic.fieldCandidates = [{x:arrow.x, y:arrow.y, width:17, height:11}];
+    source.hud.enemyBarObservation.candidateCount = 1;
+
+    // Measured in the frame with the flaming arrow. All eleven
+    // components stay in the threat scan for the next action.
+    const parts = [
+        [1489.5,549.5,105,29],
+        [1674,526,84,18],
+        [1565.5,543.5,45,17],
+        [1475.5,514,5,10],
+        [1345,562.5,8,9],
+        [1324,555,46,8],
+        [1286.5,575,31,6],
+        [1453.5,544.5,9,5],
+        [1679,524.5,26,5],
+        [1266,577.5,2,3],
+        [1668.5,545.5,41,3]
+    ].map(([x,y,width,height]) => rect(x,y,width,height));
+    const shapes = [
+        {"area":77,"height":5,"vertices":[[56,44],[21,48],[56,48]]},
+        {"area":73,"height":11,"vertices":[[19,23],[27,28],[35,23],[27,18]]},
+        {"area":229.5,"height":31,"vertices":[[28,9],[26,16],[28,15],[40,23],[28,32],[25,30],[28,36],[27,39],[32,39],[30,37],[37,30],[39,31],[52,23],[38,17]]}
+    ];
+    const center = ctx.actOneArrowTipAtHill(fresh.map, parts);
+    const outline = shape => shape.vertices;
+    const mark = ctx.actOneWarningThroughFire(center, shapes, outline);
+    assert.equal(mark.side, 'right');
+
+    // A bright rectangle would have the right area and bounds.
+    const flare = p => p.area < 160 ? outline(p) : [[25,9],[52,9],[52,37],[25,37]];
+    assert.equal(ctx.actOneWarningThroughFire(center, shapes, flare), null);
+    assert.equal(ctx.actOneArrowTipAtHill({...fresh.map,x:-1300}, parts), null);
+    assert.equal(ctx.actOneArrowTipAtHill(fresh.map, parts.concat(center.tip)), null);
+
+    delete fresh.hud.hostileDirectionArrow;
+    fresh.hud.enemyBarDiagnostic.fieldCandidates = parts;
+    fresh.hud.enemyBarObservation.candidateCount = parts.length;
+    fresh.capturedAt = fresh.hud.captureStamp.capturedAt;
+    fresh.hud.hillCameraWarning = {
+        ...mark, session:fresh.session, frameId:fresh.frameId, capturedAt:fresh.capturedAt
+    };
+
+    const side = (o, at) => ctx.actOneCameraArrowSide(o, request, at);
+    assert.equal(side(source, source.timestamp), 'right');
+    assert.equal(side(fresh, fresh.timestamp), 'right');
+    assert.equal(side(fresh, fresh.timestamp+2000), null);
+    assert.equal(ctx.actOneFieldArrowSide(fresh, request, fresh.timestamp), null);
+    const turns = [];
+    await ctx.actOneFaceCampEnemy(source, fresh, {...request,createdAt:source.timestamp}, {
+        checkStop(){}, ready(){}, now:() => fresh.timestamp,
+        inSurveyedCamp:() => true, isCurrent:o => o === fresh, direction:side,
+        turn:(_,dx) => turns.push(dx), observe:() => fresh
+    });
+    assert.equal(turns.length, 1);
+    assert.ok(turns[0] > 0);
+
+    fresh.hud.hillCameraWarning.frameId--;
+    assert.equal(side(fresh, fresh.timestamp), null);
+});

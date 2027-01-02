@@ -151,11 +151,17 @@ async function actOneApproachShooter(origin, request, deadline, canTurn, api, wa
     const result = {turns: 0, steps: 0};
     const distance = (a, b) => Math.hypot(b.map.x - a.map.x, b.map.y - a.map.y);
     const fromBar = Boolean(actOneShooterBar(origin));
+    const onRoad = !fromBar && origin.hud.health.max === 4015 && actOneTorchClearing(origin.map);
+    const hp = o => o.hud.health.current;
     const wrap = degrees => ((degrees % 360) + 540) % 360 - 180;
 
     function sight(view) {
         const h = view.hud, level = h.shooterLevel;
-        if (h.interact || h.aerialBossVisible || !fromBar && h.health.current !== origin.hud.health.current ||
+        // On the road the archer did 34 damage as we centered him.
+        // If we're still tracking his label we can keep watching.
+        const hit = hp(origin) - hp(view);
+        const lightHit = onRoad && hit > 0 && hit <= 80 && level?.score >= .85;
+        if (h.interact || h.aerialBossVisible || !fromBar && hp(view) !== hp(origin) && !lightHit ||
             h.enemyBarDiagnostic?.overloaded || !actOneShooterClearing(view.map,api) || distance(origin, view) > 15) return null;
 
         let x, y;
@@ -190,7 +196,7 @@ async function actOneApproachShooter(origin, request, deadline, canTurn, api, wa
         return Math.abs(wrap(target.heading - next.heading)) <= 3 && Math.abs(target.y - next.y) <= 48;
     }
 
-    let before = origin, turned = 0;
+    let before = origin, turned = 0, waiting = false, steady = hp(origin);
     while (api.now() + 400 < deadline) {
         api.checkStop();
         const started = api.now();
@@ -203,12 +209,23 @@ async function actOneApproachShooter(origin, request, deadline, canTurn, api, wa
         // Confirm the first pair while standing still. After that,
         // each stride has to bring us measurably closer.
         const moved = distance(before, view);
-        if (!result.steps || turned) {
+        if (!result.steps || turned || waiting) {
             if (moved > .5) break;
         } else if (!(moved >= .5 && api.forwardProgress(before, view) >= moved * .9)) break;
         if (result.steps === 4) break;
 
         const next = sight(view);
+        // Confirm that his health has settled and it's still
+        // the same shooter, in back-to-back stationary views.
+        if (onRoad && hp(view) < steady) {
+            steady = hp(view);
+            waiting = true;
+            before = view;
+            target = next;
+            turned = 0;
+            continue;
+        }
+        waiting = false;
         const offset = next.offset;
         if (Math.abs(offset) > 7) {
             // Spend at most one of the remaining pans centering him.
@@ -217,10 +234,8 @@ async function actOneApproachShooter(origin, request, deadline, canTurn, api, wa
             await api.turn(view, turned, api.now());
             result.turns++;
         } else {
-            // Under fire, just center the confirmed shooter and hand off
-            // to combat. As before, never take a stride on changing HP.
-            if (view.hud.health.current !== before.hud.health.current ||
-                view.hud.health.current !== origin.hud.health.current) break;
+            // Never take a stride on changing HP.
+            if (hp(view) !== hp(before) || hp(view) !== steady) break;
             await api.advance(view, mayMove);
             turned = 0;
             result.steps++;

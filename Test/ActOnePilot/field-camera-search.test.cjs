@@ -1747,3 +1747,56 @@ test('Kaeya looks down when he sees the down arrow and takes the fight', async (
     first.hud.enemyBarDiagnostic.fieldCandidates[0].frameId--;
     assert.equal(await native.lookBelow(first,request,api),null);
 });
+
+test('an arrow hit Kaeya just as he centered the torch-road archer', async () => {
+    const {ctx,fresh} = harness();
+    const before = {i:8, angle:16.5, hp:3877, mark:{x:1095,y:424,score:.78086}};
+    const hit = {i:10, angle:25.5, hp:3843, mark:{x:950,y:422,score:.921}};
+    const request = {session, expectedFrameId:6, createdAt:1000};
+
+    async function follow(baseline, override={}) {
+        let time = 1200;
+        const queue = [
+            {i:9, angle:18, hp:3877, mark:{x:1069,y:429,score:.893}},
+            {...hit,...override}, {...hit,i:11,...baseline}
+        ];
+        let tookStep = false, centered = false;
+        function frame({i,angle,hp,mark}) {
+            const o = JSON.parse(JSON.stringify(fresh)), h = o.hud;
+            Object.assign(o,{frameId:i,timestamp:time,
+                map:{map:'Teyvat',x:-1297.3,y:2103.6,cameraAngle:angle}});
+            const s = {frameId:i,capturedAt:time};
+            h.shooterLevel = mark;
+            h.health.current = hp;
+            delete h.hostileDirectionArrow;
+            Object.assign(h.captureStamp,s);
+            h.enemyBarDiagnostic.fieldCandidates = [];
+            Object.assign(h.enemyBarObservation,s,{state:'clear',candidateCount:0});
+            return o;
+        }
+        await ctx.actOneApproachShooter(frame(before),request,7000,true,{
+            now:() => time, isCurrent:() => true, ready(){}, checkStop(){},
+            turn(view) {
+                assert.equal(view.frameId,9);
+                centered = true;
+            },
+            observe() {
+                time += 220;
+                const next = queue.shift();
+                if (next) return frame(next);
+            },
+            advance(view,mayWalk) {
+                assert.ok(centered && mayWalk());
+                assert.equal(view.frameId,11);
+                tookStep = true;
+                time = 7001;
+            }
+        });
+        return tookStep;
+    }
+
+    assert.equal(await follow(),true);
+    assert.equal(await follow({hp:3809}),false);
+    assert.equal(await follow({mark:null}),false);
+    assert.equal(await follow({hp:3700},{hp:3700}),false);
+});

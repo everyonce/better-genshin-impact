@@ -257,6 +257,20 @@ var ActOneMission = (function () {
         });
     }
 
+    // At the torch below the lookout, even facing down the path can
+    // leave small red flecks in view. Two such views can justify a
+    // camera tilt. They cannot establish clear ground for walking.
+    const lookoutBend = [[-1299.41, 2105.71], [-1314.25, 2093.96]];
+    function needsLowerViewAtTorch(view, target) {
+        if (!nearPath(view.map, lookoutBend) || !nearPath(target, lookoutBend) ||
+            Math.abs(waypointHeadingError(view.map, target)) > 12) return false;
+
+        const flecks = view.hud.enemyBarDiagnostic?.fieldCandidates;
+        return Array.isArray(flecks) && flecks.length > 0 && flecks.every(c =>
+            c && c.width <= 24 && c.height <= 10 && c.rectangularity < .5 &&
+            c.y >= 30 && c.y <= 540 && Math.abs(Math.hypot(c.x - 960, c.y - 540) - 495) > 55);
+    }
+
     function cityRoofLook(o,target){
         if(o.hud.enemyBarObservation.state==='clear'&&atCityDeparture(o,target))return true;
         var p=o.map,items=o.hud.enemyBarDiagnostic&&o.hud.enemyBarDiagnostic.fieldCandidates;
@@ -362,7 +376,9 @@ var ActOneMission = (function () {
             return p.x>=-1100&&p.x<=-962&&nearPath(p,marketAndBridge);
         }
         var enteringCity=target.x>image.map.x&&onBridgeRoad(target)&&onBridgeRoad(image.map);
-        var lookDown=returning||enteringCity;
+        var byTorch=needsLowerViewAtTorch(image,target);
+        var lookDown=returning||enteringCity||byTorch;
+        var needsPitch=byTorch?needsLowerViewAtTorch:onlySkylineFlecks;
         // On these roads, first try looking down if the only red shapes
         // could be part of the skyline. Always require clear ground afterward.
         function onlySkylineFlecks(view){
@@ -390,15 +406,16 @@ var ActOneMission = (function () {
         // command's original expiration time if startup took a while.
         if(lookDown){
             if(!api.lowerRoadView||request.objective!=='Explore for Adventure Rank'||
-               !Number.isFinite(request.createdAt)||!onlySkylineFlecks(image))return null;
+               !Number.isFinite(request.createdAt)||!needsPitch(image,target))return null;
             deadline=Math.min(deadline,request.createdAt+request.deadlineMs);
         }
         function onRoad(p){
+            if(byTorch)return nearPath(p,lookoutBend);
             if(enteringCity)return p.x<=target.x&&onBridgeRoad(p);
             if(returning)return target.x>=p.x&&returningToGate(p,target);
             return atTower ? nearPath(p,towerRoadEnd) : onOpenMarket(p);
         }
-        function pathToGoal(p){return atTower || returning ? onRoad(p) : marketPathClear(p,target);}
+        function pathToGoal(p){return atTower || returning || byTorch ? onRoad(p) : marketPathClear(p,target);}
         if(!onRoad(lastClear.map)||!onRoad(target))return null;
         var current=image, proof={waypoint:target,sourceFrameId:image.frameId,turns:0,steps:[],inputMs:0};
         function gap(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
@@ -486,7 +503,7 @@ var ActOneMission = (function () {
         // and the red sails above the screen. Keep the keys up throughout.
         if(lookDown){
             function stillNeedsPitch(){
-                return onlySkylineFlecks(image)&&onlySkylineFlecks(current)&&
+                return needsPitch(image,target)&&needsPitch(current,target)&&
                     freshGroundScanIdentity(image,current.hud.captureStamp.capturedAt)&&canLookFrom(current);
             }
             if(!stillNeedsPitch())return finish('No stationary view along the road');
@@ -770,7 +787,7 @@ var ActOneMission = (function () {
             // enemy arrow and bar checks before any camera input.
             if(grid&&canResetAtGuild(image))return true;
 
-            return cityRoofLook(image,target);
+            return cityRoofLook(image,target) || grid && needsLowerViewAtTorch(image,target);
         }
         function trackerPermitsLook(frame,allowFragment,atGate,purpose) {
             var rows=frame.hud.objectives;

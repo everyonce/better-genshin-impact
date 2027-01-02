@@ -934,6 +934,26 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                     walk = next(q for q in pilot.calls if q['mission'] == 'navigation')
                     self.assertEqual(report['explorationWaypointRelooks'][0]['interruptedWalk'], walk['id'])
 
+    def test_look_past_the_torch_after_a_fight(self):
+        target = dict(map='Teyvat', x=-1299.41, y=2105.71)
+        field = controller_scene(objective='')
+        field['map'].update(x=-1307.53, y=2098.47, cameraAngle=214)
+        record_ground_scan(field)
+        field['hud']['enemyBarObservation'].update(state='ambiguous', candidateCount=1,
+            reason='unanchored_bar_shaped_components')
+        flame = dict(x=1579, y=415, width=16, height=7, rectangularity=.25)
+        field['hud']['enemyBarDiagnostic'] = dict(fieldCandidates=[flame])
+        uid = field['ocr'][0]['text'].split()[-1]
+
+        def can_tilt():
+            return route_tool.grid_relook_ready(field, field['session'], uid, target, field['timestamp'])
+
+        self.assertTrue(can_tilt())
+        flame['x'] = 1440
+        self.assertFalse(can_tilt())
+        del flame['width']
+        self.assertFalse(can_tilt())
+
     def test_waypoint_return_with_the_sunset_skyline_in_view(self):
         target = dict(map='Teyvat', x=-1120.64, y=2190.83)
         field = controller_scene(objective='')

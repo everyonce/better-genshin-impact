@@ -327,6 +327,26 @@ test('coming off the bridge, wait for an empty tracker after a letter flickers',
         assert.deepEqual(attempt.inputs,[]);
     }
 });
+test('look down if the torch obscures the path after a fight', async () => {
+    const next = {map: 'Teyvat', x: -1299.41, y: 2105.71};
+    function view(i, t, state = 'ambiguous') {
+        const f = gridFrame(i, t, 214, state);
+        Object.assign(f.map, {x: -1307.53, y: 2098.47});
+        f.hud.enemyBarDiagnostic = {fieldCandidates: state === 'clear' ? [] :
+            [{x: 1579, y: 415, width: 16, height: 7, rectangularity: .25}]};
+        return f;
+    }
+    const from = view(58, 1000), pair = view(59, 1160), end = view(60, 1530, 'clear');
+    const req = {...grid, waypoints: [next]};
+    const look = gridRun(from, pair, end, req);
+    assert.equal((await look.result).measuredClear, true);
+    assert.deepEqual(look.inputs, ['lower']);
+    pair.hud.hostileDirectionArrow = true;
+    const warning = gridRun(from, pair, end, req);
+    await assert.rejects(warning.result);
+    assert.deepEqual(warning.inputs, []);
+});
+
 test('take a lower view on the way out of camp even if the skyline flickers clear',async()=>{
     const req={...grid,lowerReturnView:true,waypoints:[{map:'Teyvat',x:-1162,y:2195}]};
     const validate=r=>engine.validate(r,'street',57,{},1000);

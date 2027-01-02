@@ -388,6 +388,32 @@ async function walkAtSunset(scene, {change, outbound, clear, delay} = {}) {
     return {result, keys, pitches};
 }
 
+const torchBend = {
+    target: {map: 'Teyvat', x: -1299.41, y: 2105.71},
+    beforeStep: {x: -1311, y: 2096}, x: -1307.53, y: 2098.47, yaw: 214,
+    first: [[1579, 415, 12, 6, .24]],
+    second: [[1578, 415.5, 14, 7, .22], [1592.5, 418.5, 3, 3, 0]]
+};
+
+test('keep walking past the torch once the lower view clears', async () => {
+    const {result, keys, pitches} = await walkAtSunset(torchBend);
+    assert.equal(pitches.length, 1);
+    assert.equal(result.status, 'arrived', result.reason);
+    assert.ok(keys[1] > pitches[0]);
+});
+
+test('stop if a warning appears in either view at the torch', async () => {
+    for (const reading of [1, 2]) {
+        const {keys, pitches} = await walkAtSunset(torchBend, {
+            change(f, i) {
+                if (i === reading) f.hud.hostileDirectionArrow = true;
+            }
+        });
+        assert.deepEqual(pitches, []);
+        assert.equal(keys.length, 1);
+    }
+});
+
 test('keep still if a red shape looks less like the distant spires', async () => {
     for (const shape of [
         {x: 1240},            // Closer to the warning ring.

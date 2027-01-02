@@ -1375,6 +1375,18 @@ def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_lo
     return needs_waypoint_view(source, target, city_look=city_look)
 
 
+# This is the part of the lookout path that passes the torch.
+LOOKOUT_BEND = ((-1299.41, 2105.71), (-1314.25, 2093.96))
+
+
+def needs_lower_view_at_torch(position, target, flecks):
+    """When facing the waypoint, ask for a tilt if only small irregular shapes remain."""
+    return (near_path(position, LOOKOUT_BEND) and near_path(target, LOOKOUT_BEND)
+            and bool(flecks) and away_from_warning_ring(flecks)
+            and all(0 < c['width'] <= 24 and 0 < c['height'] <= 10
+                    and c['rectangularity'] < .5 and 30 <= c['y'] <= 540 for c in flecks))
+
+
 def needs_waypoint_view(source, target, *, city_look):
     """Choose a view after validating the scene and its bearing."""
     position = source['map']
@@ -1745,7 +1757,9 @@ def grid_relook_ready(source, session, expected_uid, target, now_ms):
         return False
     # Recover the camera's pitch first. If the roof remains, look toward
     # the exit or across the street, depending on the measured yaw.
-    return can_reset_at_guild(source, target) or needs_waypoint_view(source, target, city_look=True)
+    if can_reset_at_guild(source, target) or needs_waypoint_view(source, target, city_look=True):
+        return True
+    return needs_lower_view_at_torch(source['map'], target, hud['enemyBarDiagnostic']['fieldCandidates'])
 
 
 def gate_needs_second_look(turn, source, post, session, uid, target):

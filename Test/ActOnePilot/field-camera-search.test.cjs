@@ -1093,4 +1093,18 @@ test('reuse a blank tracker reading during a fight at the hut', () => {
     for (const color of [[175,175,175],[0,135,190],[255,255,255],[110,205,255]])
         assert.equal(blank(color),false);
     assert.equal(blank(null),false); // Failed mask requires the ordinary OCR pass.
+
+    const cv = ctx.OpenCvSharp.OpenCvSharp;
+    cv.ColorConversionCodes = {BGR2HSV:1};
+    let hue;
+    srcMat.cvtColor = () => ({
+        inRange(low,high) { return {count:Number(hue >= low[0] && hue <= high[0])}; }
+    });
+    cv.Cv2.bitwiseAnd = (a,b,dest) => dest.count = a.count & b;
+    cv.Cv2.countNonZero = n => n.count ?? n;
+
+    hue = 42;
+    assert.ok(blank([125,244,197])); // Grass at the very bottom of the tracker
+    assert.equal(disposed.length,5);
+    for (hue of [22,27,30,35]) assert.equal(blank([0,205,255]),false);
 });

@@ -207,7 +207,23 @@ function noTrackerInk(img,dispose,x,width,height=85,includeDimText=false){
         white=crop.srcMat.inRange(new cv.Scalar(ink.white,ink.white,ink.white),new cv.Scalar(255,255,255,255));
         if(Number(cv.Cv2.countNonZero(white))!==0)return false;
         gold=crop.srcMat.inRange(new cv.Scalar(0,ink.green,ink.red),new cv.Scalar(ink.blue,255,255,255));
-        return Number(cv.Cv2.countNonZero(gold))===0;
+        const count = Number(cv.Cv2.countNonZero(gold));
+        if (count === 0) return true;
+        if (!includeDimText || !(count > 0 && count <= 4)) return false;
+
+        // Two blades of grass passed the wider gold filter. Their hue
+        // was 42–44 in OpenCV. “Higher 31m” was 22–27. Check every one
+        // of these pixels. Leave yellow (30) and nearby hues as ink.
+        let hsv, green;
+        try {
+            hsv = crop.srcMat.cvtColor(cv.ColorConversionCodes.BGR2HSV, 0);
+            green = hsv.inRange(new cv.Scalar(40,0,0), new cv.Scalar(85,255,255));
+            cv.Cv2.bitwiseAnd(green,gold,green);
+            return Number(cv.Cv2.countNonZero(green)) === count;
+        } finally {
+            dispose(green);
+            dispose(hsv);
+        }
     }catch(_){
         return false;
     }finally{

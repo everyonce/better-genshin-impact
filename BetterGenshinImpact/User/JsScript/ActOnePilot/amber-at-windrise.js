@@ -34,7 +34,7 @@
                 now + 200 < deadline && !view.fastSample && api.rightAccount(view);
         }
 
-        async function see(delay, scale) {
+        async function see(delay, track) {
             requireNew = true;
             api.checkStop();
             await api.sleep(delay);
@@ -42,7 +42,7 @@
             // A redraw sometimes outlives the image it took.
             for (let retry = 0; retry < 2; retry++) {
                 const last = view.hud?.captureStamp?.capturedAt;
-                view = await api.observe(scale);
+                view = await api.observe(track);
                 requireNew = !(current() && view.frameId > id &&
                     view.hud.captureStamp.capturedAt >= since &&
                     (last == null || view.hud.captureStamp.capturedAt > last));
@@ -91,9 +91,9 @@
         if (!canStart() || api.now() + 15000 >= finishAiming) return result();
 
         shot.kaeya = view.frameId;
-        const scale = target().scale;
+        const track = target();
         await press('VK_2', canStart);
-        await see(450, scale);
+        await see(450, track);
 
         async function takeShot() {
             if (!canRaise()) return;
@@ -107,13 +107,13 @@
                 const b = target();
                 if (!onTarget(b)) {
                     api.look(aim(b), view, () => guard(canTrack));
-                    await see(145, b.scale);
+                    await see(145, b);
                 } else if (api.now() < charged) {
-                    await see(Math.min(450, charged - api.now()), b.scale);
+                    await see(Math.min(450, charged - api.now()), b);
                 } else {
                     // Check the crosshair and the vines once more just before release.
                     await press('VK_LBUTTON', () => {
-                        const {sight, bars, spot} = api.sight(b.scale);
+                        const {sight, bars, spot} = api.sight(b);
                         return sight && Array.isArray(bars) && !bars.length && onTarget(spot) &&
                             canTrack() && onTarget(target()) && api.now() < finishAiming;
                     });

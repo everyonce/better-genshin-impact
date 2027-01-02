@@ -1,6 +1,6 @@
-"""Prepare two views of the briars on the ledge above Windrise.
+"""Prepare day and night views of the briars on the ledge above Windrise.
 
-Both inputs are 1920×1080 captures from Kaeya's first trip.
+Use 1920×1080 images from the day and night walks.
 From the front he sees a vine crossing the lid. The chest is sunlit
 when he looks back down the hill.
 """
@@ -10,10 +10,10 @@ from pathlib import Path
 from PIL import Image
 
 
-def briars(approach, looking_back):
-    """Store both crops at 1/6 scale in the order Kaeya sees them."""
-    result = Image.new("L", (40, 72))
-    for i, (source, x, y) in enumerate(((approach, 1104, 624), (looking_back, 636, 528))):
+def briars(approach, looking_back, night):
+    """Store each view at 1/6 scale."""
+    result = Image.new("L", (40, 108))
+    for i, (source, x, y) in enumerate(((approach, 1104, 624), (looking_back, 636, 528), (night, 1092, 552))):
         with Image.open(source) as image:
             if image.size != (1920, 1080):
                 raise ValueError("Use original captures at the game's native resolution.")
@@ -26,6 +26,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("approach", type=Path)
     parser.add_argument("looking_back", type=Path)
+    parser.add_argument("night", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    briars(args.approach, args.looking_back).save(args.output)
+    briars(args.approach, args.looking_back, args.night).save(args.output)

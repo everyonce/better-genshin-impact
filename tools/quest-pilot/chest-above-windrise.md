@@ -6,20 +6,20 @@ map. He climbed the rocks. Up close it was a chest with thorny vines
 wrapped around the lid. There was no Open prompt.
 
 [This walk](routes/mondstadt-ledge-above-windrise.json) gives Amber a
-chance to try burning the vines from **(−1125.86, 2047.59)** before
+chance to try burning the vines when Kaeya first sees them from the ledge, before
 Kaeya walks up to the chest. If the briars are already gone, Kaeya
 can go straight to the chest. He still needs the game's prompt to open it.
 
 ## How does Amber know where to aim?
 
 One vine crosses the lid and another wraps around the sides. At
-1920×1080 she can usually see at least one of those shapes. The two
+1920×1080 she can usually see at least one of those shapes. The three
 [examples](../../BetterGenshinImpact/User/JsScript/ActOnePilot/assets/brambles.png)
-are from Kaeya's first visit. To recreate them from the original game
+show both sides of the chest by day and the front at night. To recreate them from the original game
 captures, use
 
 ```powershell
-python fit-briars.py frame-0020.png frame-0026.png brambles.png
+python fit-briars.py frame-0020.png frame-0026.png night/frame-0010.png brambles.png
 ```
 
 Recognition starts once she gets to the ledge, and only on a walk that

@@ -1868,7 +1868,7 @@ function actOneDendroOverBar(img, cv, dispose, tip, stamp) {
 // At six pixels per sample the briars are still sharp enough to aim
 // at. Check both sides because the chest looks quite different when
 // Kaeya turns around on the ledge.
-function actOneFindBriars(img, cv, dispose, scale) {
+function actOneFindBriars(img, cv, dispose, track) {
     const temps = [];
     function keep(mat) { temps.push(mat); return mat; }
 
@@ -1885,24 +1885,34 @@ function actOneFindBriars(img, cv, dispose, scale) {
     }
 
     try {
-        const both = keep(file.readImageMatSync('assets/brambles.png'));
-        const book = keep(both.cvtColor(cv.ColorConversionCodes.BGR2GRAY,0));
+        const examples = keep(file.readImageMatSync('assets/brambles.png'));
+        const book = keep(examples.cvtColor(cv.ColorConversionCodes.BGR2GRAY,0));
         const roi = keep(img.srcMat.subMat(new cv.Rect(360,258,1236,720)));
         const down = keep(roi.resize(new cv.Size(206,120),0,0,cv.InterpolationFlags.Area));
         const area = keep(down.cvtColor(cv.ColorConversionCodes.BGR2GRAY,0));
-        const matches = [];
-        const widths = scale ? [.88,1,1.12].map(r=>4*Math.round(10*r*scale)) : [24,28,32,36,40,44,48,54,60,68,76,84];
+        let best = {quality:-1};
+        const tracked = track && track.side != null;
+        const widths = tracked ? [1,.88,1.12].map(r=>4*Math.round(10*r*track.scale)) : [40,36,44,32,48,28,54,24,60,68,76,84];
 
-        for (const side of [0,1]) {
-            const chip = keep(book.subMat(new cv.Rect(0,side*36,40,36)));
-            for (const w of widths) {
+        // Kaeya usually walks up to the front of the chest. In low
+        // light check the night view first.
+        const order = tracked ? [track.side] : area.mean().val0 < 90 ? [2,0,1] : [0,2,1];
+        const examplesToTry = order.map(side => ({
+            chip:keep(book.subMat(new cv.Rect(0,side*36,40,36))), side
+        }));
+
+        for (const w of widths) {
+            for (const {chip, side} of examplesToTry) {
                 if (Math.round(.9*w) > area.rows) continue;
                 const resized = keep(chip.resize(new cv.Size(w,Math.round(.9*w))));
-                matches.push({...similarity(area, resized), side});
+                const found = similarity(area, resized);
+                if (found.quality > best.quality) {
+                    best = {...found, side};
+                    if (best.quality >= .90) return best;
+                }
             }
         }
-        matches.sort((a,b)=>b.quality-a.quality);
-        return matches[0];
+        return best;
     } finally {
         temps.reverse().forEach(dispose);
     }
@@ -7652,19 +7662,19 @@ function createActOneAdapter(sessionId,options) {
                 session:request.session, now:Date.now, sleep, rightAccount, roadClear,
                 checkStop() { checkStop(); ready(); },
 
-                async observe(scale) {
-                    atBriars = {scale};
+                async observe(track) {
+                    atBriars = {track};
                     try { return await observe(); }
                     finally { atBriars = null; }
                 },
 
-                sight(scale) {
+                sight(track) {
                     const img = captureGameRegion();
                     try {
                         return {
                             sight: questFrames.isBowSightVisible(img.srcMat),
                             bars: bowAimBars(img,true),
-                            spot: actOneFindBriars(img, OpenCvSharp.OpenCvSharp, dispose, scale)
+                            spot: actOneFindBriars(img, OpenCvSharp.OpenCvSharp, dispose, track)
                         };
                     } finally { dispose(img); }
                 },
@@ -14129,7 +14139,7 @@ function createActOneAdapter(sessionId,options) {
                 if(towerGroundRequested)hud.bowAimBars=bowAimBars(img);
                 if (atBriars) {
                     const cv = OpenCvSharp.OpenCvSharp;
-                    hud.briars = actOneFindBriars(img,cv,dispose,atBriars.scale);
+                    hud.briars = actOneFindBriars(img,cv,dispose,atBriars.track);
                     if (hud.health?.max === 4015 && hud.briars.quality >= .85)
                         hud.amberFit = actOneAmberCanFight(img,cv,dispose);
                     if (hud.groundControls === false) {

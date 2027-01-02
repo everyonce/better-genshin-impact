@@ -722,7 +722,9 @@ test('center a nameplate that overlaps the party list', async () => {
     // Preserve ambiguity if there might be two enemies or a flame.
     show(fresh, bar, clipped);
     assert.equal(side(fresh, fresh.timestamp), null);
-    show(fresh, {...bar,rectangularity:.6});
+    show(fresh, {x:1625, y:327, width:72, height:6, rectangularity:.804});
+    assert.equal(side(fresh, fresh.timestamp), 'right');
+    show(fresh, {...bar,rectangularity:.799});
     assert.equal(side(fresh, fresh.timestamp), null);
     show(fresh, {...bar,x:1920-bar.x});
     assert.equal(side(fresh, fresh.timestamp), 'left');

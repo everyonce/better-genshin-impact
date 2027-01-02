@@ -1364,10 +1364,12 @@ function actOneEdgeBarBearing(view) {
     if (!Array.isArray(parts) || parts.length !== scan.candidateCount || parts.length > 24) return null;
 
     // The pale burst icon can obscure the last few pixels of the bar.
+    // In two consecutive views its red pixels filled .804 and .972 of
+    // the detected rectangle. The pan confirms the bearing in both views.
     const [bar, other] = parts.filter(q =>
         Number.isInteger(q?.width) && q.width >= 60 && q.width <= 78 &&
         Number.isInteger(q.height) && q.height >= 4 && q.height <= 6 &&
-        Number.isFinite(q.rectangularity) && q.rectangularity >= .88 && q.rectangularity <= 1);
+        Number.isFinite(q.rectangularity) && q.rectangularity >= .80 && q.rectangularity <= 1);
     if (!bar || other || !Number.isFinite(bar.x) || !Number.isFinite(bar.y) ||
         bar.y < 215 || bar.y > 525 || Math.abs(bar.x - 960) < 520 || Math.abs(bar.x - 960) > 860)
         return null;

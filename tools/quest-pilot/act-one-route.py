@@ -1879,7 +1879,7 @@ def edge_bar_side(parts):
     bars = [p for p in parts
             if isinstance(p, dict) and type(p.get('width')) is int and 60 <= p['width'] <= 78
             and type(p.get('height')) is int and 4 <= p['height'] <= 6
-            and type(p.get('rectangularity')) in (int, float) and .88 <= p['rectangularity'] <= 1]
+            and type(p.get('rectangularity')) in (int, float) and .80 <= p['rectangularity'] <= 1]
     if len(bars) == 1:
         x, y = bars[0].get('x'), bars[0].get('y')
         if (type(x) in (int, float) and 520 <= abs(x - 960) <= 860

@@ -3432,6 +3432,8 @@ class GuardedPilotProtocolTests(unittest.TestCase):
                      enemyBarDiagnostic=dict(fieldCandidates=[bar])))
         self.assertIsNone(route_tool.field_direction_side(source))
         self.assertEqual(route_tool.field_camera_direction(source), 'right')
+        bar.update(x=1625, y=327, width=72, height=6, rectangularity=.804)
+        self.assertEqual(route_tool.field_camera_direction(source), 'right')
         bar['x'] = 1920 - bar['x']
         self.assertEqual(route_tool.field_camera_direction(source), 'left')
         source['map']['x'] = -1300

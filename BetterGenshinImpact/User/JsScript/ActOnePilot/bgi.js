@@ -1880,8 +1880,8 @@ function actOneLabeledHutGuard(position, stamp, candidates, outdoor, readLabel) 
     // left. Separate the rectangular strip from his muzzle flash
     // before looking for the level label. Read at most one badge.
     const [tip, second] = candidates.filter(({x, y, width, height, rectangularity}) =>
-        x >= 16 && x <= 1820 && y >= 200 && y <= 850 &&
-        width >= 3 && width < 32 && height >= 3 && height <= 8 &&
+        x >= 16 && x <= 1820 && y >= 126 && y <= 850 &&
+        width >= height/2 && width >= 3 && width < 32 && height >= 3 && height <= 8 &&
         rectangularity >= .6 && rectangularity <= 1.05);
     if (!tip || second || outdoor.length && outdoor[0] !== tip) return null;
 
@@ -1889,16 +1889,18 @@ function actOneLabeledHutGuard(position, stamp, candidates, outdoor, readLabel) 
     // Once he reaches the cooking fire, the nameplate grows
     // from 65 to 88 pixels wide. Try the more likely size first.
     const near = 4/3;
-    const scales = height >= 6 ? [near, 1] : [1, near];
-    // We measured a 76-pixel rail as the archer sidestepped.
-    if (height === 5 || height === 6) {
-        // Check this size first while he's on the rocks.
-        if (width >= 16) scales.unshift(7/6);
-        else scales.push(7/6);
+    let scales;
+    if (height <= 6 && width >= height * 2 && width >= 12) {
+        // On the rocks above Kaeya the whole rail is about 71 px.
+        scales = height <= 4 ? [13/12, 1, 7/6] : [7/6, 13/12, near];
+    } else {
+        scales = height >= 6 ? [near, 1] : [1, near];
+        // We measured a 76-pixel rail as the archer sidestepped.
+        if (height === 5 || height === 6) scales.push(7/6);
     }
     for (const scale of scales) {
         if (scale === near ? height < 5 : height > 6) continue;
-        const left = x - width/2 - 6 * scale, top = Math.round(y) - 30 * scale;
+        const left = x - width/2 - Math.round(6 * scale), top = Math.round(y) - Math.round(30 * scale);
         if (readLabel(left, top, scale))
             return {...tip, levelBadge:{...stamp, left, top, scale}};
     }
@@ -6777,7 +6779,7 @@ function createActOneAdapter(sessionId,options) {
                         enemyBarDiagnostic.fieldCandidates.push(suspect);
                 }
                 const pending = !outdoor.length || outdoor.length === 1 && outdoor[0].width < 32 && !outdoor[0].selection;
-                if (pending && candidates.length >= 1 && candidates.length <= 8 && actOneInHillClearing(position) &&
+                if (pending && candidates.length >= 1 && candidates.length <= 12 && actOneInHillClearing(position) &&
                     (groundObservation || request?.step === 'actTwoFieldCombat')) {
                     const labeled = actOneHutBadgeReader(img, OpenCvSharp.OpenCvSharp, dispose, detect =>
                         actOneLabeledHutGuard(position, stamp, candidates, outdoor, detect));

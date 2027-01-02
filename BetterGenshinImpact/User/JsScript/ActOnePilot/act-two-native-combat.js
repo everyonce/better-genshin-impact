@@ -69,9 +69,11 @@
    return o.hud.health?.max === 4015 && o.hud.enemyBars.length === 1 &&
      b.width >= 3 && b.width < 32 && b.rectangularity >= .6 &&
      (mark.scale === 1 && b.height <= 6 ||
+      mark.scale === 13/12 && b.height <= 6 && b.width >= Math.max(12, 2*b.height) ||
       mark.scale === 7/6 && (b.height === 5 || b.height === 6) ||
       mark.scale === 4/3 && b.height >= 5 && b.height <= 8) &&
-     mark.left === b.x - b.width/2 - 6*mark.scale && mark.top === Math.round(b.y) - 30*mark.scale;
+     mark.left === b.x - b.width/2 - Math.round(6*mark.scale) &&
+     mark.top === Math.round(b.y) - Math.round(30*mark.scale);
   }
 
   const a = mark.arrow;
@@ -314,12 +316,18 @@
     b.rectangularity >= .94 && b.rectangularity <= 1.05;
  }
 
+ // Kaeya knocked the archer up onto a rock. His nameplate is above
+ // our usual combat view. Use the measured badge to look up at him.
+ function highInView(o, b) {
+  return canFrameGuard(b) || b?.levelBadge && b.y >= 126 && b.y < 260 && markedShortBar(o,b);
+ }
+
  function highHutGuard(o) {
   if (!atHillCamp(o?.map) || o.hud?.health?.max !== 4015) return null;
   const bars = o.hud.enemyBars;
   if (!Array.isArray(bars) || bars.length > 5) return null;
 
-  const high = bars.filter(canFrameGuard);
+  const high = bars.filter(b => highInView(o,b));
   if (!high.length) return null;
   const visible = targets(o);
   if (!bars.every(b => high.includes(b) || visible.includes(b))) return null;
@@ -359,7 +367,12 @@
   function stillHere(view, previous) {
    return hutFightView(view,request,api) && view.frameId === previous.frameId + 1 &&
      fieldTime(view) > fieldTime(previous) && sameFieldPose(view,first) &&
-     view.hud.health.current === first.hud.health.current;
+     // Under fire we can still raise the camera when the lone
+     // archer's badge stays in view. hutFightView enforces the
+     // same health limit as ordinary combat on every image.
+     (view.hud.health.current === first.hud.health.current ||
+      mark.levelBadge && view.hud.enemyBars.length === 1 &&
+      markedShortBar(view,view.hud.enemyBars[0]));
   }
 
   api.checkStop();
@@ -368,7 +381,7 @@
    throw Error('The group changed before Kaeya could look up');
 
   const same = matchAfterPitch(mark,second,-75,75);
-  if (!canFrameGuard(same) || api.now() + 2000 >= end)
+  if (!highInView(second,same) || api.now() + 2000 >= end)
    throw Error('Lost sight of the guard before looking up');
 
   api.checkStop();

@@ -1416,3 +1416,52 @@ test('attack the wounded archer as he fires from the rocks', () => {
         assert.equal(reads, 1);
     }
 });
+
+test('look up at the wounded archer when he shoots from the rock', async () => {
+    const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
+    const {ctx, fresh} = harness(false,true);
+    const parts = [{"x":1040,"y":739,"width":4,"height":4,"rectangularity":0.5555555555555556},{"x":1321.5,"y":153,"width":15,"height":4,"rectangularity":0.9404761904761905},{"x":1109,"y":633.5,"width":2,"height":3,"rectangularity":0.25}];
+    const map = {"x":-1505.947265625,"y":2181.9384765625,"map":"Teyvat","cameraAngle":353};
+    const uid = '123456789';
+    const request = {session, step:'actTwoFieldCombat', entryScene:'world',
+        expectedFrameId:5, createdAt:1000, deadlineMs:30000, expectedUid:uid};
+
+    async function face(change = () => {}) {
+        let now = 1200, raised = false;
+        function scene(n) {
+            const {hud:h} = JSON.parse(JSON.stringify(fresh));
+            const stamp = {session, frameId:n, capturedAt:now};
+            const dy = raised ? 240 : 0;
+            h.captureStamp = {...stamp, source:'game-capture-start'};
+            h.enemyBarObservation = {...h.enemyBarObservation, ...stamp, state:'threat',
+                candidateCount:1, acceptedCount:1};
+            Object.assign(h,{objectives:[], interact:false, hostileDirectionArrow:null});
+            h.health = {current:3858-(n-6)*10, max:4015};
+            const seen = ctx.actOneLabeledHutGuard(map,stamp,
+                parts.map(b => ({...b, y:b.y + dy})), [],
+                (left,top,scale) => left === 1307 && top === 120+dy && scale === 13/12);
+            assert.ok(seen);
+            h.enemyBars = [seen];
+            h.enemyBarDiagnostic = {fieldCandidates:[seen]};
+            const o = {session, frameId:n, map, hud:h, timestamp:now,
+                ocr:[{text:uid,x:1800,y:1040}]};
+            if (n === 7) change(h);
+            return o;
+        }
+
+        return native.frameHutGuards(scene(6), request, {
+            now:() => now, original:() => true, checkStop(){},
+            raiseCamera(){ raised = true; now += 220; },
+            observe(){ now += 250; return scene(raised ? 8 : 7); }
+        });
+    }
+
+    assert.equal((await face()).frameId, 8);
+    for (const lost of [
+        h => h.enemyBars[0].levelBadge.frameId--,
+        h => h.health.current = 3400,
+        h => h.climbing = true
+    ]) {
+        await assert.rejects(() => face(lost), /before Kaeya could look up/);
+    }
+});

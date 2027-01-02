@@ -65,8 +65,17 @@
       !atHillCamp(o.map)) return false;
 
   const a = mark.arrow;
-  if (!a || ![a.x,a.y,a.width,a.height].every(Number.isFinite) ||
-      a.width < 15 || a.width > 19 || a.height < 10 || a.height > 13) return false;
+  if (!a || ![a.x,a.y,a.width,a.height].every(Number.isFinite)) return false;
+
+  if (mark.pointedEnd === true) {
+   const gap = b.y - a.y, offset = a.x - (b.x - b.width/2);
+   return b.width >= 4 && b.width <= 10 && b.height >= 5 && b.height <= 10 &&
+     b.rectangularity >= .60 &&
+     a.width >= 20 && a.width <= 28 && a.height >= .60*a.width && a.height <= .85*a.width &&
+     gap >= 1.1*a.width && gap <= 1.6*a.width && Math.abs(offset - 1.9*a.width) <= 3;
+  }
+
+  if (a.width < 15 || a.width > 19 || a.height < 10 || a.height > 13) return false;
   return b.width >= 8 && b.width < 16 && b.height >= 4 && b.height <= 5 &&
       b.rectangularity >= .90 && Math.abs(a.x - (b.x - b.width/2 + 31)) <= 3 &&
       b.y - a.y >= 22 && b.y - a.y <= 28;
@@ -79,9 +88,9 @@
   return (o?.hud?.enemyBars || []).filter(b => {
    if (![b.x,b.y,b.width,b.height,b.rectangularity].every(Number.isFinite) ||
        b.x < 350 || b.x > 1600 || b.y < (ambush ? 30 : 200) || b.y > (ambush ? 900 : 850) ||
-       b.height < 3 || b.height > 20 || b.rectangularity < .8 || b.rectangularity > 1.05) return false;
+       b.height < 3 || b.height > 20 || b.rectangularity > 1.05) return false;
 
-   return (b.width >= 16 && b.width <= 300 && b.width/b.height >= 3.5) || selectedShortBar(o,b);
+   return (b.rectangularity >= .8 && b.width >= 16 && b.width <= 300 && b.width/b.height >= 3.5) || selectedShortBar(o,b);
   });
  }
  // Explicit untracked field combat requires every measured bar to qualify.

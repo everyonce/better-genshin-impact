@@ -1671,7 +1671,45 @@ function actOneSelectedHillBar(position, stamp, tips, readArrow) {
     return {red, bar:{...red, selection:{...stamp, arrow}}};
 }
 
-function actOneReadTargetArrow(img, bar, cv, dispose, distant = false) {
+// Even the dark part of an almost empty health bar disappeared
+// against the fence. The last red pixels have a pointed left end
+// and a solid vertical right edge. Reuse the red mask.
+function actOneRedBarEnd(mask, x, y, w, h, cv, dispose) {
+    function fill(left, top, width, height) {
+        const part = mask.subMat(new cv.Rect(left, top, width, height));
+        try {
+            return cv.Cv2.countNonZero(part) / (width * height);
+        } finally {
+            dispose(part);
+        }
+    }
+
+    const half = Math.floor(w / 2);
+    return fill(x + w - half, y, half, h) >= .94 &&
+        fill(x, y, 1, 1) === 0 && fill(x, y + h - 1, 1, 1) === 0 &&
+        fill(x, y + Math.floor(h / 2), w, 1) === 1;
+}
+
+// Require Genshin's own targeting arrow, centered over a bar
+// at this distance. Its size and spacing scale with the bar.
+function actOneSelectedGuard(position, stamp, tips, checkEnd, readArrow) {
+    if (!stamp || !actOneInHillClearing(position)) return null;
+    const [red, second] = tips.filter(b =>
+        b.width >= 4 && b.width <= 10 && b.height >= 5 && b.height <= 10 &&
+        b.rectangularity >= .60 && b.rectangularity <= 1.05);
+    if (!red || second || !checkEnd(red)) return null;
+
+    const left = red.x - red.width/2;
+    const arrow = readArrow({x:left+40, y:red.y, height:red.height});
+    if (!arrow) return null;
+    const gap = red.y - arrow.y;
+    const offset = arrow.x - left;
+    if (!(gap >= arrow.width * 1.1 && gap <= arrow.width * 1.6 &&
+          Math.abs(offset - 1.9 * arrow.width) <= 3)) return null;
+    return {red, bar:{...red, selection:{...stamp, arrow, pointedEnd:true}}};
+}
+
+function actOneReadTargetArrow(img, bar, cv, dispose, scale = 'near') {
     var x = Math.round(bar.x) - 30, y = bar.y - bar.height / 2 - 58;
     if (!Number.isInteger(y) || x < 0 || y < 0 || x + 60 > 1920 || y + 54 > 1080) return null;
     var roi, mask;
@@ -1693,10 +1731,15 @@ function actOneReadTargetArrow(img, bar, cv, dispose, distant = false) {
         for (var i = 0; i < count; ++i) {
             var bounds = cv.Cv2.boundingRect(shapes[i]);
             var l = Number(bounds.x), t = Number(bounds.y), w = Number(bounds.width), h = Number(bounds.height);
-            const fits = distant
+            var dx = l + w / 2 - 30;
+            const atTip = scale === 'pointedEnd';
+            const distant = scale === 'distant';
+            const fits = atTip
+                ? w >= 20 && w <= 28 && h >= .60*w && h <= .85*w && t >= 9 && t <= 26
+                : distant
                 ? w >= 15 && w <= 19 && h >= 10 && h <= 13 && t >= 27 && t <= 33
                 : w >= 22 && w <= 28 && h >= 14 && h <= 20 && t >= 16 && t <= 24;
-            if (!fits || ![l, t, w, h].every(Number.isInteger) || Math.abs(l + w / 2 - 30) > 3)
+            if (!fits || ![l, t, w, h].every(Number.isInteger) || Math.abs(dx) > (atTip ? 16 : 3))
                 continue;
 
             var third = Math.floor(h / 3), wing = Math.floor(w / 3), tip = t + h - third;
@@ -6399,7 +6442,12 @@ function createActOneAdapter(sessionId,options) {
                 }
                 if (!outdoor.length && railTips?.length) {
                     const hit = actOneSelectedHillBar(position, stamp, railTips, center =>
-                        actOneReadTargetArrow(img, center, OpenCvSharp.OpenCvSharp, dispose, true));
+                        actOneReadTargetArrow(img, center, OpenCvSharp.OpenCvSharp, dispose, 'distant')) ??
+                        actOneSelectedGuard(position, stamp, railTips,
+                            red => actOneRedBarEnd(mask,
+                                red.x - red.width/2 - left, red.y - red.height/2 - top,
+                                red.width, red.height, OpenCvSharp.OpenCvSharp, dispose),
+                            center => actOneReadTargetArrow(img, center, OpenCvSharp.OpenCvSharp, dispose, 'pointedEnd'));
                     if (hit) {
                         outdoor.push(hit.bar);
                         if (groundObservation && !enemyBarDiagnostic.fieldCandidates.includes(hit.red))

@@ -774,7 +774,7 @@ test('stay on the slope archer as his gold damage animation fades', () => {
         assert.deepEqual(args,[1043,366,60,54]);
         return crop;
     }};
-    const read = center => ctx.actOneReadTargetArrow(img, center, cv, () => {}, true);
+    const read = center => ctx.actOneReadTargetArrow(img, center, cv, () => {}, 'distant');
     const mustNotRead = () => assert.fail('Only check a single short bar in the clearing');
     for (const tips of [[],[red,red],[{...red,rectangularity:.6}]]) {
         assert.equal(ctx.actOneSelectedHillBar(map, stamp, tips, mustNotRead), null);
@@ -833,5 +833,141 @@ test('turn once to see the bar behind the quest icon on the return from the hill
     for (const [x,expected] of [[821.5,'left'], [1284,'right'], [1920,null]]) {
         fresh.hud.enemyBarDiagnostic.fieldCandidates = [{x, y:133, width:45, height:2, rectangularity:1}];
         assert.equal(side(fresh, fresh.timestamp), expected);
+    }
+});
+
+// Red and white masks from the retreating archer's health bar.
+// The second view was farther away as he retreated towards the fence.
+const lastRedPixels = [
+    {
+        "red": {
+            "x": 678,
+            "y": 375.5,
+            "width": 6,
+            "height": 7,
+            "rectangularity": 0.85
+        },
+        "pixels": [
+            "..####",
+            "..####",
+            ".#####",
+            "######",
+            "######",
+            "######",
+            ".#####"
+        ],
+        "box": {
+            "x": 25,
+            "y": 19,
+            "width": 25,
+            "height": 19
+        },
+        "arrow": [
+            ".#####...#####.....#####.",
+            "#########################",
+            ".#######################.",
+            "..#####################..",
+            "..####################...",
+            "...##################....",
+            "....#################....",
+            ".....###############.....",
+            "......#############......",
+            ".......###########.......",
+            ".......###########.......",
+            ".......##########........",
+            "........#########........",
+            ".........#######.........",
+            "..........#####..........",
+            "..........#####..........",
+            "...........###...........",
+            "............#............",
+            "............#............"
+        ]
+    },
+    {
+        "red": {
+            "x": 638.5,
+            "y": 397.5,
+            "width": 5,
+            "height": 7,
+            "rectangularity": 0.625
+        },
+        "pixels": [
+            "...##",
+            "..###",
+            ".####",
+            "#####",
+            ".####",
+            "..###",
+            "...##"
+        ],
+        "box": {
+            "x": 20,
+            "y": 24,
+            "width": 21,
+            "height": 15
+        },
+        "arrow": [
+            "#####################",
+            "####################.",
+            ".##################..",
+            "..#################..",
+            "...###############...",
+            "....#############....",
+            ".....############....",
+            "......##########.....",
+            "......#########......",
+            "......########.......",
+            ".......#######.......",
+            "........#####........",
+            ".........###.........",
+            ".........###.........",
+            ".........###........."
+        ]
+    }
+];
+
+test('finish the archer with only the pointed end of his health bar left', () => {
+    const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
+    const {ctx} = harness(false, true);
+    const map = {map:'Teyvat', x:-1475.9375, y:2199.6279296875};
+    const stamp = {session, source:'game-capture-start', frameId:57, capturedAt:3000};
+
+    function match({red, pixels, box, arrow}, tips=[red]) {
+        // The red shape and the white triangle must come from the same image.
+        const tile = (rows, {x,y}) => ({
+            findContoursAsArray:() => [box],
+            subMat(r) {
+                let count = 0;
+                for (let j=r.y; j<r.y+r.h; ++j)
+                    for (let i=r.x; i<r.x+r.w; ++i)
+                        if (rows[j-y]?.[i-x] === '#') ++count;
+                return {count};
+            }
+        });
+        function Rect(x,y,w,h) { Object.assign(this,{x,y,w,h}); }
+        const cv = {Rect, Scalar:Rect, RetrievalModes:{}, ContourApproximationModes:{},
+            Cv2:{boundingRect:b => b, countNonZero:v => v.count}};
+        const pos = {x:red.x-red.width/2, y:red.y-red.height/2};
+        const img = {deriveCrop(...args) {
+            assert.deepEqual(args,[pos.x+10,pos.y-58,60,54]);
+            return {srcMat:{inRange:() => tile(arrow,box)}};
+        }};
+        return ctx.actOneSelectedGuard(map,stamp,tips,
+            r => ctx.actOneRedBarEnd(tile(pixels,pos),pos.x,pos.y,r.width,r.height,cv,() => {}),
+            b => ctx.actOneReadTargetArrow(img,b,cv,() => {},'pointedEnd'));
+    }
+
+    const square = rows => rows.map(r => '#'.repeat(r.length));
+    for (const view of lastRedPixels) {
+        const {bar} = match(view);
+        const f = {session, frameId:57, map, hud:{captureStamp:stamp, enemyBars:[bar]}};
+        assert.equal(native.targets(f)[0],bar);
+        assert.equal(native.targets({...f,frameId:58}).length,0);
+        assert.equal(native.targets({...f,map:{...map,x:-1200}}).length,0);
+        assert.equal(match(view,[view.red,view.red]),null);
+        assert.equal(match({...view,pixels:square(view.pixels)}),null);
+        assert.equal(match({...view,arrow:square(view.arrow)}),null);
+        assert.equal(match({...view,box:{...view.box,x:view.box.x-7}}),null);
     }
 });

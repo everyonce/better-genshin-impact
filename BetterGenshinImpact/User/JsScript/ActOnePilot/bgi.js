@@ -2336,6 +2336,147 @@ function actOneHutBadgeReader(img, cv, dispose, scan) {
     }
 }
 
+// A camera turn can move his bar by hundreds of pixels in one
+// frame. Predict its bearing from the turn. The last sighting
+// tells us where to look. It never counts as seeing an enemy.
+function actOneWindowAfterHit(previous, stamp, position) {
+    const before = previous?.hud?.captureStamp;
+    if (!stamp || !before || stamp.source !== 'game-capture-start' ||
+        before.source !== stamp.source || !stamp.session ||
+        previous.session !== stamp.session || before.session !== stamp.session ||
+        !Number.isSafeInteger(stamp.frameId) || previous.frameId !== stamp.frameId - 1 ||
+        before.frameId !== previous.frameId ||
+        !Number.isSafeInteger(stamp.capturedAt) || !Number.isSafeInteger(before.capturedAt)) return null;
+
+    const age = stamp.capturedAt - before.capturedAt;
+    if (age <= 0 || age > 6500 ||
+        previous.map?.map !== 'Teyvat' || position?.map !== 'Teyvat' ||
+        !(Math.hypot(position.x - previous.map.x, position.y - previous.map.y) <= 5)) return null;
+
+    const [bar, second] = previous.hud.enemyBars ?? [];
+    if (!bar || second || !(bar.x >= 100 && bar.x <= 1820 && bar.y >= 200 && bar.y <= 850) ||
+        !Number.isFinite(previous.map.cameraAngle) || !Number.isFinite(position.cameraAngle)) return null;
+
+    const bearing = Math.atan2(bar.x - 960, 730) +
+        (previous.map.cameraAngle - position.cameraAngle) * Math.PI/180;
+    if (Math.cos(bearing) < .45) return null;
+    const x = 960 + 730 * Math.tan(bearing);
+    return {
+        left: Math.round(Math.max(0,Math.min(1920 - 512,x - 220))),
+        top: Math.round(bar.y) - 110,
+        width: 512,
+        height: 220
+    };
+}
+
+// Only used when a lone guard just vanished from the normal
+// scan. Read the same image for the last bit of red, the dark
+// track attached to it, and that enemy's level above the track.
+function actOneFindSurvivor(img, box, stamp, cv, dispose) {
+    const {left, top, width, height} = box;
+    let roi, red, gray;
+    try {
+        roi = img.deriveCrop(left, top, width, height);
+        red = roi.srcMat.inRange(new cv.Scalar(75,75,175), new cv.Scalar(110,100,255));
+        const spots = red.findContoursAsArray(cv.RetrievalModes.External, cv.ContourApproximationModes.ApproxSimple);
+        const count = spots?.length ?? spots?.Length;
+        if (!count || count > 6) return null;
+        gray = roi.srcMat.cvtColor(cv.ColorConversionCodes.BGR2GRAY,0);
+
+        return actOneHutBadgeReader(img, cv, dispose, read => {
+            let match;
+            for (let i = 0; i < count; ++i) {
+                const {x,y,width,height} = cv.Cv2.boundingRect(spots[i]);
+                if (width > 4 || height > 8) continue;
+
+                const screen = rect => ({...rect, x:rect.x + left, y:rect.y + top});
+                const center = {x:x + width/2, y:y + height/2, width, height};
+                const line = actOneTrackByLastPixel(gray, center, cv, dispose);
+                if (!line) continue;
+                const rail = screen(line), dot = screen(center);
+                const level = actOneMatchEmptyTrack(rail, dot, read);
+                if (!level) continue;
+                if (match) return null;
+                match = {...rail, depletedRail:{...stamp, remainingRed:dot, level}};
+            }
+            return match ?? null;
+        });
+    } finally {
+        dispose(gray);
+        dispose(red);
+        dispose(roi);
+    }
+}
+
+// A Genshin health bar ends in a point. With one HP left, even
+// the brightest pixel in the tip may be too dark for the red mask.
+function actOneTrackByLastPixel(gray, pink, cv, dispose) {
+    const x = Math.round(pink.x), y = Math.round(pink.y);
+    if (x < 6 || x + 158 > gray.cols || y < 18 || y + 18 > gray.rows) return null;
+
+    const allocated = [];
+    const own = mat => { allocated.push(mat); return mat; };
+    const mat = () => own(new cv.Mat());
+    try {
+        // Read the dark track against its surroundings on both sides.
+        const left = x - 5, top = y - 8;
+        const band = dy => own(gray.subMat(new cv.Rect(left, top + dy, 160, 16)));
+        const center = band(0), upper = mat(), lower = mat(), contrast = mat();
+        cv.Cv2.subtract(band(-7), center, upper);
+        cv.Cv2.subtract(band(7), center, lower);
+        cv.Cv2.min(upper, lower, contrast);
+        const black = own(contrast.threshold(17, 255, cv.ThresholdTypes.Binary));
+
+        // His bow crosses the middle of the transparent bar.
+        // Bridge short gaps to locate the ends. Measure coverage
+        // on the original mask so a few dark spots don't qualify.
+
+        function horizontal(source, op, width) {
+            const kernel = own(cv.Cv2.getStructuringElement(cv.MorphShapes.Rect, new cv.Size(width,1)));
+            return own(source.morphologyEx(op, kernel, new cv.Point(-1,-1),
+                1, cv.BorderTypes.Replicate, new cv.Scalar(0)));
+        }
+        const unbroken = horizontal(black, cv.MorphTypes.Close, 9);
+        const lines = horizontal(unbroken, cv.MorphTypes.Open, 41);
+
+        const shapes = lines.findContoursAsArray(cv.RetrievalModes.External, cv.ContourApproximationModes.ApproxSimple);
+        if (shapes) {
+            for (let i = 0; i < (shapes.length ?? shapes.Length); ++i) {
+                const b = cv.Cv2.boundingRect(shapes[i]), {width, height} = b;
+                if (width < 54 || width > 150 || height < 4 || height > 12 ||
+                    b.x > 15 || Math.abs(b.y + height/2 - 8) > 4) continue;
+
+                // Omit the translucent outline and the tapered ends.
+                const start = Math.max(b.x + 2, 9), w = b.x + width - 2 - start, h = height - 2;
+                const patch = own(black.subMat(new cv.Rect(start, b.y + 1, w, h)));
+                const rectangularity = cv.Cv2.countNonZero(patch) / (w * h);
+                if (rectangularity >= .8)
+                    return {x:left + b.x + width/2, y:top + b.y + height/2, width, height, rectangularity};
+            }
+        }
+        return null;
+    } finally {
+        allocated.reverse().forEach(dispose);
+    }
+}
+
+// Confirm this hilichurl's Lv. 9 immediately above the track.
+function actOneMatchEmptyTrack(rail, dot, readLabel) {
+    // Use the bright tip as the left endpoint. The dark strip
+    // can bleed a few pixels into his bow.
+    const width = rail.x + rail.width/2 - dot.x;
+    const scales = [1, 13/12, 7/6, 4/3, 3/2]
+        .sort((a,b) => Math.abs(width - a*65) - Math.abs(width - b*65));
+    for (const scale of scales.slice(0,2)) {
+        const left = Math.floor(dot.x - dot.width/2) - Math.round(6 * scale);
+        const top = Math.round(rail.y) - Math.round(30 * scale);
+        if (left < 0 || left + Math.round(80 * scale) > 1920 || top < 0) continue;
+        if (readLabel(left, top, scale)) return {left, top, scale};
+    }
+    return null;
+}
+
+
 // Often no targeting triangle or empty rail is visible. Check the
 // level badge only when we're about to lose an enemy on low HP.
 function actOneLabeledHutGuard(position, stamp, candidates, outdoor, readLabel) {
@@ -7289,6 +7430,18 @@ function createActOneAdapter(sessionId,options) {
                                 c.width === labeled.width && c.height === labeled.height);
                             if (tip && !parts.includes(tip)) parts.push(tip);
                         }
+                    }
+                }
+                if (!outdoor.length && !enemyBarDiagnostic.overloaded &&
+                    (groundObservation || request?.step === 'actTwoFieldCombat') &&
+                    (actOneInHillClearing(position) || actOneTorchClearing(position))) {
+                    const box = actOneWindowAfterHit(lastObservation, stamp, position);
+                    const rail = box && actOneFindSurvivor(img, box, stamp,
+                        OpenCvSharp.OpenCvSharp, dispose);
+                    if (rail) {
+                        outdoor.push(rail);
+                        if (groundObservation)
+                            enemyBarDiagnostic.fieldCandidates.push(rail);
                     }
                 }
                 // The selected enemy can appear above the usual melee view

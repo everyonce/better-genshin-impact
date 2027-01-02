@@ -1833,3 +1833,43 @@ test('the wounded torch-road archer still shows his level', () => {
     bars[0].levelBadge.capturedAt--;
     assert.equal(native.targets(fresh).length,0);
 });
+
+
+test('follow the archer only while there is fresh evidence of him', () => {
+    const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
+    const {ctx,fresh} = harness();
+    const pos = fresh.map = {map:'Teyvat',x:-1316.2,y:2092.1,cameraAngle:86.5};
+    const before = fresh.hud.enemyBars = [{x:533.5,y:464.5,width:15,height:5}];
+    const stamp = {...fresh.hud.captureStamp};
+    stamp.frameId++;
+    stamp.capturedAt += 3500;
+    const box = (mark = {}, move = {}) => ctx.actOneWindowAfterHit(fresh,{...stamp,...mark},{...pos,...move});
+
+    assert.equal(box().top,355);
+    assert.ok(box({},{cameraAngle:65}).left > box().left);
+    assert.equal(box({},{cameraAngle:230}),null);
+    assert.equal(box({},{x:-1100}),null);
+    assert.equal(box({capturedAt:stamp.capturedAt+3500}),null);
+    assert.equal(box({session:'other'}),null);
+    assert.equal(box({frameId:stamp.frameId+1}),null);
+
+    before.push({...before[0],x:870});
+    assert.equal(box(),null);
+    before.length = 0;
+    assert.equal(box(),null);
+
+    // Measure the track and the two-pixel red dot after Amber's shot.
+    const track = {x:550.5,y:453.5,width:69,height:7,rectangularity:.965};
+    const dot = {x:516,y:452.5,width:2,height:1};
+    const label = ctx.actOneMatchEmptyTrack(track,dot,(x,y,scale) =>
+        x === 508 && y === 421 && scale === 13/12);
+    assert.ok(label);
+    let checks = 0;
+    assert.equal(ctx.actOneMatchEmptyTrack(track,dot,() => { checks++; return false; }),null);
+    assert.ok(checks <= 2);
+    track.depletedRail = {...stamp,remainingRed:dot,level:label};
+
+    fresh.hud.enemyBars = [track];
+    assert.deepEqual(native.targets(fresh),[track]);
+    assert.equal(native.assessProgress(fresh,fresh).evidence,null);
+});

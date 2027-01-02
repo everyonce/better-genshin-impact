@@ -3423,6 +3423,21 @@ class GuardedPilotProtocolTests(unittest.TestCase):
         stamp['capturedAt'] += 1
         self.assertIsNone(route_tool.field_camera_direction(source))
 
+    def test_center_a_bar_at_the_edge_of_the_clearing(self):
+        bar = dict(x=1663, y=313.5, width=62, height=5, rectangularity=.943)
+        source = dict(
+            map=dict(map='Teyvat', x=-1487.9, y=2176),
+            hud=dict(health=dict(max=4015),
+                     enemyBarObservation=dict(candidateCount=1),
+                     enemyBarDiagnostic=dict(fieldCandidates=[bar])))
+        self.assertIsNone(route_tool.field_direction_side(source))
+        self.assertEqual(route_tool.field_camera_direction(source), 'right')
+        bar['x'] = 1920 - bar['x']
+        self.assertEqual(route_tool.field_camera_direction(source), 'left')
+        source['map']['x'] = -1300
+        self.assertIsNone(route_tool.field_camera_direction(source))
+        self.assertIsNone(route_tool.edge_bar_side([bar, dict(bar, x=1663)]))
+
     def check_camp_capabilities(self, hill):
         path = self.root / 'controller-status.json'
         heartbeat = read_json(path)

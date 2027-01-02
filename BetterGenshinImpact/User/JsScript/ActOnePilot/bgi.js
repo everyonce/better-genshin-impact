@@ -1272,11 +1272,11 @@ function actOneHillCameraWarning(o) {
 }
 
 // Keep the single-warning rule for combat. A warning seen through
-// fire can also qualify a look.
-function actOneCameraArrowSide(o, request, now) {
+// fire or an off-center nameplate can also qualify a look.
+function actOneFirstContactSide(o, request, now) {
     const side = actOneFieldArrowSide(o, request, now);
     if (side) return side;
-    const mark = actOneHillCameraWarning(o);
+    const mark = actOneHillCameraWarning(o) ?? actOneEdgeBarBearing(o);
     return mark && actOneCanLookForEnemy(o, request, now) ? mark.side : null;
 }
 
@@ -1350,6 +1350,33 @@ function actOneFieldDirectionPixels(source,initial,side){
 // Dividing by its horizontal and vertical radii gives a bearing relative to
 // the camera. At the east bend, two sightings 18 degrees apart put the
 // remaining enemy's compass bearing within one degree of each other.
+// A nameplate can overlap the party list or the quest tracker. In the
+// hill clearing, use a single off-center bar to get a better look at
+// it. Approach and combat still require a separate positive sighting.
+function actOneEdgeBarBearing(view) {
+    const p = view?.map, h = view?.hud, scan = h?.enemyBarObservation;
+    if (scan?.state !== 'ambiguous' || scan.version !== 1 ||
+        scan.kind !== 'normal-ground-enemy-observation-v1' ||
+        scan.reason !== 'unanchored_bar_shaped_components' || scan.acceptedCount !== 0 ||
+        h.hostileDirectionArrow || h.hillCameraWarning ||
+        !Number.isFinite(p?.cameraAngle) || !actOneInHillClearing(p)) return null;
+    const parts = h.enemyBarDiagnostic?.fieldCandidates;
+    if (!Array.isArray(parts) || parts.length !== scan.candidateCount || parts.length > 24) return null;
+
+    // The pale burst icon can obscure the last few pixels of the bar.
+    const [bar, other] = parts.filter(q =>
+        Number.isInteger(q?.width) && q.width >= 60 && q.width <= 78 &&
+        Number.isInteger(q.height) && q.height >= 4 && q.height <= 6 &&
+        Number.isFinite(q.rectangularity) && q.rectangularity >= .88 && q.rectangularity <= 1);
+    if (!bar || other || !Number.isFinite(bar.x) || !Number.isFinite(bar.y) ||
+        bar.y < 215 || bar.y > 525 || Math.abs(bar.x - 960) < 520 || Math.abs(bar.x - 960) > 860)
+        return null;
+
+    // Use the same screen projection as the normal shooter approach.
+    const relative = Math.atan((bar.x - 960) / 910) * 180 / Math.PI;
+    return {relative, heading: p.cameraAngle + relative, side: bar.x < 960 ? 'left' : 'right'};
+}
+
 function actOneCampWarning(view, inSurveyedCamp) {
     var p = view?.map, h = view?.hud, arrow = h?.hostileDirectionArrow ?? actOneHillCameraWarning(view);
     if (!arrow || p?.map !== 'Teyvat' || !Number.isFinite(p.cameraAngle) ||
@@ -1367,7 +1394,10 @@ function actOneCampWarning(view, inSurveyedCamp) {
 // converging, or there is no time left to verify the next pan.
 async function actOneFaceCampEnemy(source, initial, request, api) {
     const hut = request.lookAt;
-    const locate = view => hut ? actOneHutBearing(view, hut) : actOneCampWarning(view, api.inSurveyedCamp);
+    // The nameplate can come into view as the warning leaves the
+    // screen. Check the measured headings agree as we follow it.
+    const locate = view => hut ? actOneHutBearing(view, hut) :
+        actOneCampWarning(view, api.inSurveyedCamp) ?? actOneEdgeBarBearing(view);
     var first = locate(source);
     if (!first) return null;
     var side = hut ? first.side : (first.relative < 0 ? 'left' : 'right');
@@ -6931,7 +6961,7 @@ function createActOneAdapter(sessionId,options) {
                 return {status:'completed',turnSent:false};
             var source=JSON.parse(file.readTextSync('observations/'+request.session+'/frame-'+String(request.expectedFrameId).padStart(4,'0')+'.json'));
             const hut = request.lookAt;
-            const direction = hut ? actOneHutLookSide : actOneCameraArrowSide;
+            const direction = hut ? actOneHutLookSide : actOneFirstContactSide;
             var now=Date.now(),side=direction(initial,request,now);
             function matchingGround(o){
                 return o.hud&&!o.hud.interact&&!o.hud.aerialBossVisible&&Number.isFinite(o.map&&o.map.cameraAngle);

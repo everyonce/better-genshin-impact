@@ -651,7 +651,7 @@ test('turn toward the hut archer as his arrow passes through the warning', async
         ...mark, session:fresh.session, frameId:fresh.frameId, capturedAt:fresh.hud.captureStamp.capturedAt
     };
 
-    const side = (o, at) => ctx.actOneCameraArrowSide(o, request, at);
+    const side = (o, at) => ctx.actOneFirstContactSide(o, request, at);
     assert.equal(side(source, source.timestamp), 'right');
     assert.equal(side(fresh, fresh.timestamp), 'right');
     assert.equal(side(fresh, fresh.timestamp+2000), null);
@@ -689,4 +689,43 @@ test('start a measured turn through a small burn tick in the hut clearing', asyn
     assert.equal(await begin(-1487.9, 10), true);
     assert.equal(await begin(-1487.9, 101), false);
     assert.equal(await begin(-1300, 10), false);
+});
+
+test('center a nameplate that overlaps the party list', async () => {
+    const {ctx, request, source, fresh} = harness(false, true);
+    const here = {map:'Teyvat', x:-1487.9, y:2176, cameraAngle:293.5};
+    source.map = {...here, cameraAngle:292};
+    fresh.map = here;
+    const bar = {x:1696.5, y:312, width:73, height:4, rectangularity:.958};
+    const clipped = {x:1663, y:313.5, width:62, height:5, rectangularity:.943};
+    function show(o, ...parts) {
+        delete o.hud.hostileDirectionArrow;
+        o.hud.enemyBarDiagnostic.fieldCandidates = parts;
+        o.hud.enemyBarObservation.candidateCount = parts.length;
+    }
+    show(source, bar);
+    show(fresh, clipped);
+    const side = (o, now) => ctx.actOneFirstContactSide(o, request, now);
+    assert.equal(side(fresh, fresh.timestamp), 'right');
+    assert.equal(side(fresh, fresh.timestamp+2000), null);
+    assert.equal(ctx.actOneFieldArrowSide(fresh, request, fresh.timestamp), null);
+
+    const turns = [];
+    await ctx.actOneFaceCampEnemy(source, fresh, {...request, createdAt:source.timestamp}, {
+        checkStop(){}, ready(){}, now:() => fresh.timestamp,
+        inSurveyedCamp:() => true, isCurrent:o => o === fresh, direction:side,
+        turn:(_,dx) => turns.push(dx), observe:() => fresh
+    });
+    assert.equal(turns.length, 1);
+    assert.ok(370 <= turns[0] && turns[0] <= 390);
+
+    // Preserve ambiguity if there might be two enemies or a flame.
+    show(fresh, bar, clipped);
+    assert.equal(side(fresh, fresh.timestamp), null);
+    show(fresh, {...bar,rectangularity:.6});
+    assert.equal(side(fresh, fresh.timestamp), null);
+    show(fresh, {...bar,x:1920-bar.x});
+    assert.equal(side(fresh, fresh.timestamp), 'left');
+    fresh.map = {...here,x:-1300};
+    assert.equal(side(fresh, fresh.timestamp), null);
 });

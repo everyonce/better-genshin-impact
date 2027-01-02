@@ -724,7 +724,7 @@ class GuardedPilot:
                     if not look_toward_hut(source, self.session, uid, now, [fields['lookAt']]):
                         raise RouteError('This view no longer permits looking toward the hut.')
                 elif not field_entry_arrow(source, self.session, uid, now):
-                    raise RouteError('First-contact search requires a fresh measured hostile arrow on healthy ground.')
+                    raise RouteError('A fresh ground view with a warning or off-center bar is needed for this look.')
             elif grid_relook:
                 scene = (source, self.session, fields['expectedUid'], fields['waypoints'][0], int(time.time()*1000))
                 ready = (clear_route_departure(*scene, interrupted_return=True) if fields.get('lowerReturnView')
@@ -1874,8 +1874,22 @@ def ready_to_find_enemy(source, session, expected_uid, now_ms):
             and hp['current'] >= .85 * hp['max'] and not any(hud['objectives']))
 
 
+def edge_bar_side(parts):
+    """Pick a single off-center nameplate for a camera turn."""
+    bars = [p for p in parts
+            if isinstance(p, dict) and type(p.get('width')) is int and 60 <= p['width'] <= 78
+            and type(p.get('height')) is int and 4 <= p['height'] <= 6
+            and type(p.get('rectangularity')) in (int, float) and .88 <= p['rectangularity'] <= 1]
+    if len(bars) == 1:
+        x, y = bars[0].get('x'), bars[0].get('y')
+        if (type(x) in (int, float) and 520 <= abs(x - 960) <= 860
+                and type(y) in (int, float) and 215 <= y <= 525):
+            return 'left' if x < 960 else 'right'
+    return None
+
+
 def field_camera_direction(source):
-    """Keep every potential threat when the arrow is seen through Pyro light."""
+    """Choose a camera turn without discarding unresolved threats."""
     hud = source.get('hud') or {}
     count = (hud.get('enemyBarObservation') or {}).get('candidateCount')
     if count == 1 and (side := field_direction_side(source)):
@@ -1883,14 +1897,18 @@ def field_camera_direction(source):
 
     mark = hud.get('hillCameraWarning')
     parts = (hud.get('enemyBarDiagnostic') or {}).get('fieldCandidates')
+    if (hud.get('hostileDirectionArrow') or not isinstance(parts, list) or type(count) is not int
+            or count != len(parts) or count > 24 or not at_hill_camp(source)):
+        return None
+    if mark is None:
+        return edge_bar_side(parts)
+
     stamp = hud.get('captureStamp') or {}
-    if (hud.get('hostileDirectionArrow') or not isinstance(mark, dict)
+    if (not isinstance(mark, dict)
             or stamp.get('source') != 'game-capture-start' or type(stamp.get('capturedAt')) is not int
             or mark.get('capturedAt') != stamp['capturedAt']
             or any(source.get(k) is None or source[k] != mark.get(k) or source[k] != stamp.get(k)
-                   for k in ('session', 'frameId'))
-            or not isinstance(parts, list) or type(count) is not int
-            or count != len(parts) or count > 24 or not at_hill_camp(source)):
+                   for k in ('session', 'frameId'))):
         return None
 
     tips = [p for p in parts
@@ -1909,7 +1927,7 @@ def field_camera_direction(source):
 
 
 def field_entry_arrow(source, session, expected_uid, now_ms):
-    """Direct the camera toward an incoming shot confirmed in this capture."""
+    """Get a clearer view of a warning or a possible nameplate."""
     return ready_to_find_enemy(source, session, expected_uid, now_ms) and bool(field_camera_direction(source))
 
 
@@ -1939,7 +1957,7 @@ def look_toward_hut(source, session, expected_uid, now_ms, points):
 
 
 def field_enemy_look(source, session, expected_uid, now_ms, points):
-    """Prefer a measured incoming shot when deciding where to look."""
+    """Check the warning and any off-center bar before looking toward the hut."""
     if ready_to_find_enemy(source, session, expected_uid, now_ms) and (side := field_camera_direction(source)):
         return dict(side=side)
     return look_toward_hut(source, session, expected_uid, now_ms, points)

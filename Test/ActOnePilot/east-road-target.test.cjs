@@ -721,3 +721,93 @@ test('keep the hilichurl in sight when its bar fades by the hut', async () => {
         assert.deepEqual(await advance({...after, ...change}), [18]);
     }
 });
+
+// The group respawned around the cooking pot. These are the bars on
+// entry, after stepping toward the caster and just before the pause.
+const guardsByThePot = [
+    [[660,253.5,66,5,0.97308],[880,212.5,66,3,0.96538]],
+    [[629,244,66,4,0.98718],[884.5,199,65,4,0.97656]],
+    [[626.5,246.5,65,5,0.98633],[1356,161,68,4,0.99005],[885,202.5,66,3,0.95385]]
+];
+
+function walkUpToTheGuards(boxes) {
+    const session = req.session;
+    const account = scene(poses[1]).ocr;
+    const ticket = {session, createdAt:1000, expectedUid:req.expectedUid, expectedFrameId:318,
+        step:'actTwoFieldCombat', entryScene:'world', deadlineMs:35000};
+    function view(frameId, bars, pitch=0) {
+        const source = {session, frameId, capturedAt:1000 + (frameId - 318)*500};
+        return {session, frameId, timestamp:source.capturedAt+150, ocr:account,
+            map:{x:-1488.246, y:2174.818, cameraAngle:250.5, map:'Teyvat'},
+            hud:{world:true, objectives:[], groundControls:true, health:{current:3828, max:4015},
+                captureStamp:{...source, source:'game-capture-start'},
+                enemyBars:bars.map(([x,y,width,height,rectangularity]) => ({x,y:y+pitch,width,height,rectangularity})),
+                enemyBarObservation:{...source, version:1, kind:'normal-ground-enemy-observation-v1',
+                    state:'threat', candidateCount:bars.length, acceptedCount:bars.length}}};
+    }
+
+    const first = view(319,boxes), second = view(320,boxes);
+    const reframed = view(321,boxes,139); // Synthetic until the first live turn.
+    const queue = [second, reframed];
+    const turns = [];
+    let now = first.timestamp;
+    const camera = {
+        now:() => now, checkStop(){}, original:() => true,
+        observe() {
+            const v = queue.shift();
+            now = v.timestamp;
+            return v;
+        },
+        raiseCamera(v) {
+            assert.equal(v,second);
+            turns.push(v.frameId);
+        }
+    };
+    return {first, second, reframed, turns, look:() => native.frameHutGuards(first, ticket, camera)};
+}
+
+test('look up before approaching enemies at the top of the hut view', async () => {
+    for (const bars of guardsByThePot) {
+        const walk = walkUpToTheGuards(bars);
+        const view = await walk.look();
+        assert.equal(view, walk.reframed);
+        assert.equal(native.targets(view).length, bars.length);
+        assert.deepEqual(walk.turns,[320]);
+    }
+});
+
+test('an ordinary view of the group needs no extra observation', async () => {
+    const {first} = walkUpToTheGuards(guardsByThePot[0]);
+    for (const b of first.hud.enemyBars) b.y += 150;
+    const ticket = {step:'actTwoFieldCombat', entryScene:'world', expectedFrameId:318};
+    assert.equal(await native.frameHutGuards(first,ticket,{}), null);
+});
+
+test('cancel the turn if the second view cannot confirm the same guard', async () => {
+    for (const change of [
+        v => v.hud.enemyBars[1].x -= 200,
+        v => v.hud.health.current -= 80,
+        v => v.map.x -= 1.5,
+        v => v.hud.enemyBarObservation.frameId--,
+        v => v.timestamp += 3000,
+        v => v.ocr = []
+    ]) {
+        const walk = walkUpToTheGuards(guardsByThePot[0]);
+        change(walk.second);
+        await assert.rejects(walk.look(), /before/);
+        assert.deepEqual(walk.turns,[]);
+    }
+});
+
+test('looking up must bring the same enemy into the ordinary combat view', async () => {
+    for (const change of [
+        v => v.hud.enemyBars[1].y = 199,
+        v => v.hud.enemyBars[1].x += 200,
+        v => v.hud.health.current -= 70
+    ]) {
+        const walk = walkUpToTheGuards(guardsByThePot[0]);
+        change(walk.reframed);
+        await assert.rejects(walk.look(), /after|combat view/);
+        assert.deepEqual(walk.turns,[320]);
+    }
+});

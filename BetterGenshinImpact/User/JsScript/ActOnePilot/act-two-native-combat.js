@@ -226,6 +226,82 @@
   return after;
  }
 
+
+ // Coming from the market, Kaeya can still be looking at the ground.
+ // The caster's bar slid out of the combat view during his first step.
+ // Use it to frame the group. Attacks still require ordinary targets.
+ function canFrameGuard(b) {
+  return b && [b.x,b.y,b.width,b.height,b.rectangularity].every(Number.isFinite) &&
+    b.x >= 350 && b.x <= 1600 && b.y >= 58 && b.y < 260 &&
+    b.width >= 60 && b.width <= 80 && b.height >= 3 && b.height <= 8 &&
+    b.rectangularity >= .94 && b.rectangularity <= 1.05;
+ }
+
+ function highHutGuard(o) {
+  if (!atHillCamp(o?.map) || o.hud?.health?.max !== 4015) return null;
+  const bars = o.hud.enemyBars;
+  if (!Array.isArray(bars) || bars.length > 5) return null;
+
+  const high = bars.filter(canFrameGuard);
+  if (!high.length) return null;
+  const visible = targets(o);
+  if (!bars.every(b => high.includes(b) || visible.includes(b))) return null;
+  return high.reduce((a,b) => Math.abs(a.x - 960) < Math.abs(b.x - 960) ? a : b);
+ }
+
+ // Follow the same bar through a pitch change. Two plausible matches
+ // leave the view ambiguous, even when both enemies are near the center.
+ function matchAfterPitch(mark, scene, min, max) {
+  const possible = scene.hud.enemyBars.filter(b =>
+    Math.abs(b.x - mark.x) <= 130 && Math.abs(b.width - mark.width) <= 6 &&
+    b.y >= mark.y + min && b.y <= mark.y + max);
+  return possible.length === 1 ? possible[0] : null;
+ }
+
+ function hutFightView(o, request, api) {
+  const now = api.now();
+  const h = o?.hud;
+  return !o?.fastSample && !o?.mapPositionInherited && atHillCamp(o?.map) &&
+    field(o,now,request.session,api.original,true) &&
+    h.health.max === 4015 && !h.swimming && !h.interact && !h.aerialBossVisible &&
+    Array.isArray(h.objectives) && h.objectives.every(t => typeof t === 'string' && !t.trim()) &&
+    Array.isArray(h.enemyBars) && verifiedWorldEnemyScan(o,request,now);
+ }
+
+ async function frameHutGuards(first, request, api) {
+  if (request.step !== 'actTwoFieldCombat' || request.entryScene !== 'world' ||
+      first?.frameId !== request.expectedFrameId + 1) return null;
+
+  const end = request.createdAt + request.deadlineMs;
+  const mark = highHutGuard(first);
+  if (!mark || !(api.now() + 2500 < end) || !hutFightView(first,request,api)) return null;
+
+  function stillHere(view, previous) {
+   return hutFightView(view,request,api) && view.frameId === previous.frameId + 1 &&
+     fieldTime(view) > fieldTime(previous) && sameFieldPose(view,first) &&
+     view.hud.health.current === first.hud.health.current;
+  }
+
+  api.checkStop();
+  const second = await api.observe();
+  if (!stillHere(second,first) || !highHutGuard(second))
+   throw Error('The group changed before Kaeya could look up');
+
+  const same = matchAfterPitch(mark,second,-75,75);
+  if (!canFrameGuard(same) || api.now() + 2000 >= end)
+   throw Error('Lost sight of the guard before looking up');
+
+  api.checkStop();
+  await api.raiseCamera(second);
+  const released = api.now();
+  api.checkStop();
+  const next = await api.observe();
+  if (!stillHere(next,second) || fieldTime(next) < released || !fieldPack(next) ||
+      !matchAfterPitch(same,next,30,350) || api.now() + 1000 >= end)
+   throw Error('Could not follow the guard into the combat view');
+  return next;
+ }
+
  // These two areas have recorded camera calibration at this zoom.
  function inSurveyedCamp(p) {
   return p?.map === 'Teyvat' && (inEastRoadCamp(p) || atHillCamp(p));
@@ -752,6 +828,6 @@
   if(p.shieldProbe===true){if(p.shieldReviewed!==true||p.nativeAvatar!=='Kaeya'||p.enemyLevel!==13)throw new Error('Reviewed Kaeya shield probe required');return {strategy:'English Whopperflower Shield Probe',seconds:2,deadlineMs:3000,sampleAfterMs:750,minimumHealth:.85};}
   return {strategy:p.nativeAvatar==='Lumina'?'English Ley Line Anemo':'English Ley Line Defense',seconds:6,deadlineMs:8000,sampleAfterMs:2500,minimumHealth:.5};
  }
- root.ActTwoNativeCombat={rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
+ root.ActTwoNativeCombat={rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.ActTwoNativeCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

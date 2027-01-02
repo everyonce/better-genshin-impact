@@ -3064,6 +3064,14 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         hud['enemyBarDiagnostic'] = {'fieldCandidates': hud['enemyBars']}
         self.assertEqual(phase(), 'fieldCombat')
 
+        # The camera was pointed down. A guard's bar appeared near
+        # the top alongside the rest of the group.
+        hud['enemyBars'][0].update(y=161, width=68, height=4)
+        self.assertEqual(phase(), 'fieldCombat')
+        hud['enemyBars'][0]['width'] = 23
+        self.assertEqual(phase(), 'wait')
+        hud['enemyBars'][0]['width'] = 68
+
         scene['map']['y'] += 100
         self.assertEqual(phase(), 'wait')
         scene['map']['y'] -= 100

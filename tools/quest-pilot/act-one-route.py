@@ -1164,12 +1164,14 @@ def tower_guards_in_melee(position, bars):
     return platform == 1 and nearby > 0
 
 
-def kaeya_melee_target(bar):
-    """Match the targets Kaeya can follow in a regular overworld fight."""
+def visible_hut_guard(bar):
+    """Include high bars that can trigger a camera adjustment before combat."""
     fields = ('x', 'y', 'width', 'height', 'rectangularity')
     if not isinstance(bar, dict) or not all(type(bar.get(k)) in (int, float) for k in fields):
         return False
     x, y, w, h, fill = (bar[k] for k in fields)
+    if y < 200:
+        return 350 <= x <= 1600 and 58 <= y and 60 <= w <= 80 and 3 <= h <= 8 and .94 <= fill <= 1.05
     return (350 <= x <= 1600 and 200 <= y <= 850 and 16 <= w <= 300
             and 3 <= h <= 20 and w >= 3.5 * h and 0.8 <= fill <= 1.05)
 
@@ -1195,7 +1197,7 @@ def ground_scan_has_combat_pack(source, now_ms):
     # The hut has a mix of enemies by the pot and up on the steps.
     if len(bars) > 3 and at_hill_camp(source):
         if (not isinstance(diagnostic.get('fieldCandidates'), list)
-                or not all(kaeya_melee_target(bar) for bar in bars)):
+                or not all(visible_hut_guard(bar) for bar in bars)):
             return False
     # The tower respawns as three melee enemies plus the platform archer.
     # Native camp combat handles four bars on this firing lane.

@@ -6,9 +6,10 @@
     "y": 2173.15,
     "radius": 6
   },
-  "provenance": "Approach the hut from the opening in its fence.",
+  "provenance": "Approach the hut from the opening in its fence and go around the cooking tripod.",
   "waypoints": [
     {"map": "Teyvat", "x": -1486.92, "y": 2176.88},
+    {"map": "Teyvat", "x": -1471.5, "y": 2187.5},
     {"map": "Teyvat", "x": -1478.27, "y": 2195.04}
   ]
 }

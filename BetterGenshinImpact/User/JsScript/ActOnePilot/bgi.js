@@ -7156,6 +7156,22 @@ function createActOneAdapter(sessionId,options) {
             function campEntry(o){return towerCandidate(o)||closeKaeyaTargets(o).length>0||tower&&tower.closeTargets(o,towerContext,'Amber').length>0||!!guardsAtFence(o);}
             function towerBars(o){var b=tower&&tower.bar(o);return b?[b]:[];}
             async function observeTower(){towerGroundRequested=true;try{return await observe();}finally{towerGroundRequested=false;}}
+            function cameraForFight() {
+                return {
+                    original: original, now: Date.now, checkStop: checkStop, observe: observeTower,
+                    raiseCamera: async function(view) {
+                        checkStop();
+                        ready();
+                        var at = Date.now();
+                        if (!actOneSameLiveCapture(view, lastObservation, request.session) || at < view.timestamp || at - view.timestamp > 1000 ||
+                            at - view.hud.captureStamp.capturedAt > 2000 || at + 2000 >= request.createdAt + request.deadlineMs)
+                            throw Error('The combat view changed before raising the camera');
+                        events.push({type: 'raiseViewToEnemy', frameId: view.frameId, startedAt: at, dy: -240});
+                        moveMouseBy(0, -240);
+                        await sleep(220);
+                    }
+                };
+            }
             // Check the bow stance on a fresh view without saving a PNG or running OCR.
             function readBowSight(){
                 var img=captureGameRegion();
@@ -7203,21 +7219,11 @@ function createActOneAdapter(sessionId,options) {
                         defensiveEntry=tower.defensiveEntry(acceptedFrame,initial,request,towerContext);
                     }
                     var admitted=defensiveEntry||native.worldEntry(initial,request,Date.now(),original,campEntry);
-                    if (!admitted && pack) {
-                        var centered = await native.centerEastRoadTarget(initial, request, {
-                            original: original, now: Date.now, checkStop: checkStop, observe: observeTower,
-                            raiseCamera: async function(view) {
-                                checkStop();
-                                ready();
-                                var at = Date.now();
-                                if (!actOneSameLiveCapture(view, lastObservation, request.session) || at < view.timestamp || at - view.timestamp > 1000 ||
-                                    at - view.hud.captureStamp.capturedAt > 2000 || at + 2000 >= request.createdAt + request.deadlineMs)
-                                    throw Error('The combat view changed before raising the camera');
-                                events.push({type: 'raiseViewToEnemy', frameId: view.frameId, startedAt: at, dy: -240});
-                                moveMouseBy(0, -240);
-                                await sleep(220);
-                            }
-                        });
+                    if (!defensiveEntry && pack) {
+                        var camera = cameraForFight();
+                        var centered = await native.frameHutGuards(initial, request, camera);
+                        if (!admitted && !centered)
+                            centered = await native.centerEastRoadTarget(initial, request, camera);
                         if (centered) {
                             current = centered;
                             admitted = true;

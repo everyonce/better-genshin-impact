@@ -62,7 +62,12 @@
       stamp.session !== o.session || stamp.frameId !== o.frameId || !Number.isInteger(o.frameId) ||
       mark.session !== o.session || mark.frameId !== o.frameId ||
       !Number.isInteger(stamp.capturedAt) || stamp.capturedAt !== mark.capturedAt ||
-      !atHillCamp(o.map)) return false;
+      o.map?.map !== 'Teyvat') return false;
+
+  // On the torch road he recoiled several units past his barrels
+  // on a hit. As at the hut, his level label stayed above him.
+  if (!atHillCamp(o.map) && !(b.levelBadge === mark &&
+      Math.hypot(o.map.x+1305, o.map.y-2109) <= 24)) return false;
 
   if (b.levelBadge === mark) {
    // Most distant enemies have five-pixel bars or smaller.

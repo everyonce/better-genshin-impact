@@ -1817,3 +1817,19 @@ test('an arrow hit Kaeya just as he centered the torch-road archer', async () =>
     assert.equal(await follow({mark:null}),false);
     assert.equal(await follow({hp:3700},{hp:3700}),false);
 });
+
+test('the wounded torch-road archer still shows his level', () => {
+    const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
+    const {ctx,fresh} = harness();
+    const endOfTheBar = {x:849,y:500,width:14,height:6,rectangularity:.915};
+    const here = {map:'Teyvat',x:-1316.31,y:2092,cameraAngle:68.5};
+    fresh.map = here;
+
+    const bars = fresh.hud.enemyBars = [endOfTheBar];
+    assert.equal(native.targets(fresh).length,0);
+    bars[0] = ctx.actOneLabeledHutGuard(here,fresh.hud.captureStamp,bars,[],
+        (left,top,scale) => left === 835 && top === 467 && scale === 13/12);
+    assert.deepEqual(native.targets(fresh),bars);
+    bars[0].levelBadge.capturedAt--;
+    assert.equal(native.targets(fresh).length,0);
+});

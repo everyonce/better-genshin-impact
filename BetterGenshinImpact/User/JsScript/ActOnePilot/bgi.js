@@ -2339,7 +2339,7 @@ function actOneHutBadgeReader(img, cv, dispose, scan) {
 // Often no targeting triangle or empty rail is visible. Check the
 // level badge only when we're about to lose an enemy on low HP.
 function actOneLabeledHutGuard(position, stamp, candidates, outdoor, readLabel) {
-    if (!stamp || outdoor.length > 1 || !actOneInHillClearing(position)) return null;
+    if (!stamp || outdoor.length > 1 || !(actOneInHillClearing(position) || actOneTorchClearing(position))) return null;
 
     // The archer recoils onto the rocks with a quarter of his bar
     // left. Separate the rectangular strip from his muzzle flash
@@ -7274,7 +7274,8 @@ function createActOneAdapter(sessionId,options) {
                 }
 
                 const pending = !outdoor.length || outdoor.length === 1 && outdoor[0].width < 32 && !outdoor[0].selection;
-                if (pending && candidates.length >= 1 && candidates.length <= 12 && actOneInHillClearing(position) &&
+                if (pending && candidates.length >= 1 && candidates.length <= 12 &&
+                    (actOneInHillClearing(position) || actOneTorchClearing(position)) &&
                     (groundObservation || request?.step === 'actTwoFieldCombat')) {
                     const labeled = actOneHutBadgeReader(img, OpenCvSharp.OpenCvSharp, dispose, detect =>
                         actOneLabeledHutGuard(position, stamp, candidates, outdoor, detect));

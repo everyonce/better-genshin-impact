@@ -1615,6 +1615,17 @@ def street_heading_error(origin, target, heading):
     return (heading-bearing+180) % 360 - 180
 
 
+def street_beside_kaeya(view, target):
+    """Let the walk take this turn so Kaeya can sidestep if the camera hits the awning."""
+    p = view['map']
+    if city_departure(p, target) != 'guild':
+        return False
+    angle = abs(street_heading_error(p, target, p['cameraAngle']))
+    return 90 <= angle <= 120 and any(
+        r['text'].strip() == 'Katheryne' and 1180 <= r.get('x', 0) <= 1280 and 450 <= r.get('y', 0) <= 620
+        for r in view['ocr'])
+
+
 # Native turn confirmations, indexed by the requested view.
 HEADING_LOOKS = {
     'lookTowardGuildExit': 'turnedTowardGuildExit',
@@ -3778,7 +3789,9 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             # each turn still looks toward the same committed intermediate point.
             # Use the same view when starting on foot at the teleport after an interruption.
             set_departure_view = (phase == 'navigation' and cursor == 0 and not grid_looks
-                                  and clear_route_departure(source, pilot.session, expected_uid, points[0], now_ms))
+                                  and clear_route_departure(source, pilot.session, expected_uid, points[0], now_ms)
+                                  and not (not talk_to and continuous_ground in ('world', 'park')
+                                           and street_beside_kaeya(source, points[0])))
             # A roof can enter the HUD only while moving, then disappear
             # when we stop. Change the view before repeating that same walk.
             lower_return = (phase == 'navigation' and interrupted_navigation and cursor < len(points)

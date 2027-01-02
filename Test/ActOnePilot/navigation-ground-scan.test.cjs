@@ -2430,3 +2430,48 @@ test('recognizes the EXP books when the stack count touches the name', async () 
     Object.assign(prompts[2], {text:'2Experience', x:1220});
     assert.deepEqual((await visitLoot({prompts})).presses,[]);
 });
+
+test('walk out from under the guild awning if the camera stays still after a turn', async () => {
+    const uid = '000000001';
+    const road = {"map":"Teyvat","x":-920,"y":2237};
+    const plan = {...request, expectedUid:uid, groundHandoff:'world', waypoints:[road]};
+    const counter = {"x":-914.3046875,"y":2232.767578125,"map":"Teyvat","cameraAngle":204.99998474121094};
+    const prompts = [{"text":"Katheryne","x":1211,"y":518,"width":165,"height":43},{"text":"F","x":1107.3333333333333,"y":525,"width":22,"height":25.666666666666668}];
+    let id, pos, state, atDesk;
+    function see(now) {
+        const f = frame(++id,now,pos.y,state);
+        Object.assign(f.map,pos);
+        f.ocr.push({text:uid,x:1700,y:1050});
+        if (atDesk) f.ocr.push(...prompts);
+        f.hud.interact = atDesk;
+        return f;
+    }
+    async function walk({move, scan='clear', after='clear'} = {}) {
+        id = 1; pos = counter; state = scan; atDesk = true;
+        let steps = [], turns = 0;
+        const {result} = await run(see(8000), see, {
+            stepSideways(view,side,ms,guard) {
+                guard();
+                assert.deepEqual([steps.length,side,ms],[0,'right',400]);
+                steps.push(view.frameId);
+                if (move) {
+                    atDesk = false;
+                    pos = {x:-915,y:2234.25,cameraAngle:223};
+                }
+                state = after;
+            },
+            rotate(dx,guard) {
+                guard();
+                if (++turns === 1) return; // Camera pressed against the booth.
+                assert.deepEqual(steps,[3]);
+                pos.cameraAngle = mission.bearing(pos,road);
+            },
+            forward() { Object.assign(pos,road); }
+        }, plan);
+        return [result.status,...steps];
+    }
+    assert.deepEqual(await walk({move:true}), ['arrived',3]);
+    assert.deepEqual(await walk(), ['stopped',3]);
+    assert.deepEqual(await walk({scan:'threat'}), ['stopped']);
+    assert.deepEqual(await walk({move:true,after:'threat'}), ['stopped',3]);
+});

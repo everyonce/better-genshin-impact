@@ -1491,6 +1491,56 @@ var ActOneMission = (function () {
         var waitingForLoot, lootKeyReleased;
 
 
+        // Under the awning, a turn can pin the camera between Kaeya
+        // and the counter. Step out toward the street if we have
+        // two safe views and the heading barely changed.
+        let leftCounter;
+        async function stepOutOfBooth(target) {
+            if (!turnSource || !atCityDeparture(current,target,'guild') ||
+                !atKatheryneCounter(current) || !atKatheryneCounter(turnSource) ||
+                Math.abs(lastTurnPixels) < 500) return null;
+
+            const from = current;
+            const t = from.hud.captureStamp?.capturedAt;
+            if (!(t > turnSource.hud.captureStamp?.capturedAt && turnSource.frameId < from.frameId &&
+                  measuredField(request,turnSource,t) &&
+                  turnSource.hud.health.max === from.hud.health?.max &&
+                  turnSource.hud.health.current === from.hud.health?.current &&
+                  Math.hypot(from.map.x-turnSource.map.x,from.map.y-turnSource.map.y) <= .5 &&
+                  Math.abs(signedHeading(from.map.cameraAngle - turnSource.map.cameraAngle)) <= 2))
+                return null;
+
+            const angle = waypointHeadingError(from.map,target);
+            // Keep the quicker turn when the street is still in front.
+            if (!(Math.abs(angle) >= 90 && Math.abs(angle) <= 120)) return null;
+            const side = angle < 0 ? 'right' : 'left';
+
+            function stillBesideCounter() {
+                api.checkStop();
+                roadGuard();
+                if (api.now()+7000 >= began+request.deadlineMs || !measuredField(request,current,api.now()) ||
+                    !current.hud.objectives?.every(t => typeof t === 'string' && !t.trim()))
+                    throw Error('Need a safe street before stepping away from the counter');
+            }
+
+            const start = api.now();
+            await api.stepSideways(from,side,400,stillBesideCounter);
+            const released = api.now();
+            totalInputMs += released-start;
+            await api.sleep(180);
+            current = await observe();
+            api.checkStop();
+            const next = current?.map;
+            const gap = p => Math.hypot(p.x-target.x,p.y-target.y);
+
+            leftCounter = {from:from.frameId, to:current?.frameId, side};
+            if (measuredField(request,current,api.now()) && current.frameId > from.frameId &&
+                current.hud.captureStamp.capturedAt >= released &&
+                current.hud.health.max === from.hud.health.max && current.hud.health.current === from.hud.health.current &&
+                Math.hypot(next.x-from.map.x,next.y-from.map.y) <= 4 && gap(from.map)-gap(next) >= .5) return null;
+            return 'Could not confirm the step away from Katheryne';
+        }
+
         // Resetting can turn Kaeya around to face the camera. Get
         // the new heading before choosing the next movement.
         async function lookOutFromBridge() {
@@ -1715,6 +1765,7 @@ var ActOneMission = (function () {
             if (archTrack.length) result.archTrack=archTrack;
             if (roadViews.length) result.sideSteps=roadViews;
             if (pickups?.length) result.pickups=pickups;
+            if (leftCounter) result.leftCounter=leftCounter;
             if (headingSamples.length) result.walkedHeadings=headingSamples;
             if (refreshFrames.length) result.passiveGroundRefreshFrames=refreshFrames.slice();
             if (fountainFrames.length) result.fountainRecheckFrames=fountainFrames.slice();
@@ -1764,6 +1815,9 @@ var ActOneMission = (function () {
             var turnSource=null, lastTurnPixels=0;
             var target = request.waypoints[w];
             if (useAdviser) api.setGpuAdviserWaypoint(target);
+            var leavingDesk = w === 0 && api.stepSideways && !request.talkTo &&
+                request.objective === 'Explore for Adventure Rank' && request.groundHandoff &&
+                Math.hypot(target.x+920,target.y-2237) < 1;
             var restoreHorizon=!!api.resetCamera && towardEastRoad(request,target);
             var namedFinal = typeof request.talkTo === 'string' && w === request.waypoints.length - 1;
             while (true) {
@@ -2001,6 +2055,16 @@ var ActOneMission = (function () {
                         measuring=false;
                     }
                 }
+                if (leavingDesk && !leftCounter && api.now()+7000 < began+request.deadlineMs) {
+                    try {
+                        var reason = await stepOutOfBooth(target);
+                        if (!reason && leftCounter) continue;
+                    } catch (error) {
+                        reason = await recheckWithheld(error,target);
+                        if (!reason) continue;
+                    }
+                    if (reason) return stop(reason);
+                }
                 if (restoreHorizon) {
                     restoreHorizon = false;
                     var atBridge = Math.hypot(current.map.x + 1052.1, current.map.y - 2171.9) <= 5;
@@ -2223,6 +2287,7 @@ var ActOneMission = (function () {
         if (archTrack.length) arrival.archTrack=archTrack;
         if (roadViews.length) arrival.sideSteps=roadViews;
         if (pickups?.length) arrival.pickups=pickups;
+        if (leftCounter) arrival.leftCounter=leftCounter;
         if (headingSamples.length) arrival.walkedHeadings=headingSamples;
         if (refreshFrames.length) arrival.passiveGroundRefreshFrames=refreshFrames.slice();
         if (fountainFrames.length) arrival.fountainRecheckFrames=fountainFrames.slice();

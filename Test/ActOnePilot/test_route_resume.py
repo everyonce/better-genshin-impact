@@ -1352,6 +1352,18 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         player['x'] -= 5
         self.assertIsNone(choose())
 
+    def test_walk_out_from_under_the_awning(self):
+        target = {'map': 'Teyvat', 'x': -920, 'y': 2237}
+        pose = {'x': -914.3046875, 'y': 2232.767578125, 'map': 'Teyvat', 'cameraAngle': 204.99998474121094}
+        view = dict(map=pose, ocr=[
+            {'text': 'Katheryne', 'x': 1211, 'y': 518, 'width': 165, 'height': 43},
+            {'text': 'F', 'x': 1107.3333333333333, 'y': 525, 'width': 22, 'height': 25.666666666666668},
+        ])
+        self.assertTrue(route_tool.street_beside_kaeya(view, target))
+        self.assertFalse(route_tool.street_beside_kaeya(dict(view, ocr=[]), target))
+        pose['cameraAngle'] = 163  # Still facing the desk after Katheryne spoke.
+        self.assertFalse(route_tool.street_beside_kaeya(view, target))
+
     def test_finish_turning_from_the_booth_at_sunset(self):
         target = dict(map='Teyvat', x=-920, y=2237)
         image = dict(map=dict(map='Teyvat', x=-914.13, y=2233.32),

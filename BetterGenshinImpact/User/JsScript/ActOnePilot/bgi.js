@@ -1157,12 +1157,12 @@ function actOneWarningsAgree(parts, read) {
 
 // A thin, irregular sliver can be part of an arrow. In a group we
 // still require the full chevron and agreement with another warning.
-function actOneWarningCluster(parts, grouped){
+function actOneWarningCluster(parts, grouped, minimumSize = 2){
     if(!parts.length||parts.length>6)return null;
     var x0=1920,y0=1080,x1=0,y1=0;
     for(var i=0;i<parts.length;i++){
         var p=parts[i];
-        if(![p.x,p.y,p.width,p.height].every(Number.isFinite)||p.width<2||p.height<2||
+        if(![p.x,p.y,p.width,p.height].every(Number.isFinite)||p.width<minimumSize||p.height<minimumSize||
            p.width>32||p.height>34||p.width>=3*p.height &&
            !(grouped && Number.isFinite(p.rectangularity) && p.rectangularity >= 0 && p.rectangularity < .5))return null;
         x0=Math.min(x0,p.x-p.width/2);y0=Math.min(y0,p.y-p.height/2);
@@ -1472,7 +1472,7 @@ async function actOneFaceCampEnemy(source, initial, request, api) {
 
     var deadline = request.createdAt + Math.min(request.deadlineMs ?? 6000, 6000);
     const approach = !hut && !first.sighting && request.approachShooter === true && api.atHillCamp(initial.map);
-    var view = initial, result;
+    var view = initial, result, followedSideWarning = false;
     for (var n = 0; n < 3 && sameField(view, warning); n++) {
         api.checkStop();
         api.ready();
@@ -1513,7 +1513,19 @@ async function actOneFaceCampEnemy(source, initial, request, api) {
         // part of the screen cannot justify another pan.
         if (!next || Math.abs(next.relative) >= Math.abs(warning.relative) - 4) break;
         var response = diff(warning.relative, next.relative) / change;
-        if (!(response >= .65 && response <= 1.35)) break;
+        if (!(response >= .65 && response <= 1.35)) {
+            // With the camera against the hut, the warning moved
+            // only nine degrees while the minimap heading changed
+            // by 59. We may still need to look behind Kaeya.
+            // Keep following this single warning for one more pan
+            // if it advanced and still points to the same side.
+            if (followedSideWarning || !approach || !(response > 0 && response < .65) ||
+                Math.abs(next.relative) < 80 || Math.abs(next.relative) > 125 ||
+                !api.atHillCamp(after.map) || after.hud.health.max !== 4015 ||
+                view.hud.hostileDirectionArrow?.side !== side ||
+                after.hud.hostileDirectionArrow?.side !== side) break;
+            followedSideWarning = true;
+        }
         view = after;
         warning = next;
     }
@@ -6244,7 +6256,8 @@ function createActOneAdapter(sessionId,options) {
             mask=crop.srcMat.inRange(new OpenCvSharp.OpenCvSharp.Scalar(75,75,230),new OpenCvSharp.OpenCvSharp.Scalar(110,110,255));
             var contours=mask.findContoursAsArray(OpenCvSharp.OpenCvSharp.RetrievalModes.External,OpenCvSharp.OpenCvSharp.ContourApproximationModes.ApproxSimple),candidates=[],bars=[];
             var contourCount=contours&&contours.length;
-            var thinBars;
+            var thinBars, specks;
+            const surveyingHut = groundObservation === true && actOneInHillClearing(position);
             if(groundObservation===true){
                 // ClearScript exposes native arrays as indexed objects, not necessarily JS Arrays.
                 if(contours&&contourCount===undefined)contourCount=contours.Length;
@@ -6287,6 +6300,12 @@ function createActOneAdapter(sessionId,options) {
                     bar.y >= 40 && bar.y < 270 && bar.rectangularity >= .80 &&
                     actOneTorchClearing(position)) {
                     (thinBars ??= []).push(bar);
+                } else if (surveyingHut && w <= 3 && h <= 3 && (!specks || specks.length <= 6) &&
+                    Math.abs(bar.x - 960) >= 390 && Math.abs(bar.y - 540) <= 230 &&
+                    Math.abs(Math.hypot(bar.x - 960, bar.y - 540) - 495) <= 42) {
+                    // Red from an arrow can fade to a handful of pixels on sand.
+                    // A seventh speck puts the group over the cluster limit.
+                    (specks ??= []).push(bar);
                 }
             }
             candidates.sort(function(a,b){return b.height-a.height;});
@@ -6409,6 +6428,17 @@ function createActOneAdapter(sessionId,options) {
                 // combat or doing any extra OCR.
                 if (thinBars) {
                     for (const bar of thinBars) enemyBarDiagnostic.fieldCandidates.push(bar);
+                }
+                if (!enemyBarDiagnostic.fieldCandidates.length && specks?.length >= 3) {
+                    // Recheck just this spot for the two pieces of the pink
+                    // warning. Its diamond can't qualify as an enemy bar.
+                    const center = actOneWarningCluster(specks, false, 1);
+                    const pink = center && readHostileDirection(img, center, specks, true);
+                    if (pink?.arrow && pink.diamond) {
+                        enemyBarDiagnostic.fieldCandidates.push(pink.diamond);
+                        enemyBarDiagnostic.warningFragments = specks;
+                        enemyBarDiagnostic.pinkWarning = pink.arrow;
+                    }
                 }
             }
             // Only measured ground scans and the explicit pack mission use solid-core recovery.
@@ -13603,7 +13633,7 @@ function createActOneAdapter(sessionId,options) {
                             if(groundEnemy.state==='ambiguous'&&enemyBarDiagnostic.fieldCandidates){
                                 try{
                                     var parts=enemyBarDiagnostic.fieldCandidates;
-                                    var arrow=parts.length===1&&readHostileDirection(img,parts[0]);
+                                    var arrow=parts.length===1&&(enemyBarDiagnostic.pinkWarning||readHostileDirection(img,parts[0]));
                                     if(arrow)hud.hostileDirectionArrow=arrow;
                                     else{
                                         var joined = actOneReadCampWarnings(pos, parts, (p, fragments, wide) =>

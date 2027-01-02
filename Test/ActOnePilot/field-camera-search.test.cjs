@@ -1007,3 +1007,52 @@ test('see the four-pixel bar that steps down one row by the hut', () => {
     assert.equal(measure(pixels,{map:'Teyvat',x:-1200,y:2100}),null);
     assert.equal(measure(pixels,undefined,{...candidate,height:12}),null);
 });
+
+test('keep looking left when the warning fades against the sand', async () => {
+    const {ctx} = harness(true, true);
+    // Just six red pixels in the warning. Both pink parts are
+    // visible in a small region around them on the same image.
+    const flecks = [{"x":470.5,"y":613.5,"width":1,"height":1,"rectangularity":0},{"x":472.5,"y":618.5,"width":1,"height":1,"rectangularity":0},{"x":474.5,"y":618.5,"width":1,"height":1,"rectangularity":0},{"x":479,"y":635,"width":2,"height":2,"rectangularity":0},{"x":479.5,"y":640.5,"width":1,"height":1,"rectangularity":0}];
+    const contours = [rect(21,18,16,11,75.5), rect(6,10,28,29,204.5)];
+    const center = ctx.actOneWarningCluster(flecks,false,1);
+    assert.equal(ctx.actOneWarningCluster(flecks),null);
+    assert.equal(ctx.actOneJoinedWarning(flecks,center,[contours[1]]),null);
+    assert.equal(ctx.actOneWarningCluster(flecks.concat(flecks),false,1),null);
+
+    const {arrow} = ctx.actOneJoinedWarning(flecks,center,contours);
+    assert.deepEqual([arrow.side,arrow.x,arrow.y],['left',476,626.5]);
+
+    const poses = [
+        {"frameId":6,"capturedAt":1000,"timestamp":1236,"map":{"x":-1479.45703125,"y":2202.544921875,"map":"Teyvat","cameraAngle":150.5}},
+        {"frameId":7,"capturedAt":1719,"timestamp":1956,"map":{"x":-1479.45703125,"y":2202.544921875,"map":"Teyvat","cameraAngle":150.5}},
+        {"frameId":8,"capturedAt":2276,"timestamp":2521,"map":{"x":-1479.458984375,"y":2202.544921875,"map":"Teyvat","cameraAngle":93}}
+    ];
+    const previous = {kind:arrow.kind, side:'left', x:495, y:673.5};
+    function frame({frameId,capturedAt,timestamp,map}, mark) {
+        const stamp = {session,frameId,capturedAt,source:'game-capture-start'};
+        return {session,frameId,timestamp,map,ocr:[uid],hud:{
+            world:true, groundControls:true, objectives:[], enemyBars:[],
+            health:{current:3928, max:4015}, captureStamp:stamp, hostileDirectionArrow:mark,
+            enemyBarDiagnostic:{fieldCandidates:[mark]},
+            enemyBarObservation:{...stamp, version:1, state:'ambiguous', candidateCount:1, acceptedCount:0,
+                kind:'normal-ground-enemy-observation-v1', reason:'unanchored_bar_shaped_components'}
+        }};
+    }
+
+    async function look(mark=arrow, approachShooter=true) {
+        const turns = [];
+        let current = frame(poses[1],previous);
+        const req = {session,expectedFrameId:6,createdAt:1500,approachShooter};
+        await ctx.actOneFaceCampEnemy(frame(poses[0],previous),current,req,{
+            now:() => current.timestamp, checkStop(){}, ready(){},
+            inSurveyedCamp:ctx.actOneInHillClearing, atHillCamp:ctx.actOneInHillClearing,
+            isCurrent:o => o === current, direction:(o,t) => ctx.actOneFieldArrowSide(o,req,t),
+            turn:(o,dx) => turns.push([o.frameId,dx]),
+            observe:() => current = frame(poses[2],mark)
+        });
+        return turns;
+    }
+    assert.deepEqual(await look(),[[7,-600],[8,-600]]);
+    assert.deepEqual(await look(previous),[[7,-600]]);
+    assert.deepEqual(await look(arrow,false),[[7,-600]]);
+});

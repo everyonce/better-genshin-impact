@@ -1130,7 +1130,22 @@
    // controller then turned left toward a second guard it could
    // still see. Walk toward him beside Kaeya's shoulder instead.
    let strafe;
-   if (routeApproach && api.canStrafe && dx && !inReach && atHillCamp(current.map) &&
+   // On this slope, centering the shooter can put the
+   // camera behind a tree. Keep him in view beside Kaeya.
+   if (routeApproach && api.canStrafe && dx && !inReach &&
+       current.hud.enemyBars.length === 1 && current.hud.health?.max === 4015 &&
+       inEastRoadCamp(current.map) && byTorchRoad(current.map) &&
+       bar.y >= 280 && bar.y < 500) {
+    const angle = Math.atan2(aimX(bar) - 960,730) * 180 / Math.PI;
+    if (Math.abs(angle) <= 45 && angle * dx > 0) {
+     // After undoing a blocked pan, favor a diagonal step
+     // to pass the trunk. Otherwise take the shortest path.
+     dx = 0;
+     if (Math.abs(angle) >= 22.5 || api.approachBudget?.panUndone)
+      strafe = angle < 0 ? 'VK_A' : 'VK_D';
+     lastMove = {view: current, bar, dx, strafe};
+    }
+   } else if (routeApproach && api.canStrafe && dx && !inReach && atHillCamp(current.map) &&
        current.hud.health?.max === 4015 && (marked || bar.width >= 45 && bar.width <= 90) &&
        bar.y >= 350 && bar.y < 620) {
     const angle = bearing(current, bar) - current.map.cameraAngle;
@@ -1163,7 +1178,8 @@
         Math.abs(bar.x - 960) <= 180) {
      if (hit && api.now() < hit.expires) {
       sprint = {...hit, reason:'dodge'};
-     } else if (tracked && previous.dx === 0 && bar.height <= 6 && Math.abs(bar.x - 960) <= 110 &&
+     } else if (tracked && previous.dx === 0 && bar.height <= 6 &&
+         (!strafe || atHillCamp(current.map)) && Math.abs(bar.x - 960) <= 110 &&
          forwardProgress(previous.view, current) >= 1.5 &&
          Math.hypot(current.map.x-origin.x, current.map.y-origin.y) <= 14) {
       // Two views of the same distant enemy and room for a longer

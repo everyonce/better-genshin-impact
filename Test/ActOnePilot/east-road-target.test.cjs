@@ -903,10 +903,15 @@ test('keep the guard in view beside Kaeya as he walks', async () => {
     const recorded = {"session":"mydyb4vr-vbu4w5uah8i","frameId":446,"map":{"x":-1488.171875,"y":2174.0107421875,"map":"Teyvat","cameraAngle":251.5},"hud":{"captureStamp":{"session":"mydyb4vr-vbu4w5uah8i","frameId":446,"capturedAt":1798866276733,"source":"game-capture-start"},"health":{"current":4015,"max":4015},"enemyBars":[{"x":1326.5,"y":557,"width":65,"height":4,"rectangularity":0.9765625}]}};
     Object.assign(recorded.hud,{groundControls:true, world:true, objectives:[]});
     recorded.timestamp = recorded.hud.captureStamp.capturedAt + 300;
-    async function firstStep({mirror=false, onHill=true, canStrafe=true}={}) {
+    async function firstStep({mirror=false, onHill=true, canStrafe=true, atTree=false}={}) {
         const frame = structuredClone(recorded);
         const [guard] = frame.hud.enemyBars;
         if (mirror) guard.x = 1920 - guard.x;
+        if (atTree) {
+            Object.assign(frame.map,{x:-1310.31,y:2093.22,cameraAngle:36.5});
+            Object.assign(guard,{x:330,y:311.5,width:18,height:5});
+            guard.levelBadge = {...frame.hud.captureStamp,left:314,top:277,scale:7/6};
+        }
         if (!onHill) frame.map.y += 150;
         const act = action => { throw Error(action); };
         const sequence = await native.fieldSequence(frame,{
@@ -923,6 +928,8 @@ test('keep the guard in view beside Kaeya as he walks', async () => {
     assert.equal(await firstStep({mirror:true}),'VK_A');
     assert.equal(await firstStep({onHill:false}),'turn 165');
     assert.equal(await firstStep({canStrafe:false}),'turn 165');
+    assert.equal(await firstStep({atTree:true}),'VK_A');
+    assert.equal(await firstStep({atTree:true, canStrafe:false}),'turn -200');
 });
 
 

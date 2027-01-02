@@ -2526,7 +2526,9 @@ function actOneLabeledHutGuard(position, stamp, candidates, outdoor, readLabel) 
     let scales;
     if (height <= 6 && width >= height * 2 && width >= 12) {
         // On the rocks above Kaeya the whole rail is about 71 px.
-        scales = height <= 4 ? [13/12, 1, 7/6] : [7/6, 13/12, near];
+        if (height <= 4) scales = [13/12, 1, 7/6];
+        else if (actOneTorchClearing(position)) scales = [13/12, 7/6, height === 5 ? 1 : near];
+        else scales = [7/6, 13/12, near];
     } else {
         scales = height >= 6 ? [near, 1] : [1, near];
         // We measured a 76-pixel rail as the archer sidestepped.
@@ -8557,8 +8559,11 @@ function createActOneAdapter(sessionId,options) {
                             function verify() {
                                 ready();
                                 var age = Date.now() - o?.hud?.captureStamp?.capturedAt;
-                                var onPath = sprint?.reason === 'approach' && !strafe
-                                    ? native.inSurveyedCamp(o.map) : native.atHillCamp(o.map);
+                                // Kaeya can dash straight toward the archer
+                                // or walk diagonally past his tree.
+                                const onPath = native.atHillCamp(o.map) ||
+                                    native.inSurveyedCamp(o.map) &&
+                                    (strafe && !sprint || sprint?.reason === 'approach' && !strafe);
                                 if (!actOneSameLiveCapture(o, lastObservation, request.session) ||
                                     !onPath || !eligible(o) ||
                                     !(age >= 0 && age <= 750))

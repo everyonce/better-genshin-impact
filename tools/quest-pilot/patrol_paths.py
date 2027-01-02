@@ -25,7 +25,8 @@ LAP_LENGTHS = {
     'waypoints': WAYPOINT_LENGTHS,
     'bridge': BRIDGE_LENGTHS,
     # Eight legs to the hut, eight back to town, the guild, then the walk home.
-    'hill': ([4] * 7 + [2]) * 2 + [3, 4, 1, 4],
+    # The outbound walk skips the detour to the torch. The walk back is unchanged.
+    'hill': [4] * 7 + [1] + [4] * 7 + [2] + [3, 4, 1, 4],
     'stairs': [3,2,4,4,4,3,1,1,1],
     'windmill': [3,2,4,4,4,4,4,4,3,1,1],
 }

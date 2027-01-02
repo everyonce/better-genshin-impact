@@ -310,7 +310,9 @@ Start with `mondstadt-gate-to-hill-camp.json` instead if he's already at the gat
 
 To test two whole laps, use the [unattended patrol command](#repeat-the-patrol-unattended) with `--travel hill --laps 2`. Leave out `--laps-per-load` to give each lap its own GPU session. Omit `--laps` to keep playing.
 
-The repeat patrol follows the same 72 points. It records `hillCampFrameId` in each lap's `result.json`. That's the view that proves he reached clear ground in front of the hut. Before starting another lap, he also has to cross the bridge both ways, speak with Katheryne and walk back to the departure point. If he can't verify any of those, he stops.
+The patrol follows 71 waypoints per lap. On the way out, Kaeya stays on the road past the lookout unless a fight takes him toward the torch.
+
+The controller records `hillCampFrameId` in each lap's `result.json`. That's the view that proves he reached clear ground in front of the hut. Before starting another lap, he also has to cross the bridge both ways, speak with Katheryne and walk back to the departure point. If he can't verify any of those, he stops.
 
 ## Update idle pilot scripts
 

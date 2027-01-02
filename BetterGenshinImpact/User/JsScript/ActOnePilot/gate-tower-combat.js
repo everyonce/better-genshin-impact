@@ -214,7 +214,9 @@
  function guardJoined(anchor,o,api){
   if(!api.aimed||!base(o,api)||!party(o,'Amber',true)||!samePose(anchor,o))return false;
   const bars=o.hud.enemyBars;
-  if(!Array.isArray(bars)||bars.length<2||bars.length>4||!scan(o,'threat',bars.length))return false;
+  if(!Array.isArray(bars)||bars.length<2||bars.length>4)return false;
+  if(scan(anchor,'threat',1)&&intact(bar(anchor))&&readGuards(o,api,true))return true;
+  if(!scan(o,'threat',bars.length))return false;
   const platform=bars.filter(b=>platformGuard(o,b));
   return platform.length===1&&associated(bar(anchor),platform[0],40)&&bars.every(b=>b===platform[0]||
    intact(b)&&b.y>=360&&b.y<=640&&b.x>=320&&b.x<=1500&&b.width>=50&&b.width<=120&&b.height>=3&&b.height<=12);
@@ -253,6 +255,11 @@
  // Which guard is rushing Kaeya? Keep the possible attacker at the
  // fence in the count and hold all inputs while his warning is visible.
  function guardsAtFence(o,api){
+  return readGuards(o,api,false);
+ }
+ // Amber only needs to know when to give up her shot. As the club
+ // wielders close in, Genshin can stop drawing the archer's bar.
+ function readGuards(o,api,amber){
   if(!api.aimed||!o||!o.hud)return null;
   const {enemyBars:bars,enemyBarDiagnostic:d}=o.hud;
   const raw=d&&d.fieldCandidates;
@@ -260,7 +267,7 @@
      !Array.isArray(raw)||raw.length<bars.length||raw.length>8||
      !scan(o,'threat',bars.length,raw.length)||!firingLane(o.map,5.5)||
      o.hud.interact||o.hud.hostileDirectionArrow||o.hud.aerialBossVisible||
-     !base(o,api,.85,5.5)||!party(o,'Kaeya'))return null;
+     !base(o,api,.85,5.5)||!party(o,amber?'Amber':'Kaeya',amber))return null;
 
   // Unambiguous native detections, each backed by its own contour.
   const used=new Set(),guards=[];
@@ -279,7 +286,9 @@
     guards.push(bar);
    }else return null;
   }
-  if(!archer)return null;
+  if(amber){
+   if(archer||guards.length<2)return null;
+  }else if(!archer)return null;
 
   // A third guard can appear over the fence before his whole bar is on
   // screen. Count him as a possible attacker, but let Kaeya face one of
@@ -300,6 +309,7 @@
    }
   }
   if(warning&&attackers===guards.length)return null;
+  if(amber&&(warning||attackers>3))return null;
   return {guards,attackers,warning};
  }
  function roadMelee(o){

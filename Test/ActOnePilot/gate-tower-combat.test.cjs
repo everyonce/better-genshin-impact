@@ -76,6 +76,37 @@ test('a guard joins while Amber is being selected',async()=>{
  assert.equal(receipt.turns[0].closeWitnessFrameId,52);
 });
 
+test('three guards rush Amber and the game stops drawing the archer’s bar',async()=>{
+ // Positions and bar sizes from the first fight after the reboot. The
+ // third club wielder is still at the left edge of the view.
+ const bars=[
+  {x:684,y:464,width:64,height:5,rectangularity:.98},
+  {x:835,y:492,width:78,height:6,rectangularity:.89}
+ ];
+ const third={x:321,y:419,width:72,height:4,rectangularity:.98};
+ async function rush(extra){
+  const frames=structuredClone(guards);
+  for(const f of frames){
+   if(f.frameId<45||f.frameId>49)continue;
+   const h=f.hud,raw=[...bars,third,...extra];
+   h.enemyBars=bars;
+   Object.assign(h.enemyBarDiagnostic,{fieldCandidates:raw,solidCores:[]});
+   Object.assign(h.enemyBarObservation,{candidateCount:raw.length,acceptedCount:2});
+  }
+  return approachGuards(43,frames);
+ }
+
+ const {receipt,inputs}=await rush([]);
+ assert.deepEqual(inputs,[['VK_2',44],['VK_3',46],['sword',53,0]]);
+ assert.equal(receipt.guardHandoff.rushFrameId,45);
+
+ // Still put the bow away if there could be a fourth attacker. Don't
+ // let Kaeya start melee until the scene is understood.
+ const fourth=await rush([{...third,x:110}]);
+ assert(!fourth.receipt.guardHandoff);
+ assert(!fourth.inputs.some(([key])=>key==='sword'));
+});
+
 test('when another guard rushes in after melee, Kaeya takes the unused bow turn',async()=>{
  // Add one close guard immediately before the recorded rush.
  const initial=structuredClone(guards.find(f=>f.frameId===43));

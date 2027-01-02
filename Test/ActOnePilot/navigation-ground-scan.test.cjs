@@ -31,6 +31,33 @@ async function run(first, next, extensions = {}, plan = request) {
     return {result, moves};
 }
 
+test('finish the stride on a straight road', async () => {
+    const uid = '000000001';
+    const point = {map:'Teyvat', x:-1197.5, y:2067.5};
+    const farther = {...point, x:-1238};
+    const corner = {...point, y:2052};
+    const end = Error('measured first step');
+
+    async function stride(waypoints, shorten=false) {
+        let advised, pressed;
+        const o = frame(1, 8000, 2067.5, 'clear');
+        Object.assign(o.map, {x: point.x + 2.5, cameraAngle:0});
+        o.ocr.push({text:uid, x:1710, y:1050});
+        const plan = {...request, expectedUid:uid, groundHandoff:'world', waypoints};
+        await assert.rejects(run(o, () => o, {
+            gpuAdviserUid:uid, gpuAdviserStopped(){}, setGpuAdviserWaypoint(){},
+            gpuAdvisedForwardMs(_,__,ms) { advised = ms; return shorten ? 100 : ms; },
+            forward(ms) { pressed = ms; throw end; }
+        }, plan), e => e === end);
+        return [advised, pressed];
+    }
+
+    assert.deepEqual(await stride([point]), [125,125]);
+    assert.deepEqual(await stride([point,corner]), [100,100]);
+    assert.deepEqual(await stride([point,farther]), [250,250]);
+    assert.deepEqual(await stride([point,farther],true), [250,100]);
+});
+
 test('measured walking sensitivity avoids a second turn on a slow camera', async () => {
     const uid = '000000001';
     const plan = {...request, expectedUid:uid, groundHandoff:'world'};

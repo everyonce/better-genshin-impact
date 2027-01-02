@@ -1224,6 +1224,16 @@ var ActOneMission = (function () {
         }
         return result;
     }
+
+    // On a straight walk we often stopped a fraction of a unit short
+    // of the circle. Aim one unit inside it. Keep the original arrival
+    // check, walk speed estimate and 800 ms cap.
+    function roomForStride(position, target, next) {
+        return next && Math.hypot(next.x-target.x,next.y-target.y) >= 12 &&
+            Math.abs(waypointHeadingError(position,target)) <= 6 &&
+            Math.abs(signedHeading(position.cameraAngle-bearing(target,next))) <= 25;
+    }
+
     function travelHoldMs(objective, distance, arrivalRadius, remaining) {
         if (!['Go to the exam point', 'Explore for Adventure Rank'].includes(objective)) return null;
         if (![distance, arrivalRadius, remaining].every(Number.isFinite) || distance <= arrivalRadius || remaining <= 0) return 0;
@@ -2311,6 +2321,14 @@ var ActOneMission = (function () {
                     !current.hud.choice && !current.hud.dialogueReady && !current.hud.tutorialStep && !current.hud.auto &&
                     !current.hud.bigMap && !current.hud.journal && !namedFinal && !markerApproach &&
                     namedDialogueAccount(current,api.gpuAdviserUid) && groundScanStopReason(current,api.now())===null) {
+                    const next = request.waypoints[w+1];
+                    if (held < 800 && next && !guide && !street && arrivalRadius === 2 &&
+                        !request.fightOnContact && !request.collectLoot && !request.talkTo &&
+                        roomForStride(current.map, target, next)) {
+                        held = travelHoldMs(request.objective, distance, arrivalRadius - 1,
+                            request.deadlineMs - (api.now() - began));
+                        if (!held) return stop('Navigation deadline reached');
+                    }
                     stream={frame:current,target:target,nativeMs:held,routeDeadline:began+request.deadlineMs};
                     // Start each pair of steps from a settled observation.
                     stream.onOpenBridge=api.overlapBridgeReads===true&&held===800&&distance>=20&&

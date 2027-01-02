@@ -170,18 +170,36 @@ class PatrolTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             launcher.verify_split_routes(dict(config, allowDialogue=False))
 
-    def play(self, *options, park=False, cleanup_failed=False, interrupt_pairs=(), collect_modes=None, routes=None, first_game=None):
+    def play(self, *options, park=False, cleanup_failed=False, interrupt_pairs=(), collect_modes=None,
+             routes=None, first_game=None, hurt=False):
         """Give each invocation a new session and require the second one to pin the previous game."""
         expected_game = first_game
 
-        def run(args, expected_owner, dependencies):
+        rested = False
+
+        def run(args, expected_owner, dependencies, **pins):
+            nonlocal rested, expected_game
+            if args.route[0].name == 'mondstadt-rest-at-starfell.json':
+                self.assertTrue(hurt)
+                self.assertFalse(rested)
+                self.assertEqual(pins['expected_game'], expected_game)
+                self.assertEqual(expected_owner, self.owner)
+                self.assertTrue(args.continuous and args.gpu_adviser)
+                directory = args.progress.with_suffix('.rdp')
+                directory.mkdir(parents=True)
+                launcher.save(directory/'worker-result.json', {})
+                rested = True
+                routes.append('starfell')
+                return dict(exitCode=0)
+
             if collect_modes is not None:
                 live = launcher.read(self.output/'status.json')
                 collect_modes.append((live.get('bridgeReads'), args.overlap_bridge_reads,
                                       args.observe_forward_advice, args.measure_moving_frames))
             """Write results like the real RDP worker."""
-            nonlocal expected_game
             self.assertEqual(args.patrol_game, expected_game)
+            if rested:
+                self.assertEqual(launcher.read(args.route[0])['teleportTo'],'mondstadt-gate')
             self.assertEqual(expected_owner, self.owner)
             expected_game = dict(processId=200)
             directory = args.progress.with_suffix('.rdp')
@@ -189,7 +207,9 @@ class PatrolTests(unittest.TestCase):
             session = directory.parent.name
             paths = getattr(args, 'patrol_paths', None) or [args.patrol_path] * args.patrol_laps
             state = dict(game=expected_game, session=session, status='arrived',
-                         completedLaps=[dict(session=session, defeat=None, path=path) for path in paths],
+                         completedLaps=[dict(session=session, defeat=None, path=path,
+                                             finalHealth=dict(max=4015,current=3537 if hurt and not rested else 4015))
+                                        for path in paths],
                          ownerAfter=dict(scriptSession=session), pilotRetired=True,
                          leaseRemoved=True, groupRemoved=True,
                          cleanupErrors=['failed'] if cleanup_failed else [])
@@ -219,6 +239,35 @@ class PatrolTests(unittest.TestCase):
             else:
                 code = patrol.play(args)
         return calls.call_count, code, launcher.read(self.output/'status.json')
+
+    def test_rest_when_kaeya_returns_injured(self):
+        """Count only the two walks. Start the second one from the statue."""
+        routes = []
+        with patch.object(patrol, 'confirmed_rest') as healed, patch.object(patrol,'stopped_cleanly',return_value=True):
+            calls,code,status = self.play('--travel','hill','--rest-at-starfell','--walk-from-gate',
+                                          '--laps','2',routes=routes,hurt=True)
+        self.assertEqual(code, 0, status.get('error'))
+        self.assertEqual((calls, status['verifiedLaps'], status['rests']), (3, 2, 1))
+        self.assertEqual(routes, ['hill','starfell','hill'])
+        healed.assert_called_once()
+
+    def test_no_rest_at_full_health(self):
+        """Go straight on to the next lap if Kaeya is healthy."""
+        routes = []
+        calls,code,status = self.play('--travel','hill','--rest-at-starfell','--laps','2',routes=routes)
+        self.assertEqual(code, 0, status.get('error'))
+        self.assertEqual((calls,routes),(2,['hill','hill']))
+
+    def test_stay_at_the_statue_if_health_is_unverified(self):
+        """Even a zero exit code can't replace the game's full-health reading."""
+        routes = []
+        with patch.object(patrol,'stopped_cleanly',return_value=True):
+            calls,code,status = self.play('--travel','hill','--rest-at-starfell',
+                                          '--laps','2',routes=routes,hurt=True)
+        self.assertEqual((calls,code),(2,2))
+        self.assertEqual(routes,['hill','starfell'])
+        self.assertEqual(status['verifiedLaps'],1)
+        self.assertNotIn('rests',status)
 
     def test_resume_walking_after_a_successful_detour(self):
         routes = []

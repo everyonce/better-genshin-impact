@@ -51,6 +51,8 @@ def parse_args(argv=None):
     parser.add_argument('--node', type=Path)
     parser.add_argument('--process-id', type=int)
     parser.add_argument('--walk-from-gate', action='store_true', help='Require a measured start at the gate.')
+    parser.add_argument('--rest-at-starfell', action='store_true',
+                        help='Visit the lake statue between batches if Kaeya returns to the gate below 95% health.')
     parser.add_argument('--keep-session-private', action='store_true',
                         help='Also lock the physical console during patrol. By default, only RDP is kept minimized.')
     parser.add_argument('--settled-receipts', action='store_true',
@@ -159,6 +161,41 @@ def batch_args(args, output, progress, game, laps, *, after_return=False, return
     batch.gpu_runtime = getattr(args, 'gpu_runtime', None)
     batch.process_id, batch.node = args.process_id, args.node
     return batch
+
+
+def trip_to_starfell(args, output, progress):
+    """Use the surveyed walk to the statue in the next worker."""
+    route = Path(__file__).with_name('routes') / 'mondstadt-rest-at-starfell.json'
+    visit = launcher.parse_args([
+        '--route', str(route), '--continuous', '--gpu-adviser', '--allow-dialogue', '--allow-field-combat',
+        '--expected-uid', args.expected_uid, '--progress', str(progress), '--stop-file', str(output/'STOP')])
+    visit.process_id, visit.node, visit.gpu_runtime = args.process_id, args.node, args.gpu_runtime
+    visit.camera_pixels_per_degree = args.camera_pixels_per_degree
+    visit.settled_receipts = args.settled_receipts
+    return visit
+
+
+def confirmed_rest(worker, game, progress, pilot, uid, route_cli):
+    """Require a verified return to full health in this game before resuming the hill route."""
+    retired(worker)
+    require(worker['game'] == game and worker['status'] == 'arrived'
+            and worker['gpuAdviser']['status'] == 'verified' and stopped_cleanly(worker),
+            'Healing trip did not finish cleanly.')
+    leg, = worker['legs']
+    require(leg['status'] == 'arrived' and Path(leg['progress']) == progress, 'Check the Starfell worker report.')
+    session = worker['session']
+    data = launcher.read(progress)
+    last = data['records'][-1]
+
+    def image(n):
+        return launcher.read(launcher.FILE_PROTOCOL.observation_path(pilot, session, n))
+
+    require(data['status'] == 'arrived' and data['pending'] is None
+            and data['session'] == last['request']['session'] == session
+            and data['expectedUid'] == last['request']['expectedUid'] == uid
+            and last['receipt']['details']['result']['pauseVerified'] is True
+            and route_cli.confirmed_lake_blessing(last, image),
+            'Kaeya needs to be safely paused at full health after visiting the statue.')
 
 
 def next_batch(args, output, progress, game, completed, recovering, travel):
@@ -411,6 +448,7 @@ def play(args, *, expected_owner=None, expected_game=None):
 
     travel = CYCLES.get(args.travel, (args.travel,))[0]
     game, number, recovering = None, 0, False
+    rest, from_statue = False, False
     next_detour_batches, remaining_detour_batches = 1, 0
     publish('starting')
     try:
@@ -423,7 +461,22 @@ def play(args, *, expected_owner=None, expected_game=None):
             require(all(shutil.disk_usage(p).free > patrol_paths.FREE_SPACE for p in (output,pilot)),
                     'Less than 4 GiB free. Stay at the current boundary.')
             progress = output/f'batch-{number:06d}'/'route.json'
-            batch = next_batch(args, output, progress, game, status['verifiedLaps'], recovering, travel)
+            if rest:
+                # The same STOP, desktop and game checks apply to a rest
+                # stop. Record the trip separately from completed laps.
+                visit = trip_to_starfell(args, output, progress)
+                directory = progress.with_suffix('.rdp')
+                publish('running', batch=number, travel='starfell', runDirectory=str(directory), live={})
+                with monitor(rdp, owner, output, directory, args.keep_session_private, status, pilot):
+                    result = launcher.run(visit, expected_owner=owner, expected_game=game, dependencies=deps)
+                require(result['exitCode'] == 0, 'Starfell visit interrupted. ' + (result.get('error') or ''))
+                confirmed_rest(launcher.read(directory/'worker-result.json'), game, progress, pilot, args.expected_uid, deps[2])
+                publish('leaving-starfell', rests=status.get('rests',0)+1)
+                rest, from_statue = False, True
+                continue
+
+            batch = next_batch(args, output, progress, game, status['verifiedLaps'], recovering or from_statue, travel)
+            from_statue = False
             comparison = {}
             if getattr(args, 'compare_bridge_reads', False):
                 # One adviser is loaded per batch. Register its timing mode at startup and keep
@@ -492,6 +545,12 @@ def play(args, *, expected_owner=None, expected_game=None):
             recovering = False
             retired(worker)
             game = worker['game']
+            if args.rest_at_starfell and laps:
+                hp = laps[-1]['finalHealth']
+                rest = hp['max'] == 4015 and hp['current'] < .95 * hp['max']
+                if rest:
+                    require(stopped_cleanly(worker), 'Pilot did not settle before the planned rest.')
+
             if detour:
                 args.travel = travel = 'hill'
             elif args.retry_bridge:

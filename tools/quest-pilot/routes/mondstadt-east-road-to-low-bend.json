@@ -19,7 +19,7 @@
     },
     {
       "map": "Teyvat",
-      "x": -1144.5,
+      "x": -1147.5,
       "y": 2123.5
     },
     {
@@ -29,8 +29,8 @@
     },
     {
       "map": "Teyvat",
-      "x": -1165,
-      "y": 2087.5
+      "x": -1169,
+      "y": 2088.5
     },
     {
       "map": "Teyvat",
@@ -43,5 +43,5 @@
       "y": 2067.5
     }
   ],
-  "provenance": "Follow the road downhill to the low bend. Waypoints follow the road on BetterGI’s Mondstadt terrain map."
+  "provenance": "Follow the road downhill to the low bend. Waypoints follow the road on BetterGI’s Mondstadt terrain map. Stay on the road side of the hedge where Godwin walks."
 }

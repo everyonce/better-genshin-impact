@@ -1868,6 +1868,114 @@ function actOneDendroOverBar(img, cv, dispose, tip, stamp) {
 // At six pixels per sample the briars are still sharp enough to aim
 // at. Check both sides because the chest looks quite different when
 // Kaeya turns around on the ledge.
+// Track the actual vine Amber has in her sights. Her bow swivels
+// around her shoulder, so the example of the whole lid stops matching
+// even when she is looking straight at the vines.
+function actOneFollowVine(before, after, target, fresh, cv, dispose) {
+    const px = 4;
+    if (!(target?.quality >= .85 && fresh?.quality >= .70)) return fresh;
+    if (Math.hypot(fresh.x-target.x,fresh.y-target.y) > 320) return fresh;
+
+    // Match patches in both directions so a bright particle from
+    // Amber's charging arrow can't pull the aim off the vine.
+    const min = host.newVar(cv.Point), max = host.newVar(cv.Point);
+    function patch(from, to, x, y, dx, dy) {
+        const r = 10, search = 12;
+        const l = Math.round(x+dx) - r - search, t = Math.round(y+dy) - r - search;
+        const size = 2 * (r+search) + 1;
+        if (x < r || y < r || x+r >= from.cols || y+r >= from.rows ||
+            l < 0 || t < 0 || l+size > to.cols || t+size > to.rows) return;
+
+        const mats = [];
+        function keep(mat) { mats.push(mat); return mat; }
+        try {
+            const chip = keep(from.subMat(new cv.Rect(x-r,y-r,2*r+1,2*r+1)));
+            const area = keep(to.subMat(new cv.Rect(l,t,size,size)));
+            // Ignore blank sky, glare and untextured surfaces.
+            const texture = keep(chip.matchTemplate(chip,cv.TemplateMatchModes.CCoeff,null));
+            const pixels = chip.rows * chip.cols;
+            if (texture.mean().val0 / pixels < 6**2) return;
+            const match = keep(area.matchTemplate(chip,cv.TemplateMatchModes.CCoeffNormed,null));
+            match.minMaxLoc(min.out,max.out);
+            const {x:i,y:j} = max.value;
+            const score = keep(match.subMat(new cv.Rect(i,j,1,1))).mean().val0;
+            if (score >= .85) return {score,x:l+i+r,y:t+j+r};
+        } finally { mats.reverse().forEach(dispose); }
+    }
+
+    const dx = (fresh.x-target.x)/px, dy = (fresh.y-target.y)/px;
+    const patches = [];
+    // Sparks and the reticle often cover the upper half
+    // of this view. Match details below the aim point.
+    for (const u of [-60,0,60,120]) {
+        for (const v of [80,140]) {
+            const x = Math.round((target.x + u * target.scale)/px);
+            const y = Math.round((target.y + (v - u*.31) * target.scale)/px);
+            const there = patch(before,after,x,y,dx,dy);
+            if (!there) continue;
+            const back = patch(after,before,there.x,there.y,-dx,-dy);
+            if (back && Math.hypot(back.x-x,back.y-y) <= 1)
+                patches.push({x:there.x-x, y:there.y-y, strength:Math.min(there.score,back.score)});
+        }
+    }
+
+    if (patches.length < 5) return fresh;
+    const median = (points,which) => points.map(p=>p[which]).sort((a,b)=>a-b)[points.length>>1];
+    const x = median(patches,'x'), y = median(patches,'y');
+    const agree = patches.filter(p => Math.hypot(p.x-x,p.y-y) <= 2);
+    if (agree.length < 5 || Math.hypot(x-dx,y-dy) > 10) return fresh;
+
+    return {
+        ...fresh, quality:Math.min(target.quality, median(agree,'strength')),
+        x:target.x + median(agree,'x')*px, y:target.y + median(agree,'y')*px,
+        matchingParts:agree.length
+    };
+}
+
+function actOneVineView(img, cv, dispose) {
+    const small = img.srcMat.resize(new cv.Size(480,270),0,0,cv.InterpolationFlags.Area);
+    try { return small.cvtColor(cv.ColorConversionCodes.BGR2GRAY,0); }
+    finally { dispose(small); }
+}
+
+function actOneWatchVines(cv,dispose) {
+    let previous;
+
+    function close() {
+        if (previous) {
+            dispose(previous.eye);
+            previous = null;
+        }
+    }
+
+    function read(img,track,inSight,capturedAt) {
+        let found = actOneFindBriars(img,cv,dispose,track,inSight);
+        let eye;
+        try {
+            const last = previous;
+            if (inSight && found.quality >= .70 && Number.isInteger(capturedAt)) {
+                eye = actOneVineView(img,cv,dispose);
+                if (last && found.quality < .85 &&
+                    capturedAt > last.at && capturedAt-last.at <= 1250 &&
+                    track && track.x === last.found.x && track.y === last.found.y) {
+                    found = actOneFollowVine(last.eye,eye,last.found,found,cv,dispose);
+                }
+            }
+
+            close();
+            if (eye && found.quality >= .85) {
+                previous = {eye, found, at:capturedAt};
+                eye = null;
+            }
+            return found;
+        } finally {
+            if (eye) dispose(eye);
+        }
+    }
+
+    return {read,close};
+}
+
 function actOneFindBriars(img, cv, dispose, track, throughBow = false) {
     // The bow magnifies the top of the chest until the
     // lower vine is out of view. Track the crown at half resolution.
@@ -7664,42 +7772,45 @@ function createActOneAdapter(sessionId,options) {
             moveMouseBy(dx,0);await sleep(250);var after=await observe();
             return {status:'completed',turnSent:true,side:side,dx:dx,frameId:after.frameId};
         },
-        burnThorns: function(initial, observe, deadline, rightAccount, roadClear) {
+        burnThorns: async function(initial, observe, deadline, rightAccount, roadClear) {
             const party = eval(file.readTextSync('gate-tower-combat.js')+'\nGateTowerCombat;');
             const amber = eval(file.readTextSync('amber-at-windrise.js')+'\nAmberAtWindrise;');
 
-            return amber.burn(initial, party, deadline, {
-                session:request.session, now:Date.now, sleep, rightAccount, roadClear,
-                checkStop() { checkStop(); ready(); },
+            const watcher = actOneWatchVines(OpenCvSharp.OpenCvSharp,dispose);
+            try {
+                return await amber.burn(initial, party, deadline, {
+                    session:request.session, now:Date.now, sleep, rightAccount, roadClear,
+                    checkStop() { checkStop(); ready(); },
 
-                async observe(track) {
-                    atBriars = {track};
-                    try { return await observe(); }
-                    finally { atBriars = null; }
-                },
+                    async observe(track) {
+                        atBriars = {track, watcher};
+                        try { return await observe(); }
+                        finally { atBriars = null; }
+                    },
 
-                sight(track) {
-                    const img = captureGameRegion();
-                    try {
-                        return {
-                            sight: questFrames.isBowSightVisible(img.srcMat),
-                            bars: bowAimBars(img,true),
-                            spot: actOneFindBriars(img, OpenCvSharp.OpenCvSharp, dispose, track, true)
-                        };
-                    } finally { dispose(img); }
-                },
+                    sight(track) {
+                        const before = Date.now(), img = captureGameRegion();
+                        try {
+                            return {
+                                sight: questFrames.isBowSightVisible(img.srcMat),
+                                bars: bowAimBars(img,true),
+                                spot: watcher.read(img,track,true,before)
+                            };
+                        } finally { dispose(img); }
+                    },
 
-                look(delta, frame, guard) {
-                    guard();
-                    events.push({type:'aimAtBriars', dx:delta.x, dy:delta.y,
-                        frameId:frame.frameId, startedAt:Date.now()});
-                    moveMouseBy(delta.x,delta.y);
-                },
+                    look(delta, frame, guard) {
+                        guard();
+                        events.push({type:'aimAtBriars', dx:delta.x, dy:delta.y,
+                            frameId:frame.frameId, startedAt:Date.now()});
+                        moveMouseBy(delta.x,delta.y);
+                    },
 
-                press(key, frame, guard) {
-                    return boundedKey(key,60,frame.frameId,guard);
-                }
-            });
+                    press(key, frame, guard) {
+                        return boundedKey(key,60,frame.frameId,guard);
+                    }
+                });
+            } finally { watcher.close(); }
         },
         runActTwoNativeCombat: async function(initial,observe,walkable){
             var gate=eval(file.readTextSync('world-inventory.js')+'\nactOneWorldInventoryClosePermission;');
@@ -14153,7 +14264,7 @@ function createActOneAdapter(sessionId,options) {
                         hud.sight = questFrames.isBowSightVisible(img.srcMat);
                         if (hud.sight) hud.bowAimBars = bowAimBars(img,true);
                     }
-                    hud.briars = actOneFindBriars(img,cv,dispose,atBriars.track,hud.sight);
+                    hud.briars = atBriars.watcher.read(img, atBriars.track, hud.sight, t0);
                     if (hud.health?.max === 4015 && hud.briars.quality >= .85)
                         hud.amberFit = actOneAmberCanFight(img,cv,dispose);
                 }

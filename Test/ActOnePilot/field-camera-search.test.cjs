@@ -1529,3 +1529,34 @@ test('wait for the fire to go out when Kaeya is standing away from it', () => {
         {x:960}, {y:770}, {width:20,height:4,rectangularity:.97}
     ]) assert.equal(canWait([{...flecks[0], ...change}, ...flecks.slice(1)]),false);
 });
+
+
+test('follow a vine that was visible when Amber raised her bow', () => {
+    const camera = vm.createContext({});
+    vm.runInContext(script,camera);
+
+    const before = {x:960,y:646,quality:.94};
+    const weak = {x:936,y:550,quality:.76};
+    const after = {x:936,y:562,quality:.93};
+
+    const pixels = new Set();
+    camera.actOneVineView = () => {
+        const chip = {};
+        pixels.add(chip);
+        return chip;
+    };
+    camera.actOneFindBriars = image => image;
+    camera.actOneFollowVine = () => after;
+
+    for (const [delay,track,inSight,expected] of [
+        [400, before, true, after], [1400, before, true, weak],
+        [400, null, true, weak], [400, before, false, weak],
+        [0, before, true, weak]
+    ]) {
+        const watcher = camera.actOneWatchVines(null, mat => assert.ok(pixels.delete(mat)));
+        assert.equal(watcher.read(before,null,true,2000),before);
+        assert.equal(watcher.read(weak,track,inSight,2000+delay),expected);
+        watcher.close();
+        assert.equal(pixels.size,0);
+    }
+});

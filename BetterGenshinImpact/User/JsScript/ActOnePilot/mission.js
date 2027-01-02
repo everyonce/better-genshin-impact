@@ -1282,6 +1282,13 @@ var ActOneMission = (function () {
     }
     // Kaeya can catch this rock on the way back from the hut. The driver
     // must match it in a fresh capture before letting go here.
+    // Kaeya can catch his feet on this notch on the way down from the hut.
+    function atHutNotch(o) {
+        const p = o?.map;
+        return p?.map === 'Teyvat' && Math.hypot(p.x + 1493.32, p.y - 2161.59) <= 1 &&
+            Number.isFinite(p.cameraAngle) && Math.abs(p.cameraAngle - 93) <= 6;
+    }
+
     function atHillLedge(o) {
         const p = o?.map;
         return p?.map === 'Teyvat' && Math.hypot(p.x + 1484.09, p.y - 2114.08) <= 1 &&
@@ -1292,7 +1299,7 @@ var ActOneMission = (function () {
         var h=o&&o.hud,m=o&&o.map,hp=h&&h.health;
         if(!o||o.session!==session||!Number.isInteger(o.frameId)||!Number.isFinite(o.timestamp)||
             now<o.timestamp||now-o.timestamp>1000||o.fastSample||o.mapPositionInherited||
-            !m||m.map!=='Teyvat'||!(atHillLedge(o)||guildRailLandmark(o)||Math.hypot(m.x+836.08,m.y-2198.67)<=1.5)||
+            !m||m.map!=='Teyvat'||!(atHillLedge(o)||atHutNotch(o)||guildRailLandmark(o)||Math.hypot(m.x+836.08,m.y-2198.67)<=1.5)||
             !h||h.world!==true||h.climbing!==true||h.groundControls!==false||
             h.auto||h.journal||h.bigMap||h.dialogueReady||h.choice||h.tutorialStep||h.interact||
             h.loading||h.unknownHud||h.swimming||h.lowHealth||!hp||hp.max!==4015||
@@ -4158,6 +4165,7 @@ var ActOneMission = (function () {
             let landmark = null;
             if (guildRailLandmark(entry)) landmark = 'Marjorie';
             else if (atHillLedge(entry)) landmark = 'hillLedge';
+            else if (atHutNotch(entry)) landmark = 'hutNotch';
             await api.releaseCityStair(entry,requireStairSource,landmark);
             // Observe the landing without steering. A second X could detach on a different surface.
             for(var sample=0;sample<4;sample++){

@@ -64,22 +64,27 @@ test('stale, misplaced, contradictory, or visually unsupported sources consume n
     await assert.rejects(reject.result);assert.deepEqual(reject.calls,[]);
 });
 
-test('confirm the rock beside the hut before dismounting', async () => {
-    const onWall = climb();
-    Object.assign(onWall.map, {x: -1484.09, y: 2114.08, cameraAngle: 19});
-    const landed = {...onWall, hud: {...onWall.hud, climbing: false, groundControls: true}};
-    const attempt = (visible = true) => run(onWall, landed, visible, 'hillLedge');
+for (const [name, x, y, cameraAngle] of [
+    ['hillLedge', -1484.09, 2114.08, 19],
+    ['hutNotch', -1493.32, 2161.59, 90.5]
+]) {
+    test('confirm the ' + name + ' before dismounting', async () => {
+        const onWall = climb();
+        Object.assign(onWall.map, {x, y, cameraAngle});
+        const landed = {...onWall, hud: {...onWall.hud, climbing: false, groundControls: true}};
+        const attempt = (visible = true) => run(onWall, landed, visible, name);
 
-    const ok = attempt();
-    assert.deepEqual((await ok.result).groundedFrames, [164, 165]);
-    assert.deepEqual(ok.calls, ['X']);
+        const ok = attempt();
+        assert.deepEqual((await ok.result).groundedFrames, [164, 165]);
+        assert.deepEqual(ok.calls, ['X']);
 
-    const missing = attempt(false);
-    await assert.rejects(missing.result);
-    assert.deepEqual(missing.calls, []);
+        const missing = attempt(false);
+        await assert.rejects(missing.result);
+        assert.deepEqual(missing.calls, []);
 
-    onWall.map.cameraAngle += 15;
-    const turned = attempt();
-    await assert.rejects(turned.result);
-    assert.deepEqual(turned.calls, []);
-});
+        onWall.map.cameraAngle += 15;
+        const turned = attempt();
+        await assert.rejects(turned.result);
+        assert.deepEqual(turned.calls, []);
+    });
+}

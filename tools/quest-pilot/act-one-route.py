@@ -2649,6 +2649,15 @@ def guild_rail_landmark(source):
                     for r in source.get('ocr', [])) == 1)
 
 
+def at_hut_notch(source):
+    """The notch in the rock at the tree. Require a live match on the landing too."""
+    pos = source.get('map') or {}
+    return (pos.get('map') == 'Teyvat'
+            and all(type(pos.get(k)) in (int, float) for k in ('x', 'y', 'cameraAngle'))
+            and math.hypot(pos['x'] + 1493.32, pos['y'] - 2161.59) <= 1
+            and abs(pos['cameraAngle'] - 93) <= 6)
+
+
 def at_hill_ledge(source):
     """The low rock beside the path home. BetterGI verifies it again before dismounting."""
     pos = source.get('map') or {}
@@ -2665,7 +2674,7 @@ def low_wall_climb(source, session, expected_uid):
     if (source.get('session') != session or expected_uid != '693306810'
             or not source_account_matches(source, expected_uid) or source.get('fastSample') or source.get('mapPositionInherited')
             or position.get('map') != 'Teyvat' or any(type(position.get(k)) not in (int, float) for k in ('x', 'y'))
-            or not (at_hill_ledge(source) or guild_rail_landmark(source)
+            or not (at_hut_notch(source) or at_hill_ledge(source) or guild_rail_landmark(source)
                     or math.hypot(position['x'] + 836.08, position['y'] - 2198.67) <= 1.5)
             or hud.get('world') is not True or hud.get('climbing') is not True or hud.get('groundControls') is not False
             or any(hud.get(k) for k in ('loading', 'unknownHud', 'auto', 'swimming', 'lowHealth', 'journal', 'bigMap',
@@ -3614,7 +3623,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
         """Travel once, then release the verified arrival inventory for normal route decisions."""
         source = travel_source()
         if (objective == EXPLORATION_OBJECTIVE and destination in ('mondstadt-city', 'mondstadt-gate')
-                and (guild_rail_landmark(source) or at_hill_ledge(source))
+                and (guild_rail_landmark(source) or at_hill_ledge(source) or at_hut_notch(source))
                 and low_wall_climb(source, pilot.session, expected_uid)):
             dismount_from_low_wall(source)
             source = travel_source()

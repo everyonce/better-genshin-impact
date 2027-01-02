@@ -504,21 +504,22 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         self.assertEqual(pilot.calls[1]['step'], 'cityStairRelease')
 
     def test_dismount_at_the_hill_requires_the_known_pose_and_controls(self):
-        climb = controller_scene(objective='')
-        climb['map'].update(x=-1484.09, y=2114.08, cameraAngle=19)
-        climb['hud'].update(climbing=True, groundControls=False, health=dict(current=4015, max=4015))
-        climb['ocr'].extend([dict(text='X', x=1592, y=1024), dict(text='Space', x=1680, y=1024)])
-        uid = climb['ocr'][0]['text'].split()[-1]
+        for x, y, yaw in ((-1484.09, 2114.08, 19), (-1493.32, 2161.59, 90.5)):
+            climb = controller_scene(objective='')
+            climb['map'].update(x=x, y=y, cameraAngle=yaw)
+            climb['hud'].update(climbing=True, groundControls=False, health=dict(current=4015, max=4015))
+            climb['ocr'].extend([dict(text='X', x=1592, y=1024), dict(text='Space', x=1680, y=1024)])
+            uid = climb['ocr'][0]['text'].split()[-1]
 
-        def allowed():
-            return route_tool.low_wall_climb(climb, climb['session'], uid)
+            def allowed():
+                return route_tool.low_wall_climb(climb, climb['session'], uid)
 
-        self.assertTrue(allowed())
-        climb['map']['cameraAngle'] += 12
-        self.assertFalse(allowed())
-        climb['map']['cameraAngle'] = 19
-        climb['ocr'].pop()
-        self.assertFalse(allowed())
+            self.assertTrue(allowed())
+            climb['map']['cameraAngle'] += 12
+            self.assertFalse(allowed())
+            climb['map']['cameraAngle'] = yaw
+            climb['ocr'].pop()
+            self.assertFalse(allowed())
 
     def test_city_stair_requires_local_pose_original_uid_and_both_controls(self):
         climb = controller_scene(objective='')

@@ -13821,6 +13821,10 @@ function createActOneAdapter(sessionId,options) {
                         // This crease near the shelf stays visible in sun and shade.
                         mat = file.readImageMatSync('assets/hill-ledge.png');
                         ro = RecognitionObject.TemplateMatch(mat, 576, 616, 236, 249);
+                    } else if (landmark === 'hutNotch') {
+                        // Match the rock and the ground at the base together.
+                        mat = file.readImageMatSync('assets/grass-below-the-notch.png');
+                        ro = RecognitionObject.TemplateMatch(mat, 550, 640, 510, 358);
                     } else {
                         mat = file.readImageMatSync('assets/mondstadt-cyrus-low-stair.png');
                         ro = RecognitionObject.TemplateMatch(mat, 1350, 660, 371, 251);

@@ -1545,7 +1545,7 @@ var ActOneMission = (function () {
         var namedAccountRefresh=null;
         var archTrack=[];
         var pickups = request.collectLoot ? [] : null;
-        var waitingForLoot, lootKeyReleased, thorns;
+        var waitingForLoot, lootKeyReleased, thorns, tiltedAtChest;
 
 
         // Under the awning, a turn can pin the camera between Kaeya
@@ -1919,6 +1919,14 @@ var ActOneMission = (function () {
                 // A qualified release always returns stopped; every other state keeps the original scan gate.
                 if (request.requireMeasuredGround && current.hud.world) {
                     if (current.session!==request.session) return stop('Fresh ground enemy scan required');
+                    if (current.hud.cameraInsideCharacter) {
+                        if (tiltedAtChest || !api.clearCamera) return stop('Kaeya cannot see the road');
+                        tiltedAtChest = true;
+                        const betterView = await api.clearCamera(current,observe);
+                        if (!betterView) return stop('Cannot free the camera here');
+                        current = betterView;
+                        continue;
+                    }
                     var groundStop = groundScanStopReason(current, api.now());
                     if (groundStop) {
                         groundStop=groundStop==='Ground enemy scan did not establish clear ground'?

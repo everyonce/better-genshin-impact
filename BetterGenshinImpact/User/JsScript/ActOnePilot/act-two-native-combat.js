@@ -412,6 +412,7 @@
  // itself drops below the screen. Check before the camera swings into
  // his head on the first attack.
  function underTheCamera(view) {
+  if (insideCharacter(view)) return true;
   const {enemyBars:bars, enemyBarDiagnostic:d} = view.hud;
   const hits = d?.fieldCandidates;
   if (!Array.isArray(hits) || bars.length > 1 || hits.length > bars.length + 1) return false;
@@ -431,6 +432,24 @@
   if (request.step !== 'actTwoFieldCombat' || request.entryScene !== 'world' ||
       first?.frameId !== request.expectedFrameId + 1 || !byWindriseLedge(first.map)) return null;
 
+  const view = await betterAngle(first,request,api,underTheCamera);
+  if (view && !fieldPack(view)) throw Error('Still cannot see the enemy at his feet');
+  return view;
+ }
+
+ function insideCharacter(o) {
+  const cape = o.hud.cameraInsideCharacter;
+  return cape?.session === o.session && cape.frameId === o.frameId &&
+    cape.source === 'game-capture-start' && cape.capturedAt === fieldTime(o);
+ }
+
+ async function clearCamera(first,request,api) {
+  if (request.mission !== 'navigation' || request.objective !== 'Explore for Adventure Rank' ||
+      !request.groundHandoff || !byWindriseLedge(first?.map)) return null;
+  return betterAngle(first,request,api,insideCharacter);
+ }
+
+ async function betterAngle(first,request,api,obstructed) {
   const end = request.createdAt + request.deadlineMs;
   function stillHere(view, before, scanRequest=request) {
    const now = api.now(), h = view?.hud;
@@ -440,32 +459,30 @@
      Array.isArray(h.enemyBars) && !view.mapPositionInherited && !view.fastSample &&
      sameFieldPose(view,first) && (!before || view.frameId === before.frameId + 1 &&
        fieldTime(view) > fieldTime(before)) &&
-     verifiedWorldEnemyScan(view,scanRequest,now,h.enemyBars.length ? 'threat' : 'ambiguous');
+     verifiedWorldEnemyScan(view,scanRequest,now,h.enemyBars.length ? 'threat' :
+       h.enemyBarObservation?.candidateCount ? 'ambiguous' : 'clear');
   }
 
-  if (!stillHere(first) || !underTheCamera(first)) return null;
+  if (!stillHere(first) || !obstructed(first)) return null;
   api.checkStop();
   let next = first;
   // The sighting that prompted this request may still be fresh.
   // We can confirm it in the first live image and tilt right away.
-  const last = api.acceptedView?.();
+  const last = first.frameId === request.expectedFrameId + 1 && api.acceptedView?.();
   if (!(last?.frameId === request.expectedFrameId && last.timestamp <= request.createdAt &&
       last.timestamp < fieldTime(first) &&
-      stillHere(last,null,{...request,createdAt:api.now()-2000}) && underTheCamera(last))) {
+      stillHere(last,null,{...request,createdAt:api.now()-2000}) && obstructed(last))) {
    next = await api.observe();
    if (!stillHere(next,first)) throw Error('Lost Kaeya before he could look down');
-   if (!underTheCamera(next)) {
-    if (fieldPack(next)) return next;
-    throw Error('Lost the down arrow');
-   }
+   if (!obstructed(next)) return next;
   }
   api.checkStop();
   await api.lowerCamera(next,1100);
   const released = api.now();
   api.checkStop();
   const after = await api.observe();
-  if (!stillHere(after,next) || fieldTime(after) < released || !fieldPack(after))
-   throw Error('Still cannot see the enemy at his feet');
+  if (!stillHere(after,next) || fieldTime(after) < released || insideCharacter(after))
+   throw Error('Kaeya still needs a clear view');
   return after;
  }
 
@@ -1079,6 +1096,6 @@
   if(p.shieldProbe===true){if(p.shieldReviewed!==true||p.nativeAvatar!=='Kaeya'||p.enemyLevel!==13)throw new Error('Reviewed Kaeya shield probe required');return {strategy:'English Whopperflower Shield Probe',seconds:2,deadlineMs:3000,sampleAfterMs:750,minimumHealth:.85};}
   return {strategy:p.nativeAvatar==='Lumina'?'English Ley Line Anemo':'English Ley Line Defense',seconds:6,deadlineMs:8000,sampleAfterMs:2500,minimumHealth:.5};
  }
- root.ActTwoNativeCombat={inDendroMeadow,barSizeInGrass,canUseBow,rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,lookBelow,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,rotationBudget,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
+ root.ActTwoNativeCombat={inDendroMeadow,barSizeInGrass,canUseBow,rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,lookBelow,clearCamera,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,rotationBudget,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.ActTwoNativeCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

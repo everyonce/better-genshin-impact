@@ -61,3 +61,11 @@ When the slime landed, Kaeya saw the down arrow in two pictures **777 ms apart**
 So use the image where we saw him in the first place. Give it the same checks as the new image (including a one-second freshness limit). If he's still under our feet in the new image, look down right away. Then, as usual, see if we have a good view for taking the fight.
 
 On one walk we also saw a brighter bar through Kaeya, with 26% of the pixels painted instead of the 20% we were used to seeing. It was still a single bar with a solid core and the same 20-pixel dither pattern (99.4% agreement across its length).
+
+## Getting his cape out of the way
+
+There's another way to tell he needs a better view. When the camera hits the chest and gets pushed up against Kaeya, we can see right through his cape. The same stippled grid that made the health bar hard to see fills the picture. In a small patch at the bottom center, the edges repeat at 20 pixels across his character. At 19 pixels they don't line up at all.
+
+BetterGI measured this on 30 of 31 such images. It missed the one where Kaeya was staggered and falling out of the picture. It didn't trigger in the 81 ordinary views of the ledge. Check limited to Kaeya within 22 units of the chest. With warm OpenCV this took about 1 ms, including the cases where the pattern was present.
+
+With two such views he can tilt the camera to get his bearings. As usual, require a visible enemy before attacking or measured clear ground before walking.

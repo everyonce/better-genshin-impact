@@ -1707,6 +1707,24 @@ test('Kaeya looks down when he sees the down arrow and takes the fight', async (
     views = [atHisFeet(8,[bar])];
     assert.equal((await native.lookBelow(atHisFeet(7,[low]),request,api)).frameId,8);
 
+    // Even when he doesn't see the arrow or bar, he can see that his
+    // cape fills the picture. Get a better view before walking again.
+    now = first.timestamp;
+    const walk = {...request,mission:'navigation',objective:'Explore for Adventure Rank',groundHandoff:'world'};
+    function onLedge(n,obstructed=true) {
+        const o = atHisFeet(n);
+        o.hud.enemyBarDiagnostic.fieldCandidates = [];
+        Object.assign(o.hud.enemyBarObservation,{state:'clear',candidateCount:0});
+        if (obstructed) o.hud.cameraInsideCharacter = {...o.hud.captureStamp};
+        return o;
+    }
+    api.acceptedView = () => onLedge(6);
+    views = [onLedge(8,false)];
+    assert.equal((await native.clearCamera(onLedge(7),walk,api)).frameId,8);
+    now = first.timestamp;
+    views = [onLedge(8)];
+    await assert.rejects(native.clearCamera(onLedge(7),walk,api),/clear view/);
+
     // If that earlier image is too old, don't count it.
     now = first.timestamp;
     api.acceptedView = () => ({...atHisFeet(6),timestamp:first.timestamp-1001});

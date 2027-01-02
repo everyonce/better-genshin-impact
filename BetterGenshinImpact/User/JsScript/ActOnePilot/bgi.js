@@ -1013,6 +1013,40 @@ function actOneBelowFeet(img, stamp, cv, dispose) {
     }
 }
 
+// When the camera collides with Kaeya on the climb, his see-through
+// cape fills the bottom center of the picture. Its edges repeat at 20
+// pixels. The repetition disappears if we shift by even one pixel.
+function actOneInsideCharacter(img, stamp, cv, dispose) {
+    const work = [];
+    function keep(mat) { work.push(mat); return mat; }
+
+    try {
+        const tile = keep(img.srcMat.subMat(new cv.Rect(900,816,124,100)));
+        const edges = keep(tile.sobel(cv.MatType.CV_32F,1,0,1));
+        const count = 100 * 100 * edges.channels();
+        function slice(offset) {
+            return keep(edges.subMat(new cv.Rect(2+offset,0,100,100)));
+        }
+
+        const core = slice(0), energy = core.dot(core);
+        if (!(energy/count > 120)) return null;
+        function agreement(offset) {
+            const next = slice(offset);
+            return core.dot(next) / Math.sqrt(energy * next.dot(next));
+        }
+
+        const aligned = agreement(20);
+        if (!(aligned >= .55)) return null;
+
+        const off = agreement(19);
+        if (!(aligned - off > .44)) return null;
+
+        return {...stamp, aligned, off};
+    } finally {
+        work.reverse().forEach(dispose);
+    }
+}
+
 function actOneWarningPinkMask(mat,C){
     return mat.inRange(new C.Scalar(82,75,245),new C.Scalar(114,110,255));
 }
@@ -7377,6 +7411,32 @@ function createActOneAdapter(sessionId,options) {
         return nativeCombat;
     }
 
+    function cameraForFight(observe) {
+        return {
+            original: o => actTwoOriginalAccount(o.ocr || []), now: Date.now, checkStop: checkStop, observe,
+            acceptedView() {
+                const n = String(request.expectedFrameId).padStart(4,'0');
+                return JSON.parse(file.readTextSync('observations/'+request.session+'/frame-'+n+'.json'));
+            },
+            raiseCamera(view,pitch) { return this.tilt(view,pitch,-1); },
+            lowerCamera(view,pitch) { return this.tilt(view,pitch,1); },
+            tilt: async function(view,pitch,sign) {
+                checkStop();
+                ready();
+                var at = Date.now();
+                if (!actOneSameLiveCapture(view, lastObservation, request.session) || at < view.timestamp || at - view.timestamp > 1000 ||
+                    at - view.hud.captureStamp.capturedAt > 2000 || at + 2000 >= request.createdAt + request.deadlineMs)
+                    throw Error('The combat view changed before tilting the camera');
+                if (!Number.isInteger(pitch) || pitch < 240 || pitch > 1100)
+                    throw Error('Cannot bring the enemy into view with this camera turn');
+                const type = sign < 0 ? 'raiseViewToEnemy' : 'lowerViewToEnemy';
+                events.push({type, frameId:view.frameId, startedAt:at, dy:sign*pitch});
+                moveMouseBy(0, sign*pitch);
+                await sleep(220);
+            }
+        };
+    }
+
     function followCampWarning(source, initial, observe, direction, event) {
         return actOneFaceCampEnemy(source, initial, request, {
             inSurveyedCamp: p => getNativeCombat().inSurveyedCamp(p),
@@ -7955,6 +8015,10 @@ function createActOneAdapter(sessionId,options) {
             moveMouseBy(dx,0);await sleep(250);var after=await observe();
             return {status:'completed',turnSent:true,side:side,dx:dx,frameId:after.frameId};
         },
+        clearCamera: function(view, observe) {
+            release();
+            return getNativeCombat().clearCamera(view,request,cameraForFight(observe));
+        },
         burnThorns: async function(initial, observe, deadline, rightAccount, roadClear) {
             const party = eval(file.readTextSync('gate-tower-combat.js')+'\nGateTowerCombat;');
             const amber = eval(file.readTextSync('amber-at-windrise.js')+'\nAmberAtWindrise;');
@@ -8012,31 +8076,6 @@ function createActOneAdapter(sessionId,options) {
             function campEntry(o){return towerCandidate(o)||closeKaeyaTargets(o).length>0||tower&&tower.closeTargets(o,towerContext,'Amber').length>0||!!guardsAtFence(o);}
             function towerBars(o){var b=tower&&tower.bar(o);return b?[b]:[];}
             async function observeTower(){towerGroundRequested=true;try{return await observe();}finally{towerGroundRequested=false;}}
-            function cameraForFight() {
-                return {
-                    original: original, now: Date.now, checkStop: checkStop, observe: observeTower,
-                    acceptedView() {
-                        const n = String(request.expectedFrameId).padStart(4,'0');
-                        return acceptedFrame ?? JSON.parse(file.readTextSync('observations/'+request.session+'/frame-'+n+'.json'));
-                    },
-                    raiseCamera(view,pitch) { return this.tilt(view,pitch,-1); },
-                    lowerCamera(view,pitch) { return this.tilt(view,pitch,1); },
-                    tilt: async function(view,pitch,sign) {
-                        checkStop();
-                        ready();
-                        var at = Date.now();
-                        if (!actOneSameLiveCapture(view, lastObservation, request.session) || at < view.timestamp || at - view.timestamp > 1000 ||
-                            at - view.hud.captureStamp.capturedAt > 2000 || at + 2000 >= request.createdAt + request.deadlineMs)
-                            throw Error('The combat view changed before tilting the camera');
-                        if (!Number.isInteger(pitch) || pitch < 240 || pitch > 1100)
-                            throw Error('Cannot bring the enemy into view with this camera turn');
-                        const type = sign < 0 ? 'raiseViewToEnemy' : 'lowerViewToEnemy';
-                        events.push({type, frameId:view.frameId, startedAt:at, dy:sign*pitch});
-                        moveMouseBy(0, sign*pitch);
-                        await sleep(220);
-                    }
-                };
-            }
             // Check the bow stance on a fresh view without saving a PNG or running OCR.
             function readBowSight(){
                 var img=captureGameRegion();
@@ -8085,7 +8124,7 @@ function createActOneAdapter(sessionId,options) {
                     }
                     var admitted=defensiveEntry||native.worldEntry(initial,request,Date.now(),original,campEntry);
                     if (!defensiveEntry && pack) {
-                        var camera = cameraForFight();
+                        var camera = cameraForFight(observeTower);
                         var centered = await native.frameHutGuards(initial, request, camera);
                         if (!admitted && !centered)
                             centered = await native.centerEastRoadTarget(initial, request, camera);
@@ -14364,6 +14403,8 @@ function createActOneAdapter(sessionId,options) {
                             // At the ledge, include it before declaring the way clear.
                             if (!enemyBarDiagnostic.overloaded && hp.max === 4015 &&
                                 Math.hypot(pos.x+1125.77,pos.y-2048.77) <= 22) {
+                                const inside = actOneInsideCharacter(img,hud.captureStamp,OpenCvSharp.OpenCvSharp,dispose);
+                                if (inside) hud.cameraInsideCharacter = inside;
                                 const low = actOneBelowFeet(img,hud.captureStamp,OpenCvSharp.OpenCvSharp,dispose);
                                 if (low) {
                                     const parts = enemyBarDiagnostic.fieldCandidates;

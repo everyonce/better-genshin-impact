@@ -288,7 +288,9 @@ async function packAdapter(step,count,options={}){
   boundedKey:async k=>calls.push(k),sleep:async ms=>{time+=ms;},keyUp(){},leftButtonUp(){},rightButtonUp(){},moveMouseBy(){calls.push('turn');},
   dispatcher:{GetLinkedCancellationTokenSource:()=>({Token:{},CancelAfter(){},Cancel(){},Dispose(){}}),RunCombatScript:async()=>{calls.push('native');if(options.failAt===calls.filter(x=>x==='native').length)throw Error('native rejected');}},
   loadLocalPause:()=>({}),finishWithLocalPause:async(_p,_a,_i,_o,_f,result,error)=>{calls.push('protect');return {...result,pauseVerified:true,error};}};
- const adapter=vm.runInNewContext('({'+member+'})',box);const observe=async()=>{const o=packFrame(count);o.timestamp=time;o.frameId=++id;o.ocr=initial.ocr.slice(-1);box.lastObservation=o;return o;};
+ const cameraStart = bgi.indexOf('    function cameraForFight(');
+ const camera = bgi.slice(cameraStart, bgi.indexOf('    function followCampWarning(', cameraStart));
+ const adapter=vm.runInNewContext(camera+'\n({'+member+'})',box);const observe=async()=>{const o=packFrame(count);o.timestamp=time;o.frameId=++id;o.ocr=initial.ocr.slice(-1);box.lastObservation=o;return o;};
  return {result:await adapter.runActTwoNativeCombat(initial,observe),calls};
 }
 test('direct field entry attacks the newly captured pack without Escape and retains final protection',async()=>{

@@ -87,6 +87,9 @@
  function party(o,active,allowBowHud=false){
   const k2=row(o,'2',1840,1900,330,410),k3=row(o,'3',1840,1900,420,480);
   const amber=row(o,'Amber',1640,1810,330,410),kaeya=row(o,'Kaeya',1640,1810,420,480);
+  // Her row sometimes rises two pixels after she lowers the bow.
+  const withBow = allowBowHud && row(o,'R',1550,1625,995,1055) === 1;
+  const activeAmber = row(o,'Amber',1656,1674,withBow ? 348 : 350,363) === 1;
   if(amber!==1||kaeya!==1){
    // After the switch back on the ledge, Amber's benched row
    // washed out. Kaeya's active name, HP and Q were clear.
@@ -103,7 +106,7 @@
    // On Windrise's white rocks Kaeya's name disappears and the dim
    // 2 is readable. Amber's shifted name identifies the active row.
    const namedSlot = kaeya === 0 && k2 === 1 && amber === 1 &&
-       row(o,'Amber',1656,1674,350,363) === 1;
+       activeAmber;
    return allowBowHud&&active==='Amber'&&o.hud.health.max===1809&&amber<=1&&kaeya<=1&&
     (k2===0||litSlot||namedSlot)&&k3===1&&row(o,'R',1550,1625,995,1055)===1&&
     (amber===0||row(o,'Amber',1648,1678,339,367)===1)&&(kaeya===0||row(o,'Kaeya',1680,1710,423,448)===1);
@@ -116,7 +119,7 @@
    return k3===0&&(k2===1||k2===0&&layout)||
     k2===1&&k3===1&&layout&&row(o,'R',1550,1625,995,1055)===0;
   }
-  const amberLayout=o.hud.health.max===1809&&row(o,'Amber',1656,1674,350,363)===1&&row(o,'Kaeya',1686,1705,428,442)===1;
+  const amberLayout=o.hud.health.max===1809&&activeAmber&&row(o,'Kaeya',1686,1705,428,442)===1;
   // After a defeat even the dim active key can become legible. The active name's
   // left shift, the benched name's right shift and Amber's actual HP distinguish her.
   return o.hud.health.max!==4015&&(k2===0&&k3===1||amberLayout&&(k2===0&&k3===0||k2===1&&k3===1));
@@ -467,8 +470,8 @@
  // Toggle the bow sight, correct both screen axes and release only when the target is under the reticle.
  // Keep the returned observations and real control timings together for the combat receipt.
  // Account for mouse sensitivity using feedback from the last turn.
- function bowAim(maxX=175,maxY=155) {
-     const gain = {x:1.6, y:.6};
+ function bowAim(maxX=175,maxY=155,initial={x:1.6, y:.6}) {
+     const gain = {...initial};
      let last, delta;
      const clip = (n,max) => Math.max(-max, Math.min(max, Math.round(n)));
 

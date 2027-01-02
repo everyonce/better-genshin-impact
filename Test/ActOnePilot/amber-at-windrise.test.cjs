@@ -55,8 +55,8 @@ async function aim({change, atRelease, beforeInput, keys=[], stock='charged', bu
             guard();
             moves.push(delta);
             // The game is less sensitive than Amber initially expects.
-            b.x -= delta.x * .8;
-            b.y -= delta.y * .4;
+            b.x -= delta.x * .19;
+            b.y -= delta.y * .16;
         },
         sight() {
             return {sight, bars:[], spot:b, ...atRelease};
@@ -69,7 +69,10 @@ test('Amber watches how far the camera moved, aims and charges her arrow', async
     const attempt = await aim();
     assert.ok(attempt.moves.length >= 2);
     assert.deepEqual(attempt.keys,['VK_2','VK_R','VK_LBUTTON','VK_R','VK_3']);
-    assert.ok(Math.hypot(attempt.point.x - 960, attempt.point.y - 540) < 24);
+    // The point under the crosshair is on the vine.
+    const {x,y,scale} = attempt.point;
+    assert.ok(Math.abs(x-960) < (70+22)*scale);
+    assert.ok(Math.abs(y+(x-960)*22/70-540) < 23*scale);
     assert.equal(attempt.name,'Kaeya');
 
     const fire = await aim({stock:'burned'});
@@ -144,8 +147,17 @@ test('recognizes that Kaeya is back even when the benched Amber fades out', () =
 });
 
 
+test('recognize Amber when she lowers her bow on the ledge', () => {
+    for (const rows of [[{"text":"Amber","x":1657,"y":349,"width":85,"height":34},{"text":"2","x":1858,"y":353,"width":29,"height":27},{"text":"Kaeya","x":1688,"y":434,"width":79,"height":37},{"text":"3","x":1856,"y":445,"width":33,"height":27},{"text":"R","x":1588,"y":1024,"width":29,"height":29}],[{"text":"Amber","x":1659,"y":348,"width":83,"height":36},{"text":"2","x":1858,"y":353,"width":29,"height":27},{"text":"Kaeya","x":1690,"y":435,"width":72,"height":34},{"text":"3","x":1856,"y":445,"width":33,"height":27},{"text":"R","x":1588,"y":1024,"width":29,"height":29}]]) {
+        const active = ocr => party.party({hud:{health:{max:1809}},ocr},'Amber',true);
+        assert.equal(active(rows),true);
+        for (const label of ['R','3'])
+            assert.equal(active(rows.filter(r=>r.text!==label)),false);
+    }
+});
+
 test('wait when the party name is moving after a switch', async () => {
-    const moving = [{"text":"Amber","x":1657,"y":349,"width":84,"height":35},{"text":"2","x":1860,"y":357,"width":23,"height":21},{"text":"Kaeya","x":1689,"y":433,"width":76,"height":36},{"text":"3","x":1856,"y":445,"width":33,"height":27},{"text":"R","x":1588,"y":1024,"width":29,"height":29}];
+    const moving = [{"text":"Amber","x":1657,"y":346,"width":84,"height":35},{"text":"2","x":1860,"y":357,"width":23,"height":21},{"text":"Kaeya","x":1689,"y":433,"width":76,"height":36},{"text":"3","x":1856,"y":445,"width":33,"height":27},{"text":"R","x":1588,"y":1024,"width":29,"height":29}];
     const still = [{"text":"Amber","x":1662,"y":355,"width":75,"height":23},{"text":"Kaeya","x":1688,"y":434,"width":79,"height":37},{"text":"2","x":1806,"y":451,"width":11,"height":13},{"text":"3","x":1856,"y":445,"width":33,"height":27},{"text":"R","x":1588,"y":1026,"width":29,"height":25}];
     let frames = 0;
     const shot = await aim({change(o) {

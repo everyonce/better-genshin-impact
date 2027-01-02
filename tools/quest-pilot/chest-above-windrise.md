@@ -13,19 +13,19 @@ can go straight to the chest. He still needs the game's prompt to open it.
 ## How does Amber know where to aim?
 
 One vine crosses the lid and another wraps around the sides. At
-1920×1080 she can usually see at least one of those shapes. The four
+1920×1080 she can usually see at least one of those shapes. The six
 [examples](../../BetterGenshinImpact/User/JsScript/ActOnePilot/assets/brambles.png)
 show both sides of the chest by day, the front at night and the vine Amber sees across the top when she raises her bow. To recreate them from the original game
 captures, use
 
 ```powershell
-python fit-briars.py frame-0020.png frame-0026.png night/frame-0010.png bow/frame-0009.png brambles.png
+python fit-briars.py frame-0020.png frame-0026.png night/frame-0010.png bow/frame-0009.png turn/frame-0014.png turn/frame-0012.png brambles.png
 ```
 
 Recognition starts once she gets to the ledge, and only on a walk that
 includes this task. She checks for a match again in each new view
 through her bow sight. If she's looking past the vines she can turn
-toward them, then see how far they actually moved in her sight.
+toward them, then see how far they actually moved in her sight. There is a thick, sloping stretch of wood she can hit even if her crosshair is a little to the left.
 
 ## Will it work in combat?
 

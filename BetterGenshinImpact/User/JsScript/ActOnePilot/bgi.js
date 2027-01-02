@@ -1899,7 +1899,7 @@ function actOneFindBriars(img, cv, dispose, track, throughBow = false) {
 
         // Kaeya usually walks up to the front of the chest. In low
         // light check the night view first.
-        const order = throughBow ? [3] : tracked ? [track.side] : area.mean().val0 < 90 ? [2,0,1] : [0,2,1];
+        const order = throughBow ? [5,3] : tracked ? [track.side] : area.mean().val0 < 90 ? [2,0,4,1] : [0,2,4,1];
         const examplesToTry = order.map(side => ({
             chip:keep(book.subMat(new cv.Rect(0,side*36,40,36))), side
         }));
@@ -1911,6 +1911,13 @@ function actOneFindBriars(img, cv, dispose, track, throughBow = false) {
                 const found = similarity(area, resized);
                 if (found.quality > best.quality) {
                     best = {...found, side};
+                    // Track the thorn to the right of the crosshair,
+                    // where the lid is clear even as the arrow charges.
+                    // Aim at the thicker wood just to its left.
+                    if (throughBow) {
+                        best.x -= (side === 3 ? 125 : 180) * best.scale;
+                        best.y += (side === 3 ? 42 : 28) * best.scale;
+                    }
                     if (best.quality >= .90) return best;
                 }
             }

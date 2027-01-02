@@ -14,8 +14,20 @@
             Number.isFinite(b.quality) && b.quality >= .85;
     }
 
+    // The thick vine runs diagonally across the lid. Amber can aim
+    // anywhere along it. Find the part nearest her crosshair.
+    function closest(b) {
+        const dx = 70 * b.scale, dy = -22 * b.scale;
+        const norm = dx*dx + dy*dy;
+        const along = ((960-b.x)*dx + (540-b.y)*dy) / norm;
+        const t = Math.max(-1, Math.min(1, along));
+        return {x:b.x + dx*t, y:b.y + dy*t};
+    }
+
     function onTarget(b) {
-        return visible(b) && Math.hypot(b.x - 960, b.y - 540) < 24;
+        if (!visible(b)) return false;
+        const point = closest(b);
+        return Math.hypot(point.x-960, point.y-540) < 22*b.scale;
     }
 
     async function burn(previous, party, deadline, api) {
@@ -116,11 +128,14 @@
             const charged = api.now() + 1650;
             await see(300);
 
-            const aim = party.bowAim();
+            // Small camera movements changed the chest's position very
+            // little at this distance. Three 155-unit inputs raised the
+            // vines by 86 px in Amber's sight.
+            const aim = party.bowAim(300, 640, {x:.28,y:.2});
             for (let i = 0; i < 10 && canTrack() && api.now() < finishAiming; i++) {
                 const b = target();
                 if (!onTarget(b)) {
-                    api.look(aim(b), view, () => guard(canTrack));
+                    api.look(aim(closest(b)), view, () => guard(canTrack));
                     await see(145, b);
                 } else if (api.now() < charged) {
                     await see(Math.min(450, charged - api.now()), b);
@@ -146,6 +161,7 @@
             if (inSight()) {
                 await press('VK_R', inSight);
                 await see(280);
+                await confirm('Amber');
             }
             if (amber()) {
                 await press('VK_3', amber);

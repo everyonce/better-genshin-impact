@@ -2665,7 +2665,7 @@ def tower_arrival_after_reopen(start, source, session, expected_uid, now):
 
 def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=False, allow_field_combat=False,
                    continuation_objectives=(), max_segments=MAX_SEGMENTS, deadline_ms=MAX_DEADLINE_MS,
-                   continue_from_progress=None, continuous_ground=None,
+                   continue_from_progress=None, continuous_ground=None, sleep=time.sleep,
                    monotonic=time.monotonic, clock_ms=lambda: int(time.time() * 1000), emit=print):
     """Continue only settled missions; retain exact route progress through combat and dialogue.
 
@@ -3704,16 +3704,35 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             if (not reward and not heading_view and not gate_view and not first_enemy_view() and objective == EXPLORATION_OBJECTIVE and new_world and 'groundReacquisition' not in state
                     and unanchored_ground_scan(source, expected_uid, now_ms)):
                 began = monotonic()
-                scan_deadline = min(deadline, began + STATIONARY_SCAN_WINDOW_SECONDS)
+                # Fire keeps burning while Kaeya is in the world. Wait between
+                # looks, leaving time to open inventory safely.
+                def fire(view):
+                    return (view['hud'].get('enemyBarDiagnostic') or {}).get('flamesAwayFromPlayer') is True
+
+                was_fire = fire(source)
+                health = source['hud'].get('health')
+                if was_fire:
+                    scan_deadline = max(began, min(deadline - 10, began + 30))
+                    limit = 16
+                else:
+                    scan_deadline = min(deadline, began + STATIONARY_SCAN_WINDOW_SECONDS)
+                    limit = 4
                 scan = source['hud']['enemyBarObservation']
                 samples = [dict(frameId=source['frameId'], capturedAt=scan['capturedAt'],
                                 state=scan['state'], reason=scan['reason'])]
-                state['groundReacquisition'] = dict(startedAt=int(now_ms), maximumFrames=4,
+                state['groundReacquisition'] = dict(startedAt=int(now_ms), maximumFrames=limit,
                     maximumMilliseconds=round((scan_deadline - began) * 1000), frames=samples)
-                while (len(samples) < 4
+                while (len(samples) < limit
                        and scan_deadline - monotonic() >= STATIONARY_OBSERVATION_RESERVE_SECONDS):
                     if pilot.stopped():
                         raise RouteError('Operator STOP prevents stationary ground reacquisition.')
+                    if was_fire:
+                        if source['hud'].get('health') != health:
+                            break
+                        if fire(source):
+                            sleep(min(1, max(0, scan_deadline - monotonic() - STATIONARY_OBSERVATION_RESERVE_SECONDS)))
+                        # As the last flames disappear they may be too sparse
+                        # to identify. Check promptly for clear ground.
                     sample_deadline = min(scan_deadline, monotonic() + STATIONARY_OBSERVATION_LIMIT_SECONDS)
                     dispatch('observe', source, {}, observation_deadline=sample_deadline)
                     source = pilot.current()

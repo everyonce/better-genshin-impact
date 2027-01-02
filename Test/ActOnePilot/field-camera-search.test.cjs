@@ -1511,3 +1511,21 @@ test('let Amber fight the Dendro enemy in the grass', async () => {
     view.hud.amberFit = false;
     assert.notEqual((await fight()).error,fieryRain);
 });
+
+
+test('wait for the fire to go out when Kaeya is standing away from it', () => {
+    const camera = vm.createContext({});
+    vm.runInContext(script,camera);
+
+    // Beside the bush after Amber used Fiery Rain.
+    const flecks = [{"x":663.5,"y":559,"width":9,"height":16,"rectangularity":0.39166666666666666},{"x":705.5,"y":552,"width":17,"height":16,"rectangularity":0.2375},{"x":590.5,"y":554,"width":7,"height":12,"rectangularity":0.38636363636363635},{"x":695,"y":557.5,"width":8,"height":11,"rectangularity":0.32857142857142857},{"x":718,"y":547.5,"width":12,"height":11,"rectangularity":0.09090909090909091},{"x":511.5,"y":581,"width":13,"height":10,"rectangularity":0.032407407407407406}];
+    function canWait(parts, flame=true) {
+        const counts = [95,11,110,66,61,69];
+        return camera.actOneFireBesidePlayer(parts, () => flame ? counts.shift() : 0);
+    }
+    assert.equal(canWait(flecks),true);
+    assert.equal(canWait(flecks,false),false);
+    for (const change of [
+        {x:960}, {y:770}, {width:20,height:4,rectangularity:.97}
+    ]) assert.equal(canWait([{...flecks[0], ...change}, ...flecks.slice(1)]),false);
+});

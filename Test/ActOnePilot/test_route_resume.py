@@ -797,6 +797,18 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         self.assertEqual([r.get('step', r['mission']) for r in pilot.calls],
                          ['observe', 'worldInventoryClose', 'observe'])
 
+    def test_he_waits_beside_the_fire_then_walks_on_clear_ground(self):
+        self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
+        inv = controller_scene('inventory')
+        pilot = self.reacquisition_pilot(['flames'] * 6 + ['clear'], [
+            dict(mission='questStep', source=inv, result=dict(pausedInventory=True)), self.arrival(3, inv)])
+        waits = []
+        report = self.run_controller(pilot, sleep=waits.append)
+        self.assertEqual(waits, [1] * 6)
+        self.assertEqual(report['status'], 'arrived', report.get('reason'))
+        self.assertEqual([r.get('step', r['mission']) for r in pilot.calls],
+                         ['observe'] * 7 + ['worldInventory', 'observe', 'navigation'])
+
     def reacquisition_pilot(self, scans, script=()):
         """Replay fresh capture identities with the actual unanchored-fragment contract."""
         pilot = ReplayPilot(self.clock, script, source=controller_scene(objective=''))
@@ -812,6 +824,10 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 pilot.observation_deadlines.append(deadline)
                 kind = scans.pop(0) if scans else 'clear'
                 scan = pilot.source['hud']['enemyBarObservation']
+                if kind == 'flames':
+                    pilot.source['hud']['enemyBarDiagnostic'] = dict(flamesAwayFromPlayer=True)
+                elif pilot.source['hud'].get('enemyBarDiagnostic'):
+                    pilot.source['hud']['enemyBarDiagnostic'].pop('flamesAwayFromPlayer', None)
                 if kind != 'clear':
                     scan.update(state='ambiguous', reason='unanchored_bar_shaped_components',
                                 candidateCount=1, acceptedCount=0)

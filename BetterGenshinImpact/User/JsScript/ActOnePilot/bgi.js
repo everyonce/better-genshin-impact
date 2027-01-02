@@ -1908,6 +1908,23 @@ function actOneFindBriars(img, cv, dispose, scale) {
     }
 }
 
+// Opening inventory freezes the flames too. Let Kaeya wait
+// here if the whole patch of burning grass is to one side.
+function actOneFireBesidePlayer(parts, flamePixels) {
+    if (parts?.length >= 4 &&
+        parts.every(c => c.y >= 300 && c.y <= 640 && c.x >= 50 && c.x <= 1870 &&
+            (parts[0].x < 960 ? c.x <= 840 : c.x >= 1080) && c.width <= 24 && c.height <= 28 &&
+            !(c.width/c.height >= 3 && c.rectangularity >= .65))) {
+        let flames = 0;
+        for (const c of parts.slice(0,6)) {
+            if (flamePixels(Math.round(c.x)-12,Math.round(c.y)-5) >= 48 && ++flames >= 4) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 function actOneAmberCanFight(img, cv, dispose) {
     const width = 64, height = 3;
     const slot = img.deriveCrop(1693, 380, width, height);
@@ -6961,6 +6978,10 @@ function createActOneAdapter(sessionId,options) {
                         if(greenAnchored) bars.push(greenCandidate);
                     } finally {dispose(greenScaled);dispose(greenMat);dispose(greenBgr);dispose(greenMask);dispose(greenCrop);}
                 }
+            }
+            if (groundObservation && !bars.length &&
+                actOneFireBesidePlayer(enemyBarDiagnostic?.fieldCandidates, flamePixels)) {
+                enemyBarDiagnostic.flamesAwayFromPlayer = true;
             }
             return bars;
         } finally {dispose(mask);dispose(crop);}

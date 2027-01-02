@@ -808,3 +808,27 @@ test('native guild quest routing and its launcher share the same inventory entry
     assert.equal(mission.guildNavigationFromInventory(amber),true);
     assert.equal(mission.guildNavigationFromInventory({...amber,waypoints:[{map:'Teyvat',x:0,y:0}]}),false);
 });
+
+test("can turn away from the guild when the tracker cuts off Katheryne's name", () => {
+    const pos = {"x":-914.3046875,"y":2232.767578125,"map":"Teyvat","cameraAngle":204.99998474121094};
+    const crop = {"text":"ne","x":64,"y":273,"width":42,"height":39};
+    const full = [
+        {"text":"eryne","x":0,"y":270,"width":107,"height":43},
+        {"text":"venture","x":0,"y":324,"width":119,"height":22},
+        {"text":"F","x":1096,"y":522,"width":47,"height":35},
+        {"text":"Katheryne","x":1211,"y":518,"width":165,"height":43},
+    ];
+    const request = {mission:'questStep', step:'explorationWaypointRelook', objective:'Explore for Adventure Rank'};
+    function read(rows, screen=full, at=pos) {
+        return sensor.actOneTrackerRows(rows, request, false, screen, at);
+    }
+    assert.equal(read([crop]).length, 0);
+
+    const quest = {text:'Talk to Jean',x:103,y:237,width:216,height:30};
+    for (const rows of [[quest,crop], [{...crop,text:'go'}], [{...crop,y:266}], [{...crop,width:47}]])
+        assert.deepEqual(read(rows), rows);
+    for (const detail of full)
+        assert.deepEqual(read([crop], full.filter(r => r !== detail)), [crop]);
+    assert.deepEqual(read([crop], [...full,quest]), [crop]);
+    assert.deepEqual(read([crop], full, {...pos,x:-931}), [crop]);
+});

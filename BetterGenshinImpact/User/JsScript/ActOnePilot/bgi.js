@@ -19,13 +19,36 @@ function actTwoGroundObjectiveRows(rows){return rows.length&&rows.every(r=>Numbe
 // The tracker crop can cut through a floating name. Identify the name and
 // its centered <title> in the full capture before excluding any crop rows.
 // A separate quest, overlapping text or a second NPC leaves the tracker intact.
-function overheadLabelOnly(rows,screen) {
+// Turning away from the counter can put just the last
+// few letters of Katheryne's name under the minimap.
+function actOneNameClippedAtGuild(rows, screen, labels, pos) {
+    if (rows.length !== 1 || labels.length !== 1) return false;
+    const suffix = rows[0], name = labels[0];
+    const right = box => box.x + box.width, bottom = box => box.y + box.height;
+    if (Math.abs(suffix.x - 65) > 3 || Math.abs(name.x) > 3 ||
+        suffix.text.length < 2 || !name.text.endsWith(suffix.text) ||
+        name.text.length < 4 || !'Katheryne'.endsWith(name.text) ||
+        Math.abs(suffix.y - name.y) > 3 ||
+        Math.abs(bottom(suffix) - bottom(name)) > 3 ||
+        Math.abs(right(suffix) - right(name)) > 3) return false;
+
+    if (pos?.map !== 'Teyvat' || !(Math.hypot(pos.x+913.51,pos.y-2232.67) <= 6)) return false;
+    const prompts = screen.filter(r => r.x >= 1200 && r.x < 1600 && r.y >= 500 && r.y < 560);
+    const keys = screen.filter(r => r.x >= 1080 && r.x <= 1170 && r.y >= 500 && r.y < 560);
+    const hasTitle = screen.some(r => Math.abs(r.x) <= 3 && r.y > bottom(name) &&
+        r.y <= bottom(name)+15 && r.text.length >= 6 && 'Adventurers'.includes(r.text));
+    return hasTitle && keys.length === 1 && keys[0].text === 'F' &&
+        prompts.length === 1 && prompts[0].text === 'Katheryne';
+}
+
+function overheadLabelOnly(rows,screen,pos) {
     if(!Array.isArray(screen)||!rows.length||rows.length>2)return false;
     function valid(r){
         return r&&[r.x,r.y,r.width,r.height].every(Number.isFinite)&&r.width>0&&r.height>0&&typeof r.text==='string';
     }
     if(!screen.every(valid)||!rows.every(valid))return false;
     var labels=screen.filter(r=>r.x+r.width>65&&r.x<695&&r.y+r.height>=230&&r.y<315);
+    if(labels.length===1)return actOneNameClippedAtGuild(rows,screen,labels,pos);
     if(labels.length!==2)return false;
     var titles=labels.filter(r=>/^<[^<>]+>$/.test(r.text)&&r.x>=250&&r.x+r.width<=695&&
         r.y>=230&&r.y+r.height<=315);
@@ -409,7 +432,7 @@ function actOneTrackerRows(rows,request,regionalAction,screen,pos) {
         (request.mission==='navigation'&&request.requireMeasuredGround===true||
          request.mission==='questStep'&&request.step==='explorationWaypointRelook');
     if(regionalAction||patrol||request&&(request.mission==='observe'||request.step==='actTwoWorldMap')) {
-        if(pos&&pos.map==='Teyvat'&&Number.isFinite(pos.x)&&Number.isFinite(pos.y)&&overheadLabelOnly(rows,screen))
+        if(pos&&pos.map==='Teyvat'&&Number.isFinite(pos.x)&&Number.isFinite(pos.y)&&overheadLabelOnly(rows,screen,pos))
             return [];
         return actTwoGroundObjectiveRows(rows);
     }

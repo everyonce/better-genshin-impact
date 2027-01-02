@@ -2121,7 +2121,9 @@ class SupervisedRouteControllerTests(unittest.TestCase):
     def check_camera_only(self, *, at_hut=False):
         self.route['objective'] = route_tool.EXPLORATION_OBJECTIVE
         for enabled, changed, after_bars in ((False, True, False), (True, False, False),
-                                              (True, True, False), (True, True, True)):
+                                              (True, True, False), (True, True, True),
+                                              (True, None, True), (True, None, False)):
+            already_seen = changed is None and after_bars
             self.progress = Path(self.temp.name) / ('entry-%s-%s-%s.json' % (enabled,changed,after_bars))
             arrow = controller_scene(objective='')
             post = controller_scene(objective='', enemies=True) if after_bars else arrow
@@ -2134,6 +2136,9 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                                     enemyBarDiagnostic=dict(fieldCandidates=[dict(x=1451, y=428.5)]))
             turn = dict(mission='questStep', source=post, frames=2,
                         result=dict(turnSent=True,viewChanged=changed,side=side,sourceFrameId=3,frameId=4))
+            if changed is None:
+                # The native controller looked again and never sent the turn.
+                turn['result'] = dict(status='completed', turnSent=False)
             steps = [turn] if enabled else []
             if after_bars:
                 # Stop once the real controller requests combat from its later independent sample.
@@ -2144,6 +2149,8 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 result = execute(mission, source, fields, deadline, save_pending)
                 if fields.get('step') == 'actTwoFaceFieldEnemy':
                     result['receipt']['details']['result']['capturedAt'] = self.clock.milliseconds()
+                    record_ground_scan(pilot.source)
+                    result['observation'] = pilot.current()
                 if mission == 'observe' and not pilot.source['hud']['enemyBars']:
                     pilot.source['hud']['enemyBarObservation'].update(state='ambiguous', candidateCount=3 if at_hut else 1,
                         acceptedCount=0, reason='unanchored_bar_shaped_components')
@@ -2160,7 +2167,9 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 self.assertEqual(pilot.calls[1].get('lookAt'), self.route['waypoints'][-1] if at_hut else None)
                 self.assertEqual(calls[:2], ['observe','actTwoFaceFieldEnemy'])
                 self.assertEqual(calls[2:], ['observe','worldInventory'] if after_bars else ['observe'] if changed else [])
-                self.assertEqual(result['fieldEntryCamera']['viewChanged'], changed)
+                entry = result['fieldEntryCamera']
+                self.assertEqual(entry['viewChanged'], changed)
+                self.assertEqual('alreadyVisibleFrameId' in entry, already_seen)
             else:
                 self.assertEqual(set(calls), {'observe'})
 

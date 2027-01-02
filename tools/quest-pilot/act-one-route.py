@@ -3749,9 +3749,22 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                                    **enemy_search_options(look, source, points))
                 turn = dispatch('questStep', source, search_step)
                 post = pilot.current()
-                require_fresh_source(post, pilot.session, clock_ms())
+                checked = clock_ms()
+                require_fresh_source(post, pilot.session, checked)
                 if isinstance(turn, dict):
                     search.update(turnSent=turn.get('turnSent'), viewChanged=turn.get('viewChanged'))
+                # We already see him. The wrapper skipped the camera turn.
+                # Leave the cursor where it is and independently check for combat.
+                if (search['turnSent'] is False and post['frameId'] > source['frameId']
+                        and positive_parking_field(post, pilot.session, expected_uid)
+                        and fresh_ground_observation(post, checked)
+                        and post['hud']['captureStamp']['capturedAt'] > source['timestamp']
+                        and ground_scan_has_combat_pack(post, checked)
+                        and math.hypot(post['map']['x'] - source['map']['x'],
+                                       post['map']['y'] - source['map']['y']) <= 2):
+                    search['alreadyVisibleFrameId'] = post['frameId']
+                    save()
+                    continue
                 if (search['turnSent'] is not True or search.get('viewChanged') is not True or turn.get('side') != search['side']
                         or type(turn.get('sourceFrameId')) is not int or type(turn.get('frameId')) is not int
                         or not source['frameId'] < turn['sourceFrameId'] < turn['frameId'] <= post['frameId']

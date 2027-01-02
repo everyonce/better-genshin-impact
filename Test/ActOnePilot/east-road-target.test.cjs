@@ -811,3 +811,66 @@ test('looking up must bring the same enemy into the ordinary combat view', async
         assert.deepEqual(walk.turns,[320]);
     }
 });
+
+
+// After the first step a hilichurl charged into skill range. One
+// guard was still up by the stairs. Both should count as threats.
+const chargingGuard = [
+    [[792.5,394,63,4,0.9946]],
+    [[788,472,88,6,0.977],[934,210,64,6,0.8524],[1336,146,68,4,0.9751]],
+    [[776.5,478,89,6,0.9784],[1345.5,153.5,67,5,0.983],[875,229,64,4,0.9788],[931.5,247.5,65,3,0.9844]]
+];
+
+test('strike the hilichurl who charged during the first approach step', async () => {
+    const {first} = walkUpToTheGuards(chargingGuard[0]);
+    const {second} = walkUpToTheGuards(chargingGuard[1]);
+    Object.assign(first.map, {"x":-1487.630859375,"y":2176.638671875,"map":"Teyvat","cameraAngle":250.5});
+    Object.assign(second.map, {"x":-1487.263671875,"y":2177.6865234375,"map":"Teyvat","cameraAngle":250.5});
+    first.hud.health.current = 3799;
+    second.hud.health.current = 3770;
+    // This was an ordinary combat image between steps.
+    delete second.hud.enemyBarObservation;
+
+    let latest = first;
+    const actions = [];
+    const batch = await native.fieldSequence(first, {
+        now:() => latest.timestamp, checkStop(){}, sleep(){},
+        encounterDeadline:35000, actionId:() => 'fight',
+        cameraDelta:acquisition.cameraDelta,
+        eligible:v => native.encounter(v,latest.timestamp,v.session,() => true,false,true),
+        fieldReady:() => false,
+        forward(v) {
+            actions.push(v.frameId);
+            latest = second;
+        },
+        observe:() => latest,
+        run(view,index) {
+            actions.push(native.fieldStrategy(view,index));
+            throw Error('Kaeya used his skill');
+        }
+    });
+    assert.equal(batch.error,'Kaeya used his skill');
+    assert.deepEqual(actions,[319,native.strategy]);
+});
+
+test('engage the nearby guard without a second look', async () => {
+    for (const group of chargingGuard.slice(1)) {
+        const {first, look, turns} = walkUpToTheGuards(group);
+        assert.ok(native.encounter(first,first.timestamp,first.session,() => true,false,true));
+        assert.equal(await look(),null);
+        assert.deepEqual(turns,[]);
+    }
+});
+
+test('a high bar still stops an uncertain approach', () => {
+    for (const change of [
+        v => v.hud.enemyBars[0].width = 65,
+        v => v.hud.enemyBars[2].height = 2,
+        v => v.hud.health.current = 3300,
+        v => v.map.y += 100
+    ]) {
+        const {first} = walkUpToTheGuards(chargingGuard[1]);
+        change(first);
+        assert.equal(native.encounter(first,first.timestamp,first.session,() => true,false,true),false);
+    }
+});

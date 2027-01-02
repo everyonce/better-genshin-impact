@@ -122,9 +122,27 @@
   return index === 0 && atHillCamp(view.map) && targets(view).some(inReach)
     ? burstOpening : strategy;
  }
- function fieldPack(o){
-  const h=o&&o.hud,bars=h&&h.enemyBars,n=targets(o).length;
-  return !!(Array.isArray(bars)&&n>=1&&(n<=3||n<=5&&h.health?.max===4015&&atHillCamp(o.map))&&bars.length===n&&Array.isArray(h.objectives)&&h.objectives.every(t=>typeof t==='string'&&!t.trim()));
+ // Frostgnaw can hit a guard who's a little off to the side.
+ function skillInReach(b) {
+  return b.height >= 6 && b.width >= 80 &&
+    Math.hypot((b.x - 960) / 425, (b.y - 550) / 180) <= 1;
+ }
+
+ // At the hut, a hilichurl charged while the others were still
+ // near the top of the screen. Keep that group in the threat count,
+ // but pick a target from the center where we know Kaeya can fight.
+ function fieldPack(o) {
+  const h = o?.hud, bars = h?.enemyBars;
+  if (!Array.isArray(bars) || !Array.isArray(h.objectives) ||
+      !h.objectives.every(t => typeof t === 'string' && !t.trim())) return false;
+  const hut = h.health?.max === 4015 && atHillCamp(o.map);
+  if (bars.length > (hut ? 5 : 3)) return false;
+
+  const visible = targets(o);
+  if (!visible.length) return false;
+  if (visible.length === bars.length) return true;
+  return hut && visible.some(skillInReach) &&
+    bars.every(b => visible.includes(b) || canFrameGuard(b));
  }
  // The route's threat observation can only request a new independently measured engine capture.
  function worldEntry(o,request,now,original,towerCandidate,first){
@@ -232,7 +250,7 @@
  // Use it to frame the group. Attacks still require ordinary targets.
  function canFrameGuard(b) {
   return b && [b.x,b.y,b.width,b.height,b.rectangularity].every(Number.isFinite) &&
-    b.x >= 350 && b.x <= 1600 && b.y >= 58 && b.y < 260 &&
+    b.x >= 350 && b.x <= 1600 && b.y >= 58 && b.y < 260 && !b.depletedRail &&
     b.width >= 60 && b.width <= 80 && b.height >= 3 && b.height <= 8 &&
     b.rectangularity >= .94 && b.rectangularity <= 1.05;
  }
@@ -275,6 +293,9 @@
   const end = request.createdAt + request.deadlineMs;
   const mark = highHutGuard(first);
   if (!mark || !(api.now() + 2500 < end) || !hutFightView(first,request,api)) return null;
+
+  // Don't pause to aim at a distant guard while one is charging us.
+  if (targets(first).some(skillInReach)) return null;
 
   function stillHere(view, previous) {
    return hutFightView(view,request,api) && view.frameId === previous.frameId + 1 &&
@@ -672,7 +693,11 @@
    const previous = lastMove;
    const tracked = routeApproach && approachedEnemy(previous, current, bars, nearest);
    // If a long stride broke tracking, choose again from the current view.
-   const bar = tracked ||
+   // A nearer guard can charge between steps. Take the available
+   // hit before following the previous target to the platform.
+   const charging = routeApproach && atHillCamp(current.map) &&
+    api.now() >= (api.approachBudget?.frostgnawReadyAt ?? 0) && bars.find(skillInReach);
+   const bar = charging || tracked ||
     (firstApproach && routeApproach && api.pack && enemyOnPath(current, bars)) ||
     nearest;
    let dx = api.cameraDelta([bar]);
@@ -698,8 +723,7 @@
    // Try Frostgnaw before the archer can retreat any farther to
    // the side. Limit this wider reach to one attempt per cooldown
    // during this exchange. Check damage as for every other rotation.
-   if (routeApproach && atHillCamp(current.map) && bar.height >= 6 && bar.width >= 80 &&
-       Math.hypot((bar.x - 960) / 425, (bar.y - 550) / 180) <= 1 &&
+   if (routeApproach && atHillCamp(current.map) && skillInReach(bar) &&
        api.now() >= (api.approachBudget?.frostgnawReadyAt ?? 0)) return current;
    if (routeApproach && dx === 0 && steps >= 8) {
     if (!canSettle || steps !== 8 || !almostWithinReach(current, bar))
@@ -802,6 +826,9 @@
   if(b.some(bar=>bar.damageTrail))return {status:'visible_enemy_damage',evidence:'post_hit_damage_trail'};
   if(a.some(bar=>bar.damageTrail))return unknown('A gold damage trail cannot establish prior red health width');
   if(a.concat(b).some(bar=>bar.depletedRail))return unknown('A depleted target rail measures the track, not the red health fill');
+  if ((atHillCamp(before.map) || atHillCamp(after.map)) &&
+      (a.length !== before.hud.enemyBars?.length || b.length !== after.hud.enemyBars?.length))
+   return unknown('Some enemies are outside the melee view');
   if(a.length!==1||b.length!==1)return unknown('Target count changed or is ambiguous');
   const am=before.map,bm=after.map;
   if(!am||!bm||am.map!==bm.map||![am.x,am.y,am.cameraAngle,bm.x,bm.y,bm.cameraAngle].every(Number.isFinite)||Math.hypot(am.x-bm.x,am.y-bm.y)>1||Math.abs((am.cameraAngle-bm.cameraAngle+540)%360-180)>3)return unknown('Camera or player position changed');

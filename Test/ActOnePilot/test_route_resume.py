@@ -485,14 +485,22 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         self.assertEqual([x['mission'] for x in pilot.calls], ['observe'])
 
     def test_city_stair_bootstrap_releases_once_then_uses_surveyed_landing(self):
+        self.dismount_from_wall(dict(x=-836.08, y=2198.67), -836, 2204.5)
+
+    def test_get_off_the_rock_and_walk_home(self):
+        self.dismount_from_wall(dict(x=-1493.32, y=2161.59, cameraAngle=89.5), -1491.75, 2163.5)
+
+    def dismount_from_wall(self, wall, x, y):
         field = controller_scene(objective='')
-        field['map'].update(x=-836.08, y=2198.67)
+        field['map'].update(wall)
         field['hud']['health'] = dict(current=3649, max=4015)
         climb = copy.deepcopy(field)
         climb['hud'].update(climbing=True, groundControls=False)
         climb['ocr'].extend([dict(text='X', x=1594, y=1022), dict(text='Space', x=1680, y=1024)])
         self.route = dict(objective=route_tool.EXPLORATION_OBJECTIVE,
-                          waypoints=[dict(map='Teyvat', x=-836, y=2204.5)])
+                          waypoints=[dict(map='Teyvat', x=x, y=y)])
+        goal, = self.route['waypoints']
+        self.assertFalse(route_tool.by_low_wall_exit(climb, dict(goal, x=x+4)))
         pilot = ReplayPilot(self.clock, [dict(mission='questStep', frames=3, source=field,
             result=dict(status='completed', step='cityStairRelease', sourceFrameId=2, groundedFrames=[3, 4], frameId=4)),
             dict(mission='questStep', source=controller_scene('inventory'), result=dict(pausedInventory=True)),

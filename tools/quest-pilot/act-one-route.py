@@ -2667,6 +2667,18 @@ def at_hill_ledge(source):
             and abs(pos['cameraAngle'] - 19) <= 5)
 
 
+def by_low_wall_exit(source, goal):
+    """Allow an on-foot start here only on a path leading away from this wall."""
+    if at_hut_notch(source):
+        exit_x, exit_y = -1491.75, 2163.5
+    else:
+        p = source['map']
+        if guild_rail_landmark(source) or math.hypot(p['x'] + 836.08, p['y'] - 2198.67) > 1.5:
+            return False
+        exit_x, exit_y = -836, 2204.5
+    return goal['map'] == 'Teyvat' and math.hypot(goal['x'] - exit_x, goal['y'] - exit_y) <= 1
+
+
 def low_wall_climb(source, session, expected_uid):
     """Limit a single native dismount to a surveyed low wall and both visible climb controls."""
     hud = source.get('hud') or {}
@@ -3747,13 +3759,12 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 dispatch('questStep', source, dict(step='worldInventoryClose'))
                 inspect_after_encounter = False
                 continue
-            # Only the previously surveyed bypass is eligible to start on this specific low wall.
+            # Start on a surveyed low wall only if we have a path off it.
             # Every other route retains its existing field, teleport, and start-near admission.
             if (not destination and objective == EXPLORATION_OBJECTIVE and not talk_to
                     and not state.get('cityStairRelease') and len(state['records']) == 1
-                    and not guild_rail_landmark(source)
-                    and math.hypot(points[0]['x'] + 836, points[0]['y'] - 2204.5) <= 1
                     and low_wall_climb(source, pilot.session, expected_uid)
+                    and by_low_wall_exit(source, points[0])
                     and (not start_near or math.hypot(source['map']['x'] - start_near['x'],
                         source['map']['y'] - start_near['y']) <= start_near['radius'])):
                 dismount_from_low_wall(source)

@@ -1646,6 +1646,80 @@ test('follow a jumping slime through Kaeya', () => {
     }
 });
 
+test('see over the rise when the grass breaks up a guard’s health bar', async () => {
+    const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
+    const {fresh} = harness();
+    const request = {step:'actTwoFieldCombat', entryScene:'world', session,
+        expectedUid:uid.text.split(' ')[1], expectedFrameId:6, createdAt:10000, deadlineMs:35000};
+    const pieces = [
+        {x:1023,y:332.5,width:22,height:3,rectangularity:1},
+        {x:1001,y:332.5,width:18,height:3,rectangularity:0.9558823529411765},
+        {x:987,y:332.5,width:6,height:3,rectangularity:0.85}];
+    const whole = [{x:1025,y:334,width:62,height:4,rectangularity:0.9562841530054644}];
+    let pending, now;
+    const tilts = [];
+
+    function scene(n,parts) {
+        const o = structuredClone(fresh);
+        const stamp = {frameId:n, capturedAt:10000 + (n-6)*350};
+        Object.assign(o,{frameId:n,timestamp:stamp.capturedAt+200,
+            map:{map:'Teyvat',x:-1497.63,y:2175.38,cameraAngle:292}});
+        const h = o.hud;
+        delete h.hostileDirectionArrow;
+        h.enemyBars = parts.filter(b => b.width >= 16);
+        h.enemyBarDiagnostic.fieldCandidates = parts;
+        Object.assign(h.captureStamp,stamp);
+        Object.assign(h.enemyBarObservation,stamp,{
+            state:h.enemyBars.length?'threat':'ambiguous',
+            acceptedCount:h.enemyBars.length,candidateCount:parts.length
+        });
+        return o;
+    }
+
+    const api = {
+        original:() => true, checkStop() {}, now:() => now,
+        observe() {
+            const o = pending.shift();
+            now = o.timestamp;
+            return o;
+        },
+        lowerCamera(view,dy) { tilts.push([view.frameId,dy]); }
+    };
+
+    function start() {
+        const first = scene(7,pieces);
+        now = first.timestamp;
+        tilts.length = 0;
+        pending = [scene(8,[pieces[2]]),scene(9,whole)];
+        return first;
+    }
+
+    assert.equal((await native.lookBelow(start(),request,api)).frameId,9);
+    assert.deepEqual(tilts,[[8,1100]]);
+
+    // When he still can't see, the fight must stop.
+    const first = start();
+    pending[1] = scene(9,[pieces[2]]);
+    await assert.rejects(native.lookBelow(first,request,api), /Still cannot see/);
+    assert.deepEqual(tilts,[[8,1100]]);
+
+    start();
+    assert.equal(await native.lookBelow(scene(7,whole),request,api),null);
+    for (const change of [v => v.map.cameraAngle += 90, v => v.map.x -= 12,
+            v => v.hud.enemyBarObservation.capturedAt--, v => v.hud.health.current = 1,
+            v => v.hud.enemyBarDiagnostic.fieldCandidates[1].y += 12]) {
+        const view = structuredClone(first);
+        change(view);
+        assert.equal(await native.lookBelow(view,request,api),null);
+    }
+    assert.equal(pending.length,2);
+    assert.equal(tilts.length,0);
+
+    const scout = {...request, mission:'questStep', step:'clearFieldCamera', deadlineMs:5000};
+    assert.equal((await native.clearCamera(scene(7,[pieces[2]]),scout,api)).frameId,9);
+    assert.deepEqual(tilts,[[8,1100]]);
+});
+
 test('Kaeya looks down when he sees the down arrow and takes the fight', async () => {
     const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
     const request = {step:'actTwoFieldCombat', entryScene:'world', session,

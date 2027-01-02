@@ -765,7 +765,7 @@ class GuardedPilot:
                     raise InventoryEntryUnavailable('A recognized inventory is required for this native step.')
             elif step == 'clearFieldCamera':
                 now = int(time.time() * 1000)
-                if fields.get('deadlineMs') != 5000 or not inside_kaeya(source, self.session, fields['expectedUid'], now):
+                if fields.get('deadlineMs') != 5000 or not can_clear_camera(source, self.session, fields['expectedUid'], now):
                     raise RouteError('Need a fresh view of Kaeya and the camera obstruction')
             elif step in ('actTwoFaceFieldEnemy', 'actTwoFaceRemainingEnemy'):
                 uid = "693306810" if step == 'actTwoFaceRemainingEnemy' else fields.get('expectedUid')
@@ -1242,6 +1242,30 @@ def inside_kaeya(frame, session, uid, now_ms):
             and not any(hud.get(k) for k in ('interact', 'aerialBossVisible', 'lowHealth'))
             and not any(hud.get('objectives', ())) and hp['max'] == 4015 and hp['current'] >= 4015 * .85
             and math.hypot(p['x'] + 1125.77, p['y'] - 2048.77) <= 22)
+
+
+def can_clear_camera(frame, session, uid, now_ms):
+    """Let the native pilot take a better look if grass is obscuring the bar."""
+    if inside_kaeya(frame, session, uid, now_ms):
+        return True
+    h = frame.get('hud') or {}
+    if (h.get('enemyBarObservation') or {}).get('state') != 'ambiguous':
+        return False
+    if not ready_to_find_enemy(frame, session, uid, now_ms):
+        return False
+
+    p = frame['map']
+    parts = (frame['hud'].get('enemyBarDiagnostic') or {}).get('fieldCandidates')
+    return (math.hypot(p['x'] + 1498, p['y'] - 2176.75) <= 8
+            and abs((p['cameraAngle'] - 292 + 180) % 360 - 180) <= 30
+            and frame['hud']['health']['max'] == 4015
+            and isinstance(parts, list) and 1 <= len(parts) <= 4
+            and all(isinstance(b, dict) and not b.get('warning')
+                    and all(type(b.get(k)) in (int, float) for k in
+                            ('x', 'y', 'width', 'height', 'rectangularity'))
+                    and 700 <= b['x'] <= 1220 and 300 <= b['y'] < 480
+                    and 2 <= b['width'] <= 40 and 3 <= b['height'] <= 4
+                    and .65 <= b['rectangularity'] <= 1 for b in parts))
 
 
 def enemy_below_kaeya(frame, uid, now_ms):
@@ -3728,7 +3752,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             if inspect_after_encounter:
                 raise RouteError('Encounter handoff did not settle in the expected inventory.')
             if (allow_field_combat and not state.get('freedFieldCamera')
-                    and inside_kaeya(source, pilot.session, expected_uid, now_ms)
+                    and can_clear_camera(source, pilot.session, expected_uid, now_ms)
                     and (not start_near or 'startNearVerified' in state or
                          math.hypot(source['map']['x'] - start_near['x'],
                                     source['map']['y'] - start_near['y']) <= start_near['radius'])):
@@ -3738,7 +3762,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 save()
                 look = dispatch('questStep', source, dict(step='clearFieldCamera', expectedUid=expected_uid, deadlineMs=5000))
                 if look['status'] != 'completed':
-                    raise RouteError('Cannot see the ledge')
+                    raise RouteError('Could not clear the camera')
                 continue
             phase, value = route_phase(source, expected_uid, authorized_objectives,
                 allow_dialogue=allow_dialogue, journal_resume=journal_resume, now_ms=now_ms,

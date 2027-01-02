@@ -58,6 +58,22 @@ class LeavingTheLedgeTests(unittest.TestCase):
         hud['cameraInsideCharacter']['capturedAt'] -= 1
         self.assertFalse(can_see_the_cape())
 
+    def test_look_over_the_grass(self):
+        view = controller_scene(objective='')
+        view['map'].update(x=-1498.5, y=2177.4, cameraAngle=292)
+        record_ground_scan(view)
+        h = view['hud']
+        h['health'].update(current=4015, max=4015)
+        h['enemyBarObservation'].update(candidateCount=1, state='ambiguous',
+                                        reason='unanchored_bar_shaped_components')
+        dot = dict(x=947.5, y=307.5, width=3, height=3, rectangularity=1)
+        h['enemyBarDiagnostic'] = dict(fieldCandidates=[dot])
+        label = next(r['text'] for r in view['ocr'] if r['text'].startswith('UID:'))
+        args = (view, view['session'], label.removeprefix('UID:').strip(), view['timestamp'])
+        self.assertTrue(route_tool.can_clear_camera(*args))
+        h['enemyBarObservation']['capturedAt'] -= 1
+        self.assertFalse(route_tool.can_clear_camera(*args))
+
     def test_find_the_slime_again(self):
         view = controller_scene(objective='')
         view['map'].update(x=-1128.66, y=2049.06, cameraAngle=4)

@@ -490,12 +490,47 @@
  // As Kaeya starts down the ledge, the slime can land at his feet
  // between seeing it and taking a swing. Look down once. If it jumps
  // back into the picture before then, use that view.
+
+ function uphillAtHut(p) {
+  return p?.map === 'Teyvat' && [p.x,p.y,p.cameraAngle].every(Number.isFinite) &&
+   Math.hypot(p.x + 1498, p.y - 2176.75) <= 8 && Math.abs(angleDiff(p.cameraAngle,292)) <= 30;
+ }
+
+ // Scout with the camera only. At the last bend before the hut, a bar
+ // 63 px wide split into three pieces as its owner passed through the
+ // grass. By the boulder, only the last red square was still visible.
+ function clippedByRidge(view) {
+  if (!uphillAtHut(view?.map)) return false;
+  const parts = view.hud?.enemyBarDiagnostic?.fieldCandidates;
+  if (!Array.isArray(parts) || parts.length < 1 || parts.length > 4) return false;
+  if (!parts.every(b => b && !b.warning &&
+    [b.x,b.y,b.width,b.height,b.rectangularity].every(Number.isFinite) &&
+    b.x >= 700 && b.x <= 1220 && b.y >= 300 && b.y < 480 &&
+    b.width >= 2 && b.width <= 40 && b.height >= 3 && b.height <= 4 &&
+    b.rectangularity >= .65 && b.rectangularity <= 1)) return false;
+
+  if (parts.length === 1) return view.hud.enemyBars.length === 0;
+  return parts.slice().sort((a,b) => a.x-b.x).every((b,i,row) => {
+   if (i === 0) return true;
+   const left = row[i-1];
+   const gap = b.x - left.x - (left.width + b.width)/2;
+   return gap > 0 && gap <= 8 && Math.abs(b.y - left.y) <= .5;
+  });
+ }
+
+ function obstructionAt(p) {
+  if (byWindriseLedge(p)) return underTheCamera;
+  return uphillAtHut(p) ? clippedByRidge : null;
+ }
+
  async function lookBelow(first, request, api) {
   if (request.step !== 'actTwoFieldCombat' || request.entryScene !== 'world' ||
-      first?.frameId !== request.expectedFrameId + 1 || !byWindriseLedge(first.map)) return null;
+      first?.frameId !== request.expectedFrameId + 1) return null;
+  const obstruction = obstructionAt(first.map);
+  if (!obstruction) return null;
 
-  const view = await betterAngle(first,request,api,underTheCamera);
-  if (view && !fieldPack(view)) throw Error('Still cannot see the enemy at his feet');
+  const view = await betterAngle(first,request,api,obstruction);
+  if (view && !fieldPack(view)) throw Error('Still cannot see the enemy');
   return view;
  }
 
@@ -510,6 +545,8 @@
     request.groundHandoff;
   const look = request.mission === 'questStep' && request.step === 'clearFieldCamera' &&
     first?.frameId === request.expectedFrameId + 1 && request.deadlineMs === 5000;
+  if (look && uphillAtHut(first.map))
+   return betterAngle(first,request,api,clippedByRidge);
   if (!byWindriseLedge(first?.map) || !(walk || look)) return null;
   return betterAngle(first,request,api,insideCharacter,true);
  }

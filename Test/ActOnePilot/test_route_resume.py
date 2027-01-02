@@ -2610,6 +2610,24 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         with self.assertRaises(route_tool.RouteError):
             limit()
 
+    def test_controller_requests_collection_only_on_an_exploration_walk(self):
+        self.route.update(collectLoot=True, objective=route_tool.EXPLORATION_OBJECTIVE)
+        for invalid in (dict(objective='Talk to Amber'), dict(talkTo='Katheryne'), dict(collectLoot='yes')):
+            with self.subTest(invalid), self.assertRaises(route_tool.RouteError):
+                route_tool.validate_route(self.route | invalid)
+
+        arrival = self.arrival(len(self.route['waypoints']), controller_scene('inventory'))
+        arrival['result'].update(pauseVerified=True,
+            pauseProof=dict(verified=True, session='route-session', kind='inventory'))
+        pilot = ReplayPilot(self.clock, [arrival], source=controller_scene(objective=''))
+        pilot.continuous_walk_limit_ms = lambda _: 45000
+        result = self.run_controller(pilot, continuous_ground='park')
+
+        self.assertEqual(result['status'], 'arrived', result.get('reason'))
+        walk, = [r for r in pilot.calls if r['mission'] == 'navigation']
+        self.assertIs(walk['collectLoot'], True)
+        self.assertEqual(walk['expectedUid'], result['expectedUid'])
+
     def test_only_extend_a_long_walk_if_the_pilot_and_route_both_have_time(self):
         # The controller spends 20 ms observing before it can walk.
         for case, limit, distance, available, expected in [

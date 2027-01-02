@@ -4872,14 +4872,19 @@ function createActOneAdapter(sessionId,options) {
             }
         }
     }
-    // Both pitch adjustments take place during a walk with all movement keys up.
-    function pitchOnRoad(o, sourceGuard, type, dy) {
+    // Any change of view during a walk needs the current road image
+    // and all movement keys up.
+    function requireRoadView(o, sourceGuard) {
         checkStop();ready();
         if(held!==null||!request||request.mission!=='navigation'||!request.groundHandoff||
            typeof sourceGuard!=='function'||!lastObservation||!o||request.session!==o.session||
            lastObservation.session!==o.session||lastObservation.timestamp!==o.timestamp||
            lastObservation.frameId!==o.frameId)throw new Error('Current road capture required');
         sourceGuard();
+    }
+
+    function pitchOnRoad(o, sourceGuard, type, dy) {
+        requireRoadView(o, sourceGuard);
         events.push({type:type,dy:dy,frameId:o.frameId,startedAt:Date.now()});
         moveMouseBy(0,dy);
     }
@@ -6808,7 +6813,7 @@ function createActOneAdapter(sessionId,options) {
             return true;
         },
         focusGame: async function () { sessionReady(); await genshin.focusGame(); ready(); },
-        requireInputReady: ready, keyPress: async function (key,source) {
+        requireInputReady: ready, keyPress: async function (key,source,beforePress) {
             var closingJournal=key==='VK_ESCAPE' && lastObservation && lastObservation.hud.journal;
             // Only an explicit observation supplies provenance; legacy omitted/numeric arguments stay unchanged.
             var explicit=source&&typeof source==='object',frameId,sourceGuard;
@@ -6829,6 +6834,7 @@ function createActOneAdapter(sessionId,options) {
                        JSON.stringify(source.hud)!==JSON.stringify(lastObservation.hud)||
                        JSON.stringify(source.map)!==JSON.stringify(lastObservation.map))
                         throw new Error('Explicit key source changed or expired before input');
+                    if (beforePress) beforePress();
                 };
             }
             await boundedKey(key,60,frameId,sourceGuard);
@@ -12694,10 +12700,11 @@ function createActOneAdapter(sessionId,options) {
             var row = matches[0]; events.push({ type: 'dialogueChoice', label: label, frameId: lastObservation.frameId, startedAt: Date.now() });
             click(Math.round(row.x + row.width / 2), Math.round(row.y + row.height / 2));
         },
-        // Use Genshin's own camera reset to leave the gate or restore pitch outside the Guild.
+        // Restore Genshin's level view after looking down in the market or gate.
         resetCamera: function(o,sourceGuard,street) {
-            requireWaypointView(o,sourceGuard);
-            var event={type:street==='guild'?'guildViewReset':'gateViewReset',button:'middle',frameId:o.frameId,startedAt:Date.now(),completed:false};
+            if (street === 'bridge') requireRoadView(o,sourceGuard);
+            else requireWaypointView(o,sourceGuard);
+            var event={type:street==='bridge'?'bridgeViewReset':street==='guild'?'guildViewReset':'gateViewReset',button:'middle',frameId:o.frameId,startedAt:Date.now(),completed:false};
             events.push(event);
             try {
                 middleButtonClick();

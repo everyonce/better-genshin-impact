@@ -1,0 +1,11 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "collectLoot": true,
+  "startNear": {"map": "Teyvat", "x": -1485, "y": 2204.5, "radius": 4},
+  "provenance": "Return by the same steps and rejoin the walk to Mondstadt.",
+  "waypoints": [
+    {"map": "Teyvat", "x": -1484.25, "y": 2201},
+    {"map": "Teyvat", "x": -1481.75, "y": 2197.5},
+    {"map": "Teyvat", "x": -1478.27, "y": 2195.04}
+  ]
+}

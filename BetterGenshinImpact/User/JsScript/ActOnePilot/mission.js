@@ -69,6 +69,14 @@ var ActOneMission = (function () {
         return Math.abs(x*dy-y*dx)<=1.75*span && Math.abs(x*dx+y*dy)<=(span+.01)*span;
     }
 
+    // Leaving the market we can still be looking almost straight at
+    // the paving. Before the walk out to the camps, restore the
+    // horizon at the open end of the bridge.
+    function towardEastRoad(request, target) {
+        return request.objective === 'Explore for Adventure Rank' && request.groundHandoff === 'world' &&
+            !request.talkTo && target.x === -1069 && target.y === 2161.5;
+    }
+
     function straightAdvance(m,stream){
         var p=stream.frame.map,target=stream.target;
         var remaining=Math.hypot(target.x-m.x,target.y-m.y);
@@ -1469,6 +1477,70 @@ var ActOneMission = (function () {
         var lastMeasured=null, refreshFrames=[], fountainFrames=[], burstFrames=[];
         var namedAccountRefresh=null;
         var archTrack=[];
+        var pickups = request.collectLoot ? [] : null;
+        var waitingForLoot, lootKeyReleased;
+
+
+        // Resetting can turn Kaeya around to face the camera. Get
+        // the new heading before choosing the next movement.
+        async function lookOutFromBridge() {
+            var from = current;
+            await api.resetCamera(from,roadGuard,'bridge');
+            var done = api.now();
+            await api.sleep(900);
+            current = await observe();
+            api.checkStop();
+            if (current?.frameId > from.frameId && measuredField(request,current,api.now()) &&
+                current.hud.captureStamp.capturedAt >= done &&
+                current.hud.health.max === from.hud.health.max &&
+                current.hud.health.current === from.hud.health.current &&
+                Math.hypot(current.map.x - from.map.x, current.map.y - from.map.y) <= 2) return null;
+            return 'Could not confirm the view after resetting the camera on the bridge';
+        }
+
+        // A reward can appear a few frames after the F press.
+        // Look for it in the next images the walk already needs.
+        function confirmLoot() {
+            var now = api.now();
+            if (now - lootKeyReleased <= 2000 &&
+                    Math.hypot(waitingForLoot.x - current.map.x, waitingForLoot.y - current.map.y) <= 3) {
+                if (current.frameId <= waitingForLoot.selected ||
+                        !measuredField(request,current,now) ||
+                        current.hud.captureStamp.capturedAt < lootKeyReleased) return;
+                var reward = lootReward(current,waitingForLoot.name);
+                if (!reward) return;
+                waitingForLoot.reward = reward;
+                waitingForLoot.received = current.frameId;
+            }
+            waitingForLoot = null;
+        }
+
+        async function collectIfSelected() {
+            var started = api.now();
+            if (pickups.length >= 6 || started + 1800 >= began + request.deadlineMs) return false;
+            var name = selectedLoot(current);
+            if (!name || lootReward(current,name)) return false;
+
+            // Don't keep pressing F on a prompt that stays on the screen.
+            if (pickups.some(p => p.name === name && !p.reward &&
+                    Math.hypot(p.x - current.map.x, p.y - current.map.y) <= 3)) return false;
+
+            if (!measuredField(request,current,started) || groundScanStopReason(current,started)) return false;
+            api.checkStop();
+            await api.keyPress('VK_F',current,roadGuard);
+            lootKeyReleased = api.now();
+            totalInputMs += lootKeyReleased - started;
+
+            waitingForLoot = {name, x: current.map.x, y: current.map.y, selected: current.frameId};
+            pickups.push(waitingForLoot);
+
+            // Give the lid time to open.
+            await api.sleep(campChests.has(name) ? 650 : 220);
+            current = await observe();
+            // Re-enter the walking loop so the new image passes
+            // all the usual checks before we send another input.
+            return true;
+        }
         var roadViews=[];
         var mapFixes=[];
         // Wait on foot when the minimap briefly loses position, as it can under the city gate.
@@ -1632,6 +1704,7 @@ var ActOneMission = (function () {
             var result={ status: 'stopped', reason: reason, nextWaypointIndex: waypointIndex, inputMs: totalInputMs, turns: turns, movements: movements, jumpRecoveries: jumpRecoveries, climbSteps:climbSteps, climbReleases:climbReleases };
             if (archTrack.length) result.archTrack=archTrack;
             if (roadViews.length) result.sideSteps=roadViews;
+            if (pickups?.length) result.pickups=pickups;
             if (headingSamples.length) result.walkedHeadings=headingSamples;
             if (refreshFrames.length) result.passiveGroundRefreshFrames=refreshFrames.slice();
             if (fountainFrames.length) result.fountainRecheckFrames=fountainFrames.slice();
@@ -1681,6 +1754,7 @@ var ActOneMission = (function () {
             var turnSource=null, lastTurnPixels=0;
             var target = request.waypoints[w];
             if (useAdviser) api.setGpuAdviserWaypoint(target);
+            var restoreHorizon=!!api.resetCamera && towardEastRoad(request,target);
             var namedFinal = typeof request.talkTo === 'string' && w === request.waypoints.length - 1;
             while (true) {
                 api.checkStop();
@@ -1896,7 +1970,8 @@ var ActOneMission = (function () {
                 if (arrivalRadius === .5 && target.x === -1323.47 && target.y === 2566.12 &&
                     statueHealingApproach(request, current)) arrivalRadius = 2.5;
                 // Leave 0.25 map units for localization jitter during the independent arrival checks.
-                if (request.groundHandoff && w === request.waypoints.length - 1)
+                // Also walk within reach of an item at the last waypoint.
+                if ((request.groundHandoff || pickups) && w === request.waypoints.length - 1)
                     arrivalRadius = Math.min(arrivalRadius, 1.75);
                 if (namedFinal) arrivalRadius = Math.min(arrivalRadius, .75);
                 if (distance > 150) return stop('Waypoint farther than the allowed local segment');
@@ -1914,6 +1989,31 @@ var ActOneMission = (function () {
                         headingSamples.push({from:afterForward.groundWitness.frameId,to:current.frameId,
                             measured:along,minimap:current.map.cameraAngle,moved:moved,closer:closer,used:useful});
                         measuring=false;
+                    }
+                }
+                if (restoreHorizon) {
+                    restoreHorizon = false;
+                    var atBridge = Math.hypot(current.map.x + 1052.1, current.map.y - 2171.9) <= 5;
+                    if (atBridge && !current.hud.interact && measuredField(request,current,api.now()) &&
+                        began + request.deadlineMs - api.now() >= 2000) {
+                        var problem;
+                        try {
+                            problem = await lookOutFromBridge();
+                        } catch (error) {
+                            problem = await recheckWithheld(error,target);
+                        }
+                        if (problem) return stop(problem);
+                        continue;
+                    }
+                }
+                if (waitingForLoot) confirmLoot();
+                if (pickups && current.hud.interact) {
+                    try {
+                        if (await collectIfSelected()) continue;
+                    } catch (error) {
+                        var reason = await recheckWithheld(error,target);
+                        if (reason) return stop(reason);
+                        continue;
                     }
                 }
                 if ((!investigating || namedFinal) && distance <= arrivalRadius) { afterForward = null; stalled = 0; break; }
@@ -2112,6 +2212,7 @@ var ActOneMission = (function () {
         var arrival={ status: 'arrived', nextWaypointIndex: request.waypoints.length, inputMs: totalInputMs, turns: turns, movements: movements, jumpRecoveries: jumpRecoveries, climbSteps:climbSteps, climbReleases:climbReleases };
         if (archTrack.length) arrival.archTrack=archTrack;
         if (roadViews.length) arrival.sideSteps=roadViews;
+        if (pickups?.length) arrival.pickups=pickups;
         if (headingSamples.length) arrival.walkedHeadings=headingSamples;
         if (refreshFrames.length) arrival.passiveGroundRefreshFrames=refreshFrames.slice();
         if (fountainFrames.length) arrival.fountainRecheckFrames=fountainFrames.slice();
@@ -2281,6 +2382,50 @@ var ActOneMission = (function () {
             return r.text.trim() === name && r.x >= 600 && r.x <= 1200 && r.y >= 820 && r.y < 900;
         }).length === 1;
     }
+
+    // Free overworld rewards that can't open a menu or spend currency.
+    var campChests = new Set(['Common Chest','Exquisite Chest','Precious Chest','Luxurious Chest']);
+    var campDrops = new Set(['Damaged Mask','Firm Arrowhead','Dead Ley Line Branch',
+        "Wanderer's Advice","Adventurer's Experience",'Enhancement Ore','Fine Enhancement Ore']);
+
+    function selectedLoot(frame) {
+        var key, row;
+        var rows = frame.ocr || [];
+        for (var r of rows) {
+            if (r.text.trim() !== 'F' || !(r.x >= 1080 && r.x <= 1170 && r.y >= 400 && r.y <= 720)) continue;
+            if (key) return null;
+            key = r;
+        }
+        if (!key) return null;
+
+        for (var item of rows) {
+            if (!(item.x >= 1150 && item.x <= 1550 &&
+                    Math.abs(item.y + item.height/2 - (key.y + key.height/2)) < 20)) continue;
+            if (row) return null;
+            row = item;
+        }
+        if (!row) return null;
+        var name = row.text.trim().replace(/\u2019/g, "'");
+        return campChests.has(name) || campDrops.has(name) ? name : null;
+    }
+
+    // Opening a chest can show a new Adventure EXP banner above
+    // the character. Item drops appear on the left under "Obtained".
+    function lootReward(frame, name) {
+        var chest = campChests.has(name);
+        var label = chest ? 'Adventure EXP' : name;
+        var row = (frame.ocr || []).find(r => {
+            var obtained = r.x >= 35 && r.x < 500 && r.y > 300 && r.y < 850;
+            var banner = chest && r.y > 90 && r.y < 220 && Math.abs(r.x + r.width/2 - 960) < 60;
+            if (!obtained && !banner) return false;
+
+            var text = r.text.trim().replace(/\u2019/g, "'");
+            if (text === label) return !chest;
+            return text.startsWith(label) && /^\s*[×x+]\s*[1-9]\d*$/.test(text.slice(label.length));
+        });
+        return row ? row.text : null;
+    }
+
     // Both navigation and interaction use the same single-frame, vertically aligned F/name pair.
     function namedNpcPrompt(frame, name) {
         var rows = frame.ocr || [];

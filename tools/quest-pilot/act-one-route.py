@@ -136,6 +136,10 @@ def validate_route(value):
             value['blessing'] == 'starfell' and 'talkTo' not in value
             and value['objective'] == EXPLORATION_OBJECTIVE and to_starfell_statue(waypoints)):
         raise RouteError('A blessing belongs to a recovery trip ending at the lake statue.')
+    if 'collectLoot' in value and (
+            value['collectLoot'] is not True or value['objective'] != EXPLORATION_OBJECTIVE
+            or 'talkTo' in value or 'blessing' in value):
+        raise RouteError('Only free exploration walks can collect loot.')
     return value['objective'], waypoints
 
 
@@ -678,6 +682,12 @@ class GuardedPilot:
                 raise RouteError('Invalid named NPC request.')
         if mission == 'navigation' and fields.get('objective') == EXPLORATION_OBJECTIVE:
             expected_fields['navigation'].add('requireMeasuredGround')
+            if 'collectLoot' in fields:
+                if (fields['collectLoot'] is not True or 'talkTo' in fields
+                        or not isinstance(fields.get('expectedUid'), str)
+                        or not re.fullmatch(r'[0-9]{9,10}', fields['expectedUid'])):
+                    raise RouteError('Loot collection requires a walk on the expected account.')
+                expected_fields['navigation'].update(('collectLoot', 'expectedUid'))
             if 'groundHandoff' in fields:
                 if (fields['groundHandoff'] not in ('world','park')
                         or 'talkTo' in fields and (fields['talkTo'] != 'Katheryne' or fields['groundHandoff'] != 'world')
@@ -3931,6 +3941,8 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 if metres >= 95:
                     walk_ms = ground_limit_ms
             fields = dict(objective=value, waypoints=suffix, deadlineMs=min(walk_ms, remaining - reserve))
+            if route.get('collectLoot'):
+                fields.update(collectLoot=True, expectedUid=expected_uid)
             if not talk_to and value == EXPLORATION_OBJECTIVE and to_starfell_statue(points):
                 # Include the 6.5 seconds navigation reserves for letting go of a ledge.
                 fields['deadlineMs'] = min(fields['deadlineMs'], 10000 + 6500)

@@ -314,6 +314,10 @@ The patrol follows 72 waypoints per lap. On the way out, Kaeya stays on the road
 
 The controller records `hillCampFrameId` in each lap's `result.json`. That's the view that proves he reached clear ground in front of the hut. Before starting another lap, he also has to cross the bridge both ways, speak with Katheryne and walk back to the departure point. If he can't verify any of those, he stops.
 
+To collect free items during an exploration walk, set `"collectLoot": true` in its route file. For an example, see [the walk up to the chest](routes/mondstadt-hut-chest.json). Regular patrols leave this off.
+
+When the game offers a known chest or item, BetterGI stops and reads the active F prompt from the current walk image. It skips “Cook,” conversations and ambiguous prompts. In the walk result, `pickups` records what Kaeya tried to collect. A `reward` with a `received` frame means the game also displayed a new matching reward. Without those fields the pickup is unconfirmed. On the way out to the camps, Kaeya also restores the camera at the end of the bridge so the horizon is visible again after looking down in town.
+
 ## Update idle pilot scripts
 
 After a public route has retired, replace named scripts in its existing RDP child. Pass the completed run’s `.rdp` directory, the Git commit matching the installed files, the desired commit and the top-level JavaScript filenames.

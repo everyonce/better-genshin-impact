@@ -192,6 +192,12 @@ var ActOnePilot = (function () {
                     return 'Measured ground is available only for explicit exploration';
                 allowed.push('requireMeasuredGround');
             }
+            if (r.collectLoot !== undefined) {
+                if (r.collectLoot !== true || r.talkTo !== undefined ||
+                    r.requireMeasuredGround !== true || typeof r.expectedUid !== 'string' ||
+                    !/^[0-9]{9,10}$/.test(r.expectedUid)) return 'Expected an exploration walk for this account';
+                allowed.push('collectLoot','expectedUid');
+            }
             if (typeof r.objective !== 'string' || !r.objective.trim() || r.objective.length > 160) return 'Expected objective required';
             if (!Array.isArray(r.waypoints) || r.waypoints.length < 1 || r.waypoints.length > 10) return 'Invalid waypoints';
             if (!integer(r.deadlineMs, 1000, 90000)) return 'Invalid navigation deadline';

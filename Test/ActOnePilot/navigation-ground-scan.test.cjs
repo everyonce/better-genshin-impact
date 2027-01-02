@@ -2194,6 +2194,139 @@ test('named navigation requires an exact NPC and UID, and ordinary navigation ke
     for(const change of [{expectedUid:null},{talkTo:' '},{mission:'observe'}])assert.ok(validate({...named,...change}));
 });
 
+// The prompts Kaeya passed on the way to the hut and at the bottom of its stairs.
+const maskPrompt = [{"text":"F","x":1096,"y":520,"width":45,"height":37},{"text":"Damaged Mask","x":1212,"y":522,"width":229,"height":35}];
+const cookPrompt = [{"text":"F","x":1094,"y":518,"width":61,"height":41},{"text":"Cook","x":1214,"y":520,"width":85,"height":37}];
+const lootUid = '000000001';
+const lootWalk = {...request, collectLoot: true, expectedUid: lootUid};
+
+async function visitLoot({plan = lootWalk, prompts = maskPrompt, reward, prior, state = 'clear'} = {}) {
+    let id = 1;
+    const feed = item => item ? [{text: item, x: 140, y: 510, width: 200, height: 35}] : [];
+    function view(now, obtained) {
+        const o = frame(++id, now, target.y, state);
+        o.hud.interact = true;
+        o.ocr = [{text: lootUid, x: 1700, y: 1050}, ...prompts, ...feed(obtained)];
+        return o;
+    }
+    const presses = [];
+    const {result} = await run(view(8000, prior), now => view(now, reward), {
+        keyPress(key, source, guard) {
+            guard();
+            presses.push([key, source.frameId]);
+            assert.equal(presses.length, 1);
+        },
+    }, plan);
+    return {result, presses};
+}
+
+test('continues the walk after Genshin confirms a pickup', async () => {
+    const reward = 'Damaged Mask × 1';
+    const {result, presses} = await visitLoot({reward});
+    assert.equal(result.status, 'arrived');
+    assert.deepEqual(presses, [['VK_F', 2]]);
+    assert.deepEqual(result.pickups, [{name:'Damaged Mask', x:target.x, y:target.y, selected:2, reward, received:3}]);
+});
+
+test('leaves an unconfirmed pickup in the record without repeating it', async () => {
+    const {result, presses} = await visitLoot({reward:'Mora × 16'});
+    assert.equal(presses.length, 1);
+    assert.equal(result.pickups[0].received, undefined);
+});
+
+test('skips the pot, ambiguous prompts, existing rewards and unsafe pickups', async () => {
+    for (const options of [
+        {plan:request}, {prompts:cookPrompt}, {prompts:[...maskPrompt, cookPrompt[1]]},
+        {prior:'Damaged Mask × 1'}, {state:'threat'}, {plan:{...lootWalk, expectedUid:'000000002'}},
+    ]) assert.deepEqual((await visitLoot(options)).presses, []);
+});
+
+test('only an explicit, account-bound exploration walk can collect', () => {
+    const validate = value => engine.validate(value, request.session, 1, {}, 8000);
+    assert.equal(validate(lootWalk), null);
+    assert.equal(validate({...lootWalk, groundHandoff:'world'}), null);
+    for (const change of [
+        {collectLoot:'yes'}, {expectedUid:undefined}, {requireMeasuredGround:undefined},
+        {talkTo:'Katheryne'}, {objective:'Talk to Amber'}, {mission:'questStep'},
+    ]) assert.notEqual(validate({...lootWalk, ...change}), null);
+});
+
+test('records the Adventure EXP from the chest', async () => {
+    const prompts = [maskPrompt[0], {...maskPrompt[1], text:'Exquisite Chest'}];
+    const {result} = await visitLoot({prompts, reward:'Adventure EXP +20'});
+    assert.equal(result.pickups[0].reward, 'Adventure EXP +20');
+});
+
+test('recognizes a late Adventure EXP banner on the last step to the chest', async () => {
+    const banner = {"text":"Adventure EXP +275","x":834,"y":155,"width":257,"height":29};
+    const label = {...maskPrompt[1], text:'Exquisite Chest'};
+    function see(id,now,distance,prompt,reward) {
+        const o = frame(id, now, target.y - distance, 'clear');
+        o.ocr.push({text:lootUid, x:1700, y:1050});
+        if (prompt) {
+            o.hud.interact = true;
+            o.ocr.push(maskPrompt[0], label);
+        }
+        if (reward) o.ocr.push(reward);
+        return o;
+    }
+
+    // Kaeya is still a few steps short of the waypoint. The prompt
+    // appears first, then the lid opens, then the reward arrives.
+    for (const row of [banner, {...banner, x:620}, {...banner, text:'Adventure EXP +0'}]) {
+        const images = [[3,true], [3,false], [1,false,row]];
+        let presses = 0, id = 2;
+        const {result,moves} = await run(see(2,8000,4),
+            now => see(++id, now, ...images.shift()), {
+                keyPress(key,source,guard) {
+                    guard();
+                    assert.equal(key,'VK_F');
+                    assert.equal(source.frameId,3);
+                    presses++;
+                }
+            }, lootWalk);
+        assert.equal(result.status,'arrived');
+        assert.equal(presses,1);
+        assert.equal(moves.length,2);
+        assert.equal(images.length,0);
+        assert.equal(result.pickups[0].received,row === banner ? 5 : undefined);
+    }
+});
+
+test('restore the horizon before leaving the bridge for the camps', async () => {
+    const end = {"map":"Teyvat","x":-1052.1,"y":2171.9};
+    const road = {"map":"Teyvat","x":-1069,"y":2161.5};
+    for (const mode of ['outbound','inbound','nextLeg','displaced','hurt']) {
+        const waypoints = mode === 'inbound' ? [road,end] : [end,road];
+        const plan = {...request, groundHandoff:'world', waypoints:mode === 'nextLeg' ? [road] : waypoints, expectedUid:lootUid};
+        let moved = false, resets = 0, id = 1;
+        function view(now) {
+            const o = frame(++id,now,0,'clear');
+            o.map = {...waypoints[moved ? 1 : 0], cameraAngle:mission.bearing(...waypoints)};
+            o.ocr.push({text:lootUid, x:1700, y:1050});
+            if (resets && mode === 'displaced') o.map.y += 8;
+            if (resets && mode === 'hurt') o.hud.health.current -= 100;
+            return o;
+        }
+
+        const {result} = await run(view(8000),view,{
+            resetCamera(o,guard,where) {
+                assert.equal(o.map.x,end.x);
+                assert.equal(where,'bridge');
+                assert.equal(moved,false);
+                guard();
+                resets++;
+            },
+            forward() { moved = true; },
+        },plan);
+
+        assert.equal(resets,mode === 'inbound' ? 0 : 1);
+        const ok = !['hurt','displaced'].includes(mode);
+        assert.equal(moved,ok);
+        assert.equal(result.status,ok ? 'arrived' : 'stopped');
+    }
+});
+
 test('take the first step on a walk as long as the pilot supports', async () => {
     const plan = {...request, groundHandoff:'world', expectedUid:'000000001',
         deadlineMs:engine.continuousWalkLimitMs};

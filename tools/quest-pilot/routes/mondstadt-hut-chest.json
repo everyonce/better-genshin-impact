@@ -1,0 +1,11 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "collectLoot": true,
+  "startNear": {"map": "Teyvat", "x": -1478.27, "y": 2195.04, "radius": 6},
+  "provenance": "The game marked a chest 25 m away on the approach from the fence. From the clearing and the foot of the stairs, Kaeya could see the chest on the deck between the carved posts.",
+  "waypoints": [
+    {"map": "Teyvat", "x": -1481.75, "y": 2197.5},
+    {"map": "Teyvat", "x": -1484.25, "y": 2201},
+    {"map": "Teyvat", "x": -1485, "y": 2204.5}
+  ]
+}

@@ -39,6 +39,31 @@ class FakeClock:
         self.on_poll(request)
 
 
+class LeavingTheLedgeTests(unittest.TestCase):
+    """A slime can jump from above Kaeya to below the field of view."""
+
+    def test_find_the_slime_again(self):
+        view = controller_scene(objective='')
+        view['map'].update(x=-1128.66, y=2049.06, cameraAngle=4)
+        record_ground_scan(view)
+        hud = view['hud']
+        hud['health'].update(current=4002, max=4015)
+        hud['enemyBarObservation'].update(
+            candidateCount=1, state='ambiguous', reason='unanchored_bar_shaped_components')
+        diamond = dict(hud['captureStamp'], x=991.5, y=933, warning='enemy-below')
+        hud['enemyBarDiagnostic'] = dict(fieldCandidates=[diamond])
+
+        def phase():
+            step, _ = route_tool.route_phase(
+                view, '693306810', [route_tool.EXPLORATION_OBJECTIVE], allow_dialogue=False,
+                journal_resume=False, now_ms=view['timestamp'], allow_field_combat=True)
+            return step
+
+        self.assertEqual(phase(), 'fieldCombat')
+        diamond['frameId'] -= 1
+        self.assertEqual(phase(), 'wait')
+
+
 class TowerRoadTests(unittest.TestCase):
     """The minimap didn't scroll after the last sidestep. Reopening revealed Kaeya was there."""
 

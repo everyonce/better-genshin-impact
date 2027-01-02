@@ -1644,3 +1644,53 @@ test('follow a jumping slime through Kaeya', () => {
         assert.deepEqual(native.targets(scene), []);
     }
 });
+
+test('Kaeya looks down when he sees the down arrow and takes the fight', async () => {
+    const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
+    const request = {step:'actTwoFieldCombat', entryScene:'world', session,
+        expectedUid:'693306810', expectedFrameId:6, createdAt:10000, deadlineMs:35000};
+    const {fresh} = harness();
+    const bar = {x:999.5, y:603, width:158, height:12, rectangularity:.96};
+    let views, now = 10300, tilted = false;
+
+    function atHisFeet(frameId,bars=[]) {
+        const t = 10100 + (frameId-7)*400;
+        const view = JSON.parse(JSON.stringify(fresh));
+        Object.assign(view,{frameId,timestamp:t+200,map:{map:'Teyvat',x:-1128.65,y:2049.06,cameraAngle:4}});
+        const stamp = {frameId,capturedAt:t,session};
+        const h = view.hud;
+        delete h.hostileDirectionArrow;
+        Object.assign(h.captureStamp,stamp);
+        Object.assign(h.enemyBarObservation,stamp,{state:bars.length?'threat':'ambiguous', acceptedCount:bars.length});
+        h.enemyBars = bars;
+        h.enemyBarDiagnostic.fieldCandidates = bars.length ? bars
+            : [{...h.captureStamp,warning:'enemy-below',x:991.5,y:933}];
+        return view;
+    }
+    const api = {
+        original:() => true, checkStop() {}, now:() => now,
+        observe() {
+            const next = views.shift();
+            now = next.timestamp;
+            return next;
+        },
+        lowerCamera(view,pitch) {
+            assert.equal(view.frameId,8);
+            assert.equal(pitch,1100);
+            tilted = true;
+        }
+    };
+    const first = atHisFeet(7);
+    views = [atHisFeet(8),atHisFeet(9,[bar])];
+    assert.equal((await native.lookBelow(first,request,api)).frameId,9);
+    assert.equal(tilted,true);
+
+    now = first.timestamp;
+    tilted = false;
+    views = [atHisFeet(8,[bar])];
+    assert.equal((await native.lookBelow(first,request,api)).frameId,8);
+    assert.equal(tilted,false);
+
+    first.hud.enemyBarDiagnostic.fieldCandidates[0].frameId--;
+    assert.equal(await native.lookBelow(first,request,api),null);
+});

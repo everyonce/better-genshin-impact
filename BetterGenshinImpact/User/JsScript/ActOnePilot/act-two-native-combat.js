@@ -267,13 +267,13 @@
   return verifiedWorldEnemyScan(o,request,now);
  }
 
- function verifiedWorldEnemyScan(o,request,now){
+ function verifiedWorldEnemyScan(o,request,now,state='threat'){
   const h=o.hud,stamp=h.captureStamp,scan=h.enemyBarObservation,d=h.enemyBarDiagnostic||{},bars=h.enemyBars;
   const candidates=d.fieldCandidates===undefined?bars:d.fieldCandidates;
   if(h.loading||h.unknownHud||h.lowHealth||d.overloaded||!Array.isArray(candidates)||candidates.length<bars.length||candidates.length>64||
      !stamp||!scan||stamp.source!=='game-capture-start'||stamp.session!==o.session||stamp.frameId!==o.frameId||
      !Number.isInteger(stamp.capturedAt)||stamp.capturedAt<request.createdAt||stamp.capturedAt>o.timestamp||now-stamp.capturedAt>2000||
-     scan.version!==1||scan.kind!=='normal-ground-enemy-observation-v1'||scan.state!=='threat'||scan.session!==o.session||
+     scan.version!==1||scan.kind!=='normal-ground-enemy-observation-v1'||scan.state!==state||scan.session!==o.session||
      scan.frameId!==o.frameId||scan.capturedAt!==stamp.capturedAt||scan.candidateCount!==candidates.length||scan.acceptedCount!==bars.length)return false;
   const ids=(o.ocr||[]).filter(r=>r.x>1600&&r.y>1020).map(r=>String(r.text||'').match(/[0-9]{9,10}/)).filter(Boolean);
   return ids.length===1&&ids[0][0]===request.expectedUid;
@@ -402,6 +402,56 @@
     h.health.max === 4015 && !h.swimming && !h.interact && !h.aerialBossVisible &&
     Array.isArray(h.objectives) && h.objectives.every(t => typeof t === 'string' && !t.trim()) &&
     Array.isArray(h.enemyBars) && verifiedWorldEnemyScan(o,request,now);
+ }
+
+ function byWindriseLedge(p) {
+  return p?.map === 'Teyvat' && Math.hypot(p.x+1125.77, p.y-2048.77) <= 22;
+ }
+
+ function warningUnderfoot(view) {
+  const hits = view.hud.enemyBarDiagnostic?.fieldCandidates;
+  if (view.hud.enemyBars.length || hits?.length !== 1) return false;
+  const [mark] = hits;
+  return mark?.warning === 'enemy-below' && Math.abs(mark.x-960) <= 96 &&
+    mark.y >= 920 && mark.y <= 940 && mark.source === 'game-capture-start' &&
+    mark.session === view.session && mark.frameId === view.frameId &&
+    mark.capturedAt === fieldTime(view);
+ }
+
+ // As Kaeya starts down the ledge, the slime can land at his feet
+ // between seeing it and taking a swing. Look down once. If it jumps
+ // back into the picture before then, use that view.
+ async function lookBelow(first, request, api) {
+  if (request.step !== 'actTwoFieldCombat' || request.entryScene !== 'world' ||
+      first?.frameId !== request.expectedFrameId + 1 || !byWindriseLedge(first.map)) return null;
+
+  const end = request.createdAt + request.deadlineMs;
+  function stillHere(view, before) {
+   const now = api.now(), h = view?.hud;
+   return now + 2000 < end && field(view,now,request.session,api.original,true) &&
+     h.health.max === 4015 && !h.swimming && !h.interact && !h.aerialBossVisible &&
+     Array.isArray(h.objectives) && h.objectives.every(t => typeof t === 'string' && !t.trim()) &&
+     Array.isArray(h.enemyBars) && !view.mapPositionInherited && !view.fastSample &&
+     sameFieldPose(view,first) && (!before || view.frameId === before.frameId + 1 &&
+       fieldTime(view) > fieldTime(before)) &&
+     verifiedWorldEnemyScan(view,request,now,h.enemyBars.length ? 'threat' : 'ambiguous');
+  }
+
+  if (!stillHere(first) || !warningUnderfoot(first)) return null;
+  api.checkStop();
+  const next = await api.observe();
+  if (!stillHere(next,first)) throw Error('Lost Kaeya before he could look down');
+  if (fieldPack(next)) return next;
+  if (!warningUnderfoot(next)) throw Error('Lost the down arrow');
+
+  api.checkStop();
+  await api.lowerCamera(next,1100);
+  const released = api.now();
+  api.checkStop();
+  const after = await api.observe();
+  if (!stillHere(after,next) || fieldTime(after) < released || !fieldPack(after))
+   throw Error('Still cannot see the enemy at his feet');
+  return after;
  }
 
  async function frameHutGuards(first, request, api) {
@@ -855,6 +905,11 @@
    const inReach=(api.pack&&bar.damageTrail)||bar.height>=8||bar.y>=620||
     (routeApproach&&bar.y>=490&&bar.height>=minHeight);
    if(dx===0&&(inReach||!routeApproach&&steps>=4))return current;
+   // Turning to center the charging slime pushed the camera into
+   // Kaeya's head. At this size it was already right beside him.
+   if (routeApproach && bar.height >= 10 && bar.width >= 125 &&
+       bar.y >= 570 && bar.y <= 800 && Math.abs(bar.x-960) <= 555 &&
+       byWindriseLedge(current.map)) return current;
    // He can swing at an enemy beside him even while the camera is
    // turning. Require a substantial nearby bar at his height.
    if (api.pack && atHillCamp(current.map) && bar.height >= 8 &&
@@ -1009,6 +1064,6 @@
   if(p.shieldProbe===true){if(p.shieldReviewed!==true||p.nativeAvatar!=='Kaeya'||p.enemyLevel!==13)throw new Error('Reviewed Kaeya shield probe required');return {strategy:'English Whopperflower Shield Probe',seconds:2,deadlineMs:3000,sampleAfterMs:750,minimumHealth:.85};}
   return {strategy:p.nativeAvatar==='Lumina'?'English Ley Line Anemo':'English Ley Line Defense',seconds:6,deadlineMs:8000,sampleAfterMs:2500,minimumHealth:.5};
  }
- root.ActTwoNativeCombat={inDendroMeadow,barSizeInGrass,canUseBow,rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,rotationBudget,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
+ root.ActTwoNativeCombat={inDendroMeadow,barSizeInGrass,canUseBow,rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,lookBelow,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,rotationBudget,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.ActTwoNativeCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

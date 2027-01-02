@@ -43,3 +43,13 @@ Coming back down the ledge we saw him through Kaeya's translucent head. It's a g
 The red dots showed the pattern Genshin uses to draw a transparent character. It repeated almost exactly every 20 pixels. Halfway along each repeat the gaps and painted pixels switched places. This is how BetterGI can test whether the dots all belong to one bar. Join them in a 7 × 5 pixel neighborhood and the whole health bar should be there.
 
 In replay, BetterGI measured both bars and rejected the other 275 images across the walks. There is no extra OCR or screenshot. The extra OpenCV work runs only when we see at least 24 tiny fragments, all in the shape of a single bar. On native R112 the first call took 17 ms and the second took 4 ms. Keep checking new recordings before relying on it in other fights or at other resolutions.
+
+## When he lands at our feet
+
+If the camera collides with the chest, the slime can drop right out of view between seeing its bar and taking a swing. In the game we can still see Genshin's down arrow hovering just above Kaeya's HP. Look down once if the arrow stays there. As at the archer's hut, check that we're still on good ground and can see the enemy before attacking. If he jumps back into the picture, take the fight there.
+
+In the two walks this warning showed up in eight images. The diamond was 12–13 px wide, inside a 34–36 px chevron whose center was 9–9.5 px below the diamond's. We looked for both shapes and the spacing between them in the strip just above Kaeya's HP. BetterGI saw the warning in all eight and in none of the other 82 pictures we tried.
+
+We only check at this ledge. With no enemy present we usually just count pink pixels (median 1 ms). With enough pink we look for both shapes (first reading 16 ms, median 1 ms). Measurements include JavaScript / OpenCV interoperability and exclude loading the image from disk. No OCR or second screenshot.
+
+Kaeya can also swing as soon as the slime closes in on him. In our first encounter turning at that point was what pushed the camera into the back of his head. The warning can be there *at the same time* as the bar and should never hide it.

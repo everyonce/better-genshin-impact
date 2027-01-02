@@ -978,6 +978,41 @@ function actOneRequestsGroundObservation(request,inventoryUiOnly,protecting,fram
             (protecting||request.entryScene==='world'&&Number.isInteger(request.expectedFrameId)&&frame===request.expectedFrameId+1));
 }
 // The warning-ring pink is slightly brighter on sunlit ground than in shadow (native BGR).
+// When the enemy is directly below the camera, Genshin draws the
+// diamond inside a downward-pointing chevron just above Kaeya's HP.
+function actOneBelowFeet(img, stamp, cv, dispose) {
+    const strip = img.srcMat.subMat(new cv.Rect(800, 900, 320, 60));
+    let pink;
+    try {
+        pink = strip.inRange(new cv.Scalar(85,70,238), new cv.Scalar(140,130,255));
+        const n = Number(cv.Cv2.countNonZero(pink));
+        if (n < 290 || n > 560) return null;
+        const shapes = pink.findContoursAsArray(cv.RetrievalModes.External, cv.ContourApproximationModes.ApproxSimple);
+        const parts = shapes.length ?? shapes.Length;
+        if (parts > 80) return null;
+        const pieces = [];
+        for (let i=0; i<parts; ++i) {
+            const area = cv.Cv2.contourArea(shapes[i],false);
+            if (area <= 4) continue;
+            if (pieces.length >= 2) return null;
+            const {x,y,width,height} = cv.Cv2.boundingRect(shapes[i]);
+            pieces.push({x:800+x+width/2, y:900+y+height/2, width, height, area});
+        }
+        pieces.sort((a,b) => a.area-b.area);
+        const [d, v] = pieces;
+        if (!(v && d.width >= 11 && d.width <= 14 && d.height >= 12 && d.height <= 15 &&
+            d.area >= 64 && d.area <= 81 &&
+            v.width >= 33 && v.width <= 37 && v.height >= 20 && v.height <= 24 &&
+            v.area >= 174 && v.area <= 205)) return null;
+        if (Math.abs(v.x-d.x) > 2 || v.y-d.y < 8 || v.y-d.y > 11 ||
+            Math.abs(d.x-960) > 96 || Math.abs(Math.hypot(d.x-960,d.y-540)-394) > 5) return null;
+        return {...d, warning:'enemy-below', ...stamp};
+    } finally {
+        dispose(pink);
+        dispose(strip);
+    }
+}
+
 function actOneWarningPinkMask(mat,C){
     return mat.inRange(new C.Scalar(82,75,245),new C.Scalar(114,110,255));
 }
@@ -6885,8 +6920,8 @@ function createActOneAdapter(sessionId,options) {
             // Check for one bar seen through the avatar before applying the
             // field-component limit. Each dot must belong to this same bar.
             // The image-wide contour/red-pixel overload checks still take precedence.
-            if (candidates.length >= 24 && level === 'any' &&
-                (groundObservation || request?.step === 'actTwoFieldCombat')) {
+            if (candidates.length >= 24 && !thinBars?.length && !specks?.length &&
+                level === 'any' && (groundObservation || request?.step === 'actTwoFieldCombat')) {
                 const bar = actOneDitheredBar(candidates, mask, {x:left, y:top}, stamp, OpenCvSharp.OpenCvSharp, dispose);
                 if (bar) {
                     enemyBarDiagnostic.rawCandidates = candidates;
@@ -7980,17 +8015,20 @@ function createActOneAdapter(sessionId,options) {
             function cameraForFight() {
                 return {
                     original: original, now: Date.now, checkStop: checkStop, observe: observeTower,
-                    raiseCamera: async function(view, pitch) {
+                    raiseCamera(view,pitch) { return this.tilt(view,pitch,-1); },
+                    lowerCamera(view,pitch) { return this.tilt(view,pitch,1); },
+                    tilt: async function(view,pitch,sign) {
                         checkStop();
                         ready();
                         var at = Date.now();
                         if (!actOneSameLiveCapture(view, lastObservation, request.session) || at < view.timestamp || at - view.timestamp > 1000 ||
                             at - view.hud.captureStamp.capturedAt > 2000 || at + 2000 >= request.createdAt + request.deadlineMs)
-                            throw Error('The combat view changed before raising the camera');
+                            throw Error('The combat view changed before tilting the camera');
                         if (!Number.isInteger(pitch) || pitch < 240 || pitch > 1100)
                             throw Error('Cannot bring the enemy into view with this camera turn');
-                        events.push({type: 'raiseViewToEnemy', frameId: view.frameId, startedAt: at, dy: -pitch});
-                        moveMouseBy(0, -pitch);
+                        const type = sign < 0 ? 'raiseViewToEnemy' : 'lowerViewToEnemy';
+                        events.push({type, frameId:view.frameId, startedAt:at, dy:sign*pitch});
+                        moveMouseBy(0, sign*pitch);
                         await sleep(220);
                     }
                 };
@@ -8047,6 +8085,9 @@ function createActOneAdapter(sessionId,options) {
                         var centered = await native.frameHutGuards(initial, request, camera);
                         if (!admitted && !centered)
                             centered = await native.centerEastRoadTarget(initial, request, camera);
+                        // The warning is still visible if the bar has dropped below the screen.
+                        if (!admitted && !centered)
+                            centered = await native.lookBelow(initial, request, camera);
                         if (centered) {
                             current = centered;
                             admitted = true;
@@ -14315,6 +14356,18 @@ function createActOneAdapter(sessionId,options) {
                         try{
                             // Full-width same-image scan includes edge bars; existing level anchoring remains strict.
                             hud.enemyBars=readEnemyBars(img,rows,'any',true,true,pos,hud.captureStamp);
+                            // A down arrow above his health is outside the usual scan.
+                            // At the ledge, include it before declaring the way clear.
+                            if (!enemyBarDiagnostic.overloaded && hp.max === 4015 &&
+                                Math.hypot(pos.x+1125.77,pos.y-2048.77) <= 22) {
+                                const low = actOneBelowFeet(img,hud.captureStamp,OpenCvSharp.OpenCvSharp,dispose);
+                                if (low) {
+                                    const parts = enemyBarDiagnostic.fieldCandidates;
+                                    if (!Array.isArray(parts) || parts.length >= 64)
+                                        enemyBarDiagnostic.overloaded = true;
+                                    else parts.push(low);
+                                }
+                            }
                             hud.enemyBarDiagnostic=enemyBarDiagnostic;
                             groundEnemy.candidateCount=enemyBarDiagnostic.fieldCandidates?enemyBarDiagnostic.fieldCandidates.length:
                                 enemyBarDiagnostic.overloaded&&!enemyBarDiagnostic.rawCandidates?null:enemyBarDiagnostic.candidates;

@@ -1204,6 +1204,26 @@ def at_hill_camp(source):
             and math.hypot(x + 1478.27, y - 2195.04) <= 35)
 
 
+def enemy_below_kaeya(frame, uid, now_ms):
+    """Hand off the down arrow to native combat. He needs a better view."""
+    hud = frame['hud']
+    candidates = (hud.get('enemyBarDiagnostic') or {}).get('fieldCandidates')
+    if not isinstance(candidates, list) or len(candidates) != 1:
+        return False
+    mark, = candidates
+    if not isinstance(mark, dict) or mark.get('warning') != 'enemy-below':
+        return False
+    stamp = hud.get('captureStamp') or {}
+    keys = ('source', 'capturedAt', 'session', 'frameId')
+    if not all(k in mark and mark[k] == stamp.get(k) for k in keys):
+        return False
+    if not ready_to_find_enemy(frame, frame['session'], uid, now_ms):
+        return False
+    p = frame['map']
+    return (hud['health']['max'] == 4015
+            and math.hypot(p['x'] + 1125.77, p['y'] - 2048.77) <= 22)
+
+
 def ground_scan_has_combat_pack(source, now_ms):
     """Count accepted hostiles separately from the image components the detector considered."""
     hud = source['hud']
@@ -2207,7 +2227,8 @@ def route_phase(source, expected_uid, objectives, *, allow_dialogue, journal_res
                                  or any(row['text'].strip() == 'Kaeya' and row.get('x',0)>1650 for row in rows)))
         if (allow_field_combat and not any(text.strip() for text in visible_objectives)
                 and (defensive_switch and hp['current'] < hp['max']*.9
-                     or (hp['current'] >= hp['max']*.85 or defensive_switch) and ground_scan_has_combat_pack(source, now_ms))):
+                     or (hp['current'] >= hp['max']*.85 or defensive_switch) and ground_scan_has_combat_pack(source, now_ms)
+                     or enemy_below_kaeya(source, expected_uid, now_ms))):
             return 'fieldCombat', None
         if bars or any(re.fullmatch(r'Defeatallopponents[0-9]+/[0-9]+', re.sub(r'\s', '', x)) for x in visible_objectives):
             return 'wait', 'Exploration requires zero visible threat'

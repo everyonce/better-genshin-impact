@@ -2322,16 +2322,20 @@ test('recognizes a late Adventure EXP banner on the last step to the chest', asy
     }
 });
 
-test('restore the horizon before leaving the bridge for the camps', async () => {
+test('restore the horizon as Kaeya steps off the bridge', async () => {
     const end = {"map":"Teyvat","x":-1052.1,"y":2171.9};
     const road = {"map":"Teyvat","x":-1069,"y":2161.5};
     for (const mode of ['outbound','inbound','nextLeg','displaced','hurt']) {
         const waypoints = mode === 'inbound' ? [road,end] : [end,road];
         const plan = {...request, groundHandoff:'world', waypoints:mode === 'nextLeg' ? [road] : waypoints, expectedUid:lootUid};
-        let moved = false, resets = 0, id = 1;
+        let steps = 0, resets = 0, id = 1;
         function view(now) {
             const o = frame(++id,now,0,'clear');
-            o.map = {...waypoints[moved ? 1 : 0], cameraAngle:mission.bearing(...waypoints)};
+            o.map = {...waypoints[steps >= 2 ? 1 : 0], cameraAngle:mission.bearing(...waypoints)};
+            if (steps === 1) {
+                o.map.x += (waypoints[1].x - o.map.x) * .2;
+                o.map.y += (waypoints[1].y - o.map.y) * .2;
+            }
             o.ocr.push({text:lootUid, x:1700, y:1050});
             if (resets && mode === 'displaced') o.map.y += 8;
             if (resets && mode === 'hurt') o.hud.health.current -= 100;
@@ -2340,18 +2344,18 @@ test('restore the horizon before leaving the bridge for the camps', async () => 
 
         const {result} = await run(view(8000),view,{
             resetCamera(o,guard,where) {
-                assert.equal(o.map.x,end.x);
+                assert.ok(o.map.x < end.x);
                 assert.equal(where,'bridge');
-                assert.equal(moved,false);
+                assert.equal(steps,1);
                 guard();
                 resets++;
             },
-            forward() { moved = true; },
+            forward() { steps++; },
         },plan);
 
         assert.equal(resets,mode === 'inbound' ? 0 : 1);
         const ok = !['hurt','displaced'].includes(mode);
-        assert.equal(moved,ok);
+        assert.equal(steps,ok ? 2 : 1);
         assert.equal(result.status,ok ? 'arrived' : 'stopped');
     }
 });

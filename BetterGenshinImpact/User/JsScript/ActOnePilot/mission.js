@@ -2142,10 +2142,15 @@ var ActOneMission = (function () {
                     }
                     if (reason) return stop(reason);
                 }
-                if (restoreHorizon) {
+                // Middle click centers the view behind Kaeya. Let him take
+                // his first ordinary step into the meadow to face away
+                // from the city before restoring his view of the horizon.
+                if (restoreHorizon && afterForward && moved >= 0.5) {
                     restoreHorizon = false;
-                    var atBridge = Math.hypot(current.map.x + 1052.1, current.map.y - 2171.9) <= 5;
-                    if (atBridge && !current.hud.interact && measuredField(request,current,api.now()) &&
+                    var fromBridge = Math.hypot(afterForward.x + 1052.1, afterForward.y - 2171.9) <= 5;
+                    var towardMeadow = bearing(afterForward,current.map) - bearing(afterForward,target);
+                    if (fromBridge && moved <= 6 && Math.abs(signedHeading(towardMeadow)) <= 20 &&
+                        !current.hud.interact && measuredField(request,current,api.now()) &&
                         began + request.deadlineMs - api.now() >= 2000) {
                         var problem;
                         try {

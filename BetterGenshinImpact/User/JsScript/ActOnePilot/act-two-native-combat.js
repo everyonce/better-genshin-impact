@@ -105,7 +105,8 @@
    const central = b.x >= 350 && b.x <= 1600;
    // The archer by the pot sidesteps as he fires. Follow him
    // to the edge only if we have his nameplate or target arrow.
-   return (central && b.rectangularity >= .8 && b.width >= 16 && b.width <= 300 && b.width/b.height >= 3.5) || markedShortBar(o,b);
+   return (central && b.rectangularity >= .8 && b.width >= 16 && b.width <= 300 && b.width/b.height >= 3.5) ||
+     markedShortBar(o,b) || loneDendroTarget(o,b);
   });
  }
  // Explicit untracked field combat requires every measured bar to qualify.
@@ -119,7 +120,31 @@
 
  // The leftmost red pixels only tell us how much HP remains.
  // Steer toward the enemy under the nameplate.
+ // Search the low meadow where Kaeya lost the enemy among the
+ // leaves, including the road where he first saw "Immune".
+ function inDendroMeadow(p) {
+  return p?.map === 'Teyvat' && Math.abs(p.x + 1176) <= 40 && Math.abs(p.y - 2053) <= 25;
+ }
+
+ // An enemy in the foliage, with just its left cap exposed.
+ function barInGrass(b) {
+  return b.x >= 350 && b.x <= 1550 && b.y >= 380 && b.y <= 750 &&
+    b.width >= 8 && b.width <= 40 && b.height >= 3 && b.height <= 6 &&
+    b.width >= 2*b.height && b.rectangularity >= .70 && b.rectangularity <= 1.05;
+ }
+
+ function loneDendroTarget(o, b) {
+  const scan = b?.dendro, stamp = o.hud.captureStamp;
+  return scan && stamp?.source === 'game-capture-start' &&
+    stamp.session === o.session && stamp.frameId === o.frameId &&
+    scan.session === stamp.session && scan.frameId === stamp.frameId &&
+    Number.isInteger(stamp.capturedAt) && scan.capturedAt === stamp.capturedAt &&
+    scan.x === b.x - b.width/2 + 32 && scan.y === Math.round(b.y) - 42 &&
+    barInGrass(b) && inDendroMeadow(o.map) && o.hud.enemyBars.length === 1;
+ }
+
  function aimX(bar) {
+  if (bar.dendro) return bar.dendro.x;
   if (bar.selection?.arrow) return bar.selection.arrow.x;
   if (bar.levelBadge) return bar.x - bar.width/2 + 32.5 * bar.levelBadge.scale;
   return bar.x;
@@ -127,7 +152,7 @@
 
  function markedTargetTurn(bar) {
   const offset = aimX(bar) - 960;
-  return Math.abs(offset) <= 180 ? 0 : Math.max(-200,Math.min(200,Math.round(offset*.45)));
+  return Math.abs(offset) <= (bar.dendro ? 140 : 180) ? 0 : Math.max(-200,Math.min(200,Math.round(offset*.45)));
  }
 
  function bearing(view, bar) {
@@ -157,9 +182,12 @@
  // him there. The game aims for us, even as he sidesteps.
  function canUseBow(view) {
   const [bar, another] = view?.hud?.enemyBars ?? [];
-  if (!bar || another || !(bar.selection || bar.levelBadge) ||
-      view.hud.health?.max !== 4015 || !markedShortBar(view, bar) ||
-      Math.hypot((aimX(bar)-960)/620, (bar.y-500)/220) > 1) return false;
+  if (!bar || another || view.hud.health?.max !== 4015) return false;
+  if (loneDendroTarget(view, bar)) {
+   // Face the enemy before placing Fiery Rain in the grass.
+   if (Math.abs(aimX(bar) - 960) > 140) return false;
+  } else if (!(bar.selection || bar.levelBadge) || !markedShortBar(view, bar) ||
+             Math.hypot((aimX(bar)-960)/620, (bar.y-500)/220) > 1) return false;
 
   const rows = (view.ocr ?? []).filter(r => r.y >= 340 && r.y <= 380 && r.x > 1640);
   return rows.filter(r => r.text === 'Amber' && r.x >= 1683 && r.x <= 1700).length === 1 &&
@@ -173,6 +201,8 @@
  function fieldStrategy(view, index, bowShot = false) {
   // BetterGI recognizes the party and checks the active member
   // on both switches. Wait a beat at the end for the HUD to settle.
+  if (bowShot && loneDendroTarget(view, view.hud.enemyBars[0]))
+   return '安柏 q; 凯亚 wait(0.16)';
   if (bowShot) return '安柏 attack(1); 凯亚 wait(0.16)';
 
   const inReach = b => (b.height >= 7 || (b.height >= 6 && b.width >= 80)) &&
@@ -783,7 +813,7 @@
    // The general camera helper returns zero (walk straight)
    // for bars under 16 pixels wide. This target is confirmed.
    const marked = routeApproach &&
-    (bar.selection || bar.levelBadge) && markedShortBar(current,bar);
+    ((bar.selection || bar.levelBadge) && markedShortBar(current,bar) || loneDendroTarget(current,bar));
    let dx = marked ? markedTargetTurn(bar) : api.cameraDelta([bar]);
    if (routeApproach) {
     dx = adjustFromLastTurn(lastMove, current, bar, eastRoadMeleeTurn(current, bar, dx));
@@ -954,6 +984,6 @@
   if(p.shieldProbe===true){if(p.shieldReviewed!==true||p.nativeAvatar!=='Kaeya'||p.enemyLevel!==13)throw new Error('Reviewed Kaeya shield probe required');return {strategy:'English Whopperflower Shield Probe',seconds:2,deadlineMs:3000,sampleAfterMs:750,minimumHealth:.85};}
   return {strategy:p.nativeAvatar==='Lumina'?'English Ley Line Anemo':'English Ley Line Defense',seconds:6,deadlineMs:8000,sampleAfterMs:2500,minimumHealth:.5};
  }
- root.ActTwoNativeCombat={canUseBow,rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
+ root.ActTwoNativeCombat={inDendroMeadow,barInGrass,canUseBow,rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.ActTwoNativeCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

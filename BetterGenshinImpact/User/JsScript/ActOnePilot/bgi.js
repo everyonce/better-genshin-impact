@@ -1827,6 +1827,43 @@ function actOneSeesHutGuardLevel(chip, cv, dispose, model) {
     }
 }
 
+// Dendro shows through the leaves that cover the right end of the bar.
+// Use its bright, yellow-green strokes in the narrow strip above the
+// visible left cap. Only this fight needs the element measurement.
+function actOneDendroOverBar(img, cv, dispose, tip, stamp) {
+    const left = tip.x - tip.width/2, y = Math.round(tip.y);
+    const temp = [];
+    function keep(mat) { temp.push(mat); return mat; }
+
+    try {
+        const pixels = keep(img.deriveCrop(left, y-74, 72, 62));
+        const bgr = pixels.srcMat.split();
+        for (let i = 0; i < (bgr.length ?? bgr.Length); i++) keep(bgr[i]);
+        const yellow = keep(new cv.Mat()), aura = keep(new cv.Mat());
+        cv.Cv2.min(bgr[2], bgr[1], yellow);
+        cv.Cv2.subtract(yellow, bgr[0], aura, null, -1);
+
+        const kernel = keep(cv.Cv2.getStructuringElement(cv.MorphShapes.Rect, new cv.Size(5,5)));
+        const lines = keep(aura.morphologyEx(cv.MorphTypes.TopHat, kernel,
+            new cv.Point(-1,-1), 1, cv.BorderTypes.Replicate, new cv.Scalar(0)));
+
+        const chip = keep(file.readImageMatSync('assets/dendro-aura.png'));
+        const model = keep(chip.cvtColor(cv.ColorConversionCodes.BGR2GRAY,0));
+        if (model.cols !== 36 || model.rows !== 30) return null;
+
+        // On both sides of the turn, the aura was 30–33 px from the
+        // left cap and 41–44 px above the bar.
+        const strip = keep(lines.subMat(new cv.Rect(9,12,47,39)));
+        const peaks = keep(strip.matchTemplate(model,cv.TemplateMatchModes.CCoeffNormed,null));
+        const hits = keep(peaks.inRange(new cv.Scalar(.72), new cv.Scalar(1)));
+        if (cv.Cv2.countNonZero(hits) > 0)
+            return {...tip, dendro:{...stamp, x:left+32, y:y-42}};
+        return null;
+    } finally {
+        temp.reverse().forEach(dispose);
+    }
+}
+
 // Read across the 90% point of Amber's party health bar.
 function actOneAmberCanFight(img, cv, dispose) {
     const width = 64, height = 3;
@@ -6778,6 +6815,20 @@ function createActOneAdapter(sessionId,options) {
                     if (groundObservation && suspect && !enemyBarDiagnostic.fieldCandidates.includes(suspect))
                         enemyBarDiagnostic.fieldCandidates.push(suspect);
                 }
+                if (outdoor.length <= 1 && candidates.length && candidates.length <= 8 &&
+                    (groundObservation || request?.step === 'actTwoFieldCombat') &&
+                    getNativeCombat().inDendroMeadow(position)) {
+                    const [tip, other] = candidates.filter(getNativeCombat().barInGrass);
+                    if (stamp && tip && !other && (!outdoor.length || outdoor[0] === tip)) {
+                        const seen = actOneDendroOverBar(img, OpenCvSharp.OpenCvSharp, dispose, tip, stamp);
+                        if (seen) {
+                            outdoor[0] = seen;
+                            if (groundObservation && !enemyBarDiagnostic.fieldCandidates.includes(tip))
+                                enemyBarDiagnostic.fieldCandidates.push(tip);
+                        }
+                    }
+                }
+
                 const pending = !outdoor.length || outdoor.length === 1 && outdoor[0].width < 32 && !outdoor[0].selection;
                 if (pending && candidates.length >= 1 && candidates.length <= 12 && actOneInHillClearing(position) &&
                     (groundObservation || request?.step === 'actTwoFieldCombat')) {
@@ -13968,7 +14019,7 @@ function createActOneAdapter(sessionId,options) {
                         return crop;
                     });
                 }
-                if (hud.enemyBars?.length === 1 && (hud.enemyBars[0].selection || hud.enemyBars[0].levelBadge) &&
+                if (hud.enemyBars?.length === 1 && (hud.enemyBars[0].selection || hud.enemyBars[0].levelBadge || hud.enemyBars[0].dendro) &&
                     getNativeCombat().canUseBow({hud, ocr:rows, map:pos, session, frameId:frame})) {
                     hud.amberFit = actOneAmberCanFight(img, OpenCvSharp.OpenCvSharp, dispose);
                 }

@@ -1467,3 +1467,41 @@ test('look up at the wounded archer when he shoots from the rock', async () => {
         await assert.rejects(() => face(lost), /before Kaeya could look up/);
     }
 });
+
+test('let Amber fight the Dendro enemy in the grass', async () => {
+    const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
+    const stamp = {session, frameId:195, capturedAt:1500};
+    const fieryRain = '安柏 q; 凯亚 wait(0.16)';
+
+    function scene(bar) {
+        const aura = {...stamp, x:bar.x - bar.width/2 + 32, y:Math.round(bar.y)-42};
+        return {...stamp, timestamp:1520, map:{"x":-1152.546875,"y":2053.4384765625,"map":"Teyvat","cameraAngle":154},
+            ocr:[{text:'Amber',x:1685,y:342},{text:'2',x:1856,y:353}], hud:{
+                health:{current:3580,max:4015}, objectives:[], world:true, groundControls:true, amberFit:true,
+                captureStamp:{...stamp, source:'game-capture-start'},
+                enemyBars:[{...bar,dendro:aura}]
+            }
+        };
+    }
+
+    const toTheLeft = scene({"x":520,"y":518.5,"width":30,"height":5,"rectangularity":0.8405172413793104});
+    assert.equal(native.canUseBow(toTheLeft),false);
+    const view = scene({"x":833,"y":511,"width":12,"height":4,"rectangularity":0.8636363636363636});
+    assert.equal(native.canUseBow(view),true);
+    for (const change of [{frameId:196},{session:'other'},{map:{...view.map,y:2218}}])
+        assert.equal(native.canUseBow({...view,...change}),false);
+
+
+    async function fight() {
+        return native.fieldSequence(view, {
+            now:() => 1530, checkStop(){}, sleep(){}, encounterDeadline:34000,
+            eligible:o => native.encounter(o,1530,session,() => true,false,true),
+            actionId:() => 'fiery-rain',
+            run(o,index,_,amber) { throw Error(native.fieldStrategy(o,index,amber)); },
+            forward() { throw Error('walk'); }
+        });
+    }
+    assert.equal((await fight()).error,fieryRain);
+    view.hud.amberFit = false;
+    assert.notEqual((await fight()).error,fieryRain);
+});

@@ -1,0 +1,37 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1197.5,
+    "y": 2067.5,
+    "radius": 5
+  },
+  "provenance": "A green flash in the bushes showed IMMUNE, then its bar disappeared. Visit by way of the low bend for a second bearing. The point below the road is our estimate based on camera yaw.",
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1196.65,
+      "y": 2062.08
+    },
+    {
+      "map": "Teyvat",
+      "x": -1190,
+      "y": 2060.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1184,
+      "y": 2059
+    },
+    {
+      "map": "Teyvat",
+      "x": -1196.65,
+      "y": 2062.08
+    },
+    {
+      "map": "Teyvat",
+      "x": -1197.5,
+      "y": 2067.5
+    }
+  ]
+}

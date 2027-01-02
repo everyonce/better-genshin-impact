@@ -127,11 +127,13 @@
  }
 
  // An enemy in the foliage, with just its left cap exposed.
- function barInGrass(b) {
+ function barSizeInGrass(b) {
   return b.x >= 350 && b.x <= 1550 && b.y >= 380 && b.y <= 750 &&
     b.width >= 8 && b.width <= 40 && b.height >= 3 && b.height <= 6 &&
-    b.width >= 2*b.height && b.rectangularity >= .70 && b.rectangularity <= 1.05;
+    b.width >= 2*b.height && b.rectangularity >= 0 && b.rectangularity <= 1.05;
  }
+
+ function barInGrass(b) { return barSizeInGrass(b) && b.rectangularity >= .70; }
 
  function loneDendroTarget(o, b) {
   const scan = b?.dendro, stamp = o.hud.captureStamp;
@@ -184,8 +186,8 @@
   const [bar, another] = view?.hud?.enemyBars ?? [];
   if (!bar || another || view.hud.health?.max !== 4015) return false;
   if (loneDendroTarget(view, bar)) {
-   // Face the enemy before placing Fiery Rain in the grass.
-   if (Math.abs(aimX(bar) - 960) > 140) return false;
+   // With an empty Burst, let Kaeya approach and fight in melee.
+   if (bar.dendro.fieryRainReady !== true || Math.abs(aimX(bar) - 960) > 140) return false;
   } else if (!(bar.selection || bar.levelBadge) || !markedShortBar(view, bar) ||
              Math.hypot((aimX(bar)-960)/620, (bar.y-500)/220) > 1) return false;
 
@@ -996,6 +998,6 @@
   if(p.shieldProbe===true){if(p.shieldReviewed!==true||p.nativeAvatar!=='Kaeya'||p.enemyLevel!==13)throw new Error('Reviewed Kaeya shield probe required');return {strategy:'English Whopperflower Shield Probe',seconds:2,deadlineMs:3000,sampleAfterMs:750,minimumHealth:.85};}
   return {strategy:p.nativeAvatar==='Lumina'?'English Ley Line Anemo':'English Ley Line Defense',seconds:6,deadlineMs:8000,sampleAfterMs:2500,minimumHealth:.5};
  }
- root.ActTwoNativeCombat={inDendroMeadow,barInGrass,canUseBow,rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,rotationBudget,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
+ root.ActTwoNativeCombat={inDendroMeadow,barSizeInGrass,canUseBow,rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,rotationBudget,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.ActTwoNativeCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

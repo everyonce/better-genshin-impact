@@ -1875,10 +1875,33 @@ function actOneSeesHutGuardLevel(chip, cv, dispose, model) {
     }
 }
 
+// The middle three rows of the bar can still be solid when
+// the leaves hide part of the top or bottom row.
+function actOneVisibleBarInLeaves(img, cv, dispose, tip) {
+    if (tip.rectangularity >= .7) return tip;
+    const width = tip.width - 6;
+    if (!(width >= 16 && width <= 34 && tip.height === 5)) return null;
+
+    const x = tip.x - tip.width/2 + 2, y = tip.y - 1.5;
+    let patch, mask;
+    try {
+        patch = img.srcMat.subMat(new cv.Rect(x, y, width, 3));
+        mask = patch.inRange(new cv.Scalar(75,75,230), new cv.Scalar(110,110,255,255));
+        if (cv.Cv2.countNonZero(mask) === width * 3)
+            return {x:x + width/2, y:y + 1.5, width, height:3, rectangularity:1};
+        return null;
+    } finally {
+        dispose(mask);
+        dispose(patch);
+    }
+}
+
 // Dendro shows through the leaves that cover the right end of the bar.
 // Use its bright, yellow-green strokes in the narrow strip above the
 // visible left cap. Only this fight needs the element measurement.
-function actOneDendroOverBar(img, cv, dispose, tip, stamp) {
+function actOneDendroOverBar(img, cv, dispose, candidate, stamp) {
+    const tip = actOneVisibleBarInLeaves(img, cv, dispose, candidate);
+    if (!tip) return null;
     const left = tip.x - tip.width/2, y = Math.round(tip.y);
     const temp = [];
     function keep(mat) { temp.push(mat); return mat; }
@@ -7054,10 +7077,14 @@ function createActOneAdapter(sessionId,options) {
                 if (outdoor.length <= 1 && candidates.length && candidates.length <= 8 &&
                     (groundObservation || request?.step === 'actTwoFieldCombat') &&
                     getNativeCombat().inDendroMeadow(position)) {
-                    const [tip, other] = candidates.filter(getNativeCombat().barInGrass);
+                    const [tip, other] = candidates.filter(getNativeCombat().barSizeInGrass);
                     if (stamp && tip && !other && (!outdoor.length || outdoor[0] === tip)) {
                         const seen = actOneDendroOverBar(img, OpenCvSharp.OpenCvSharp, dispose, tip, stamp);
                         if (seen) {
+                            // Kaeya can see Amber's lit burst button before
+                            // calling her in. Reuse this image's icon match.
+                            if (amberButton === undefined) amberButton = findAmberButton();
+                            seen.dendro.fieryRainReady = !!amberButton;
                             outdoor[0] = seen;
                             if (groundObservation && !enemyBarDiagnostic.fieldCandidates.includes(tip))
                                 enemyBarDiagnostic.fieldCandidates.push(tip);

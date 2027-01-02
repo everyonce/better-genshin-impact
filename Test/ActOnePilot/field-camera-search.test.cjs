@@ -1474,7 +1474,7 @@ test('let Amber fight the Dendro enemy in the grass', async () => {
     const fieryRain = '安柏 q; 凯亚 wait(0.16)';
 
     function scene(bar) {
-        const aura = {...stamp, x:bar.x - bar.width/2 + 32, y:Math.round(bar.y)-42};
+        const aura = {...stamp, fieryRainReady:true, x:bar.x - bar.width/2 + 32, y:Math.round(bar.y)-42};
         return {...stamp, timestamp:1520, map:{"x":-1152.546875,"y":2053.4384765625,"map":"Teyvat","cameraAngle":154},
             ocr:[{text:'Amber',x:1685,y:342},{text:'2',x:1856,y:353}], hud:{
                 health:{current:3580,max:4015}, objectives:[], world:true, groundControls:true, amberFit:true,
@@ -1510,6 +1510,14 @@ test('let Amber fight the Dendro enemy in the grass', async () => {
     assert.ok(!tooLate.turns?.length);
     view.hud.amberFit = false;
     assert.notEqual((await fight()).error,fieryRain);
+
+    view.hud.amberFit = true;
+    view.hud.enemyBars[0].dendro.fieryRainReady = false;
+    assert.equal(native.canUseBow(view),false);
+    assert.notEqual((await fight()).error,fieryRain);
+
+    delete view.hud.enemyBars[0].dendro.fieryRainReady;
+    assert.equal(native.canUseBow(view),false);
 });
 
 
@@ -1591,4 +1599,32 @@ test('measure how far to look down on the way back from the hut', () => {
     assert.equal(ctx.actOneRoadPitch(view, true), 1062);
     assert.equal(ctx.actOneRoadPitch(view, false), 2000);
     assert.equal(sunset([{...mark, y: 286}]), null);
+});
+
+test('track the Dendro enemy when foliage obscures the end of his bar', () => {
+    const ctx = vm.createContext({});
+    vm.runInContext(script, ctx);
+    const part = {x:859.5, y:482.5, width:29, height:5, rectangularity:.60};
+    const cv = {Rect:Array, Scalar:Array, Cv2:{countNonZero:n => n}};
+    let red = 69, reads = 0;
+    const img = {srcMat:{subMat(r) {
+        reads++;
+        assert.deepEqual(r, [847,481,23,3]);
+        return {inRange(low,high) {
+            assert.deepEqual(low, [75,75,230]);
+            assert.deepEqual(high, [110,110,255,255]);
+            return red;
+        }};
+    }}};
+    const visible = bar => ctx.actOneVisibleBarInLeaves(img, cv, () => {}, bar);
+
+    const intact = {...part, rectangularity:.96};
+    assert.equal(visible(intact), intact);
+    assert.equal(reads, 0);
+
+    assert.deepEqual({...visible(part)}, {
+        x:858.5, y:482.5, width:23, height:3, rectangularity:1
+    });
+    red--;
+    assert.equal(visible(part), null);
 });

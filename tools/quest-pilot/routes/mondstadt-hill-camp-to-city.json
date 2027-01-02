@@ -6,12 +6,12 @@
     "y": 2195.04,
     "radius": 6
   },
-  "provenance": "Bring Kaeya back down to the road and follow it into Mondstadt.",
+  "provenance": "Bring Kaeya back down to the road and follow it into Mondstadt. Take the grass between the cliff and the tree. The gap between the tree and the fence post was too narrow.",
   "waypoints": [
     {"map": "Teyvat", "x": -1471.5, "y": 2187.5},
-    {"map": "Teyvat", "x": -1490, "y": 2171.5},
-    {"map": "Teyvat", "x": -1489.5, "y": 2156},
-    {"map": "Teyvat", "x": -1479.5, "y": 2131.5},
+    {"map": "Teyvat", "x": -1498, "y": 2176.75},
+    {"map": "Teyvat", "x": -1495, "y": 2167},
+    {"map": "Teyvat", "x": -1483.5, "y": 2141.5},
     {"map": "Teyvat", "x": -1474.5, "y": 2110.5},
     {"map": "Teyvat", "x": -1458.5, "y": 2082.5},
     {"map": "Teyvat", "x": -1449, "y": 2080.5},

@@ -1,0 +1,43 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1197.5,
+    "y": 2067.5,
+    "radius": 5
+  },
+  "provenance": "From the low bend, follow the grass to the ledge above Windrise. Kaeya saw something round beyond the edge. Bearings from four game images put it near the last point. Its distance may be off by as much as 20 map units.",
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1196.65,
+      "y": 2062.08
+    },
+    {
+      "map": "Teyvat",
+      "x": -1190,
+      "y": 2060.5
+    },
+    {
+      "map": "Teyvat",
+      "x": -1184,
+      "y": 2059
+    },
+    {
+      "map": "Teyvat",
+      "x": -1163.5,
+      "y": 2055.1
+    },
+    {
+      "map": "Teyvat",
+      "x": -1141.5,
+      "y": 2051.2
+    },
+    {
+      "map": "Teyvat",
+      "x": -1121.26,
+      "y": 2047.11
+    }
+  ],
+  "collectLoot": true
+}

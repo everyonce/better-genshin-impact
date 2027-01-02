@@ -64,6 +64,44 @@ test('stale, misplaced, contradictory, or visually unsupported sources consume n
     await assert.rejects(reject.result);assert.deepEqual(reject.calls,[]);
 });
 
+test('confirm the landing at the notch in either light', () => {
+    const loaded = [];
+    const dispose = x => x.live = false;
+    const ctx = {
+        file:{
+            readImageMatSync(path) {
+                assert.ok(!loaded.some(mat => mat.live));
+                const mat = {path,live:true};
+                loaded.push(mat);
+                return mat;
+            }
+        },
+        RecognitionObject:{
+            TemplateMatch:mat => ({mat, templateImageGreyMat:{}})
+        }
+    };
+    const path = require.resolve('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js');
+    require('node:vm').runInNewContext(require('node:fs').readFileSync(path,'utf8'),ctx);
+
+    function sees(match) {
+        const img = {
+            findMulti(ro) {
+                assert.ok(ro.threshold >= .9 && ro.use3Channels === false);
+                return ro.mat.path === match ? {0:{}, count:1} : {count:0};
+            }
+        };
+        const result = ctx.actOneSeesLedge(img,'hutNotch',dispose);
+        assert.ok(!loaded.some(mat => mat.live));
+        return result;
+    }
+
+    assert.ok(sees('assets/grass-at-the-notch-in-sun.png'));
+    assert.equal(loaded.length,1);
+    assert.ok(sees('assets/grass-below-the-notch.png'));
+    assert.equal(loaded.length,3);
+    assert.ok(!sees('assets/hill-ledge.png'));
+});
+
 for (const [name, x, y, cameraAngle] of [
     ['hillLedge', -1484.09, 2114.08, 19],
     ['hutNotch', -1493.32, 2161.59, 90.5]

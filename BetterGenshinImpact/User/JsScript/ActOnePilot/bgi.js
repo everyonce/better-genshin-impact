@@ -5171,6 +5171,40 @@ async function actOneMeasureReleasedStep(stream,receipt,pause,watch){
     }
 }
 
+// Use the fresh capture taken for the dismount. Dispose the first
+// template and its matches before trying a different light condition.
+function actOneSeesLedge(img, landmark, dispose) {
+    function matches(name, x, y, w, h, threshold) {
+        const mat = file.readImageMatSync('assets/' + name + '.png');
+        let ro, found;
+        try {
+            ro = RecognitionObject.TemplateMatch(mat, x, y, w, h);
+            ro.threshold = threshold;
+            ro.use3Channels = false;
+            found = img.findMulti(ro);
+            return found.count > 0;
+        } finally {
+            if (found) {
+                for (let i = 0; i < found.count; i++) dispose(found[i]);
+                dispose(found);
+            }
+            if (ro) dispose(ro.templateImageGreyMat);
+            dispose(mat);
+        }
+    }
+
+    if (landmark === 'hillLedge') {
+        // This crease near the shelf stays visible in sun and shade.
+        return matches('hill-ledge', 576, 616, 236, 249, .93);
+    }
+    if (landmark === 'hutNotch') {
+        // Match the rock and the ground at the base together.
+        return ['grass-at-the-notch-in-sun', 'grass-below-the-notch'].some(name =>
+            matches(name, 550, 640, 510, 358, .90));
+    }
+    return landmark === null && matches('mondstadt-cyrus-low-stair', 1350, 660, 371, 251, .90);
+}
+
 function createActOneAdapter(sessionId,options) {
     function captureNow(){return captureGameRegion();}
     // The startup setting is retained across every request refresh.
@@ -13808,7 +13842,7 @@ function createActOneAdapter(sessionId,options) {
                !lastObservation||o.session!==request.session||o.frameId!==lastObservation.frameId||o.timestamp!==lastObservation.timestamp)
                 throw new Error('Current climbing frame from this session required');
             sourceGuard();
-            var img=captureGameRegion(),mat=null,ro=null,found=null;
+            var img=captureGameRegion();
             try {
                 if(Number(img.width)!==1920||Number(img.height)!==1080)throw new Error('Climbing capture size changed');
                 if(landmark==='Marjorie'){
@@ -13817,26 +13851,11 @@ function createActOneAdapter(sessionId,options) {
                     if(names.length!==1)throw new Error('Guild storefront is no longer visible');
                 }else{
                     // Match the ledge in a new capture at the moment of letting go.
-                    if (landmark === 'hillLedge') {
-                        // This crease near the shelf stays visible in sun and shade.
-                        mat = file.readImageMatSync('assets/hill-ledge.png');
-                        ro = RecognitionObject.TemplateMatch(mat, 576, 616, 236, 249);
-                    } else if (landmark === 'hutNotch') {
-                        // Match the rock and the ground at the base together.
-                        mat = file.readImageMatSync('assets/grass-below-the-notch.png');
-                        ro = RecognitionObject.TemplateMatch(mat, 550, 640, 510, 358);
-                    } else {
-                        mat = file.readImageMatSync('assets/mondstadt-cyrus-low-stair.png');
-                        ro = RecognitionObject.TemplateMatch(mat, 1350, 660, 371, 251);
-                    }
-                    ro.threshold = landmark === 'hillLedge' ? .93 : .90;
-                    ro.use3Channels = false;
-                    found = img.findMulti(ro);
-                    if (found.count < 1) throw new Error('The surveyed wall is no longer visible');
+                    if (!actOneSeesLedge(img, landmark, dispose))
+                        throw new Error('The surveyed wall is no longer visible');
                 }
             } finally {
-                if(found){for(var i=0;i<found.count;i++)dispose(found[i]);dispose(found);}
-                if(ro)dispose(ro.templateImageGreyMat);dispose(mat);dispose(img);
+                dispose(img);
             }
             cityStairReleaseAttempted=true;
             await boundedKey('VK_X',60,o.frameId,sourceGuard);

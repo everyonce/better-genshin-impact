@@ -150,7 +150,29 @@
 
  // Keep the 4-second rotation deadline. BetterGI checks Q readiness
  // inside this opening rotation. Subsequent turns skip that check.
- function fieldStrategy(view, index) {
+ // Kaeya knocked this archer to the far side of the cooking pot.
+ // If he's still in normal-attack targeting range, let Amber finish
+ // him there. The game aims for us, even as he sidesteps.
+ function canUseBow(view) {
+  const [bar, another] = view?.hud?.enemyBars ?? [];
+  if (!bar || another || !(bar.selection || bar.levelBadge) ||
+      view.hud.health?.max !== 4015 || !markedShortBar(view, bar) ||
+      Math.hypot((aimX(bar)-960)/620, (bar.y-500)/220) > 1) return false;
+
+  const rows = (view.ocr ?? []).filter(r => r.y >= 340 && r.y <= 380 && r.x > 1640);
+  return rows.filter(r => r.text === 'Amber' && r.x >= 1683 && r.x <= 1700).length === 1 &&
+    rows.filter(r => r.text === '2' && r.x >= 1840 && r.x <= 1880).length === 1;
+ }
+
+ function takeBowShot(view, used) {
+  return !used && view?.hud?.amberFit === true && canUseBow(view);
+ }
+
+ function fieldStrategy(view, index, bowShot = false) {
+  // BetterGI recognizes the party and checks the active member
+  // on both switches. Wait a beat at the end for the HUD to settle.
+  if (bowShot) return '安柏 attack(1); 凯亚 wait(0.16)';
+
   const inReach = b => (b.height >= 7 || (b.height >= 6 && b.width >= 80)) &&
     Math.hypot((b.x - 960) / 360, (b.y - 610) / 120) <= 1;
 
@@ -576,8 +598,10 @@
     }
     const before=current,turn={actionId:api.actionId(index),beforeFrameId:before.frameId,beforeHealth:before.hud.health,beforeBars:close.length?close:targets(before),startedAt:api.now(),nativeAttempted:true,nativeReturned:false};turns.push(turn);
     if(closeWitness!==undefined)turn.closeWitnessFrameId=closeWitness;
-    try{Object.assign(turn,await api.run(before,index));}catch(e){turn.error=String(e&&e.message||e);throw e;}finally{turn.finishedAt=api.now();}
-    if (atHillCamp(before.map)) scope.approachBudget.frostgnawReadyAt = turn.finishedAt + 6000;
+    const bowShot = timed && takeBowShot(before, scope.approachBudget.bowUsed);
+    if (bowShot) scope.approachBudget.bowUsed = true;
+    try{Object.assign(turn,await api.run(before,index,false,bowShot));}catch(e){turn.error=String(e&&e.message||e);throw e;}finally{turn.finishedAt=api.now();}
+    if (!bowShot && atHillCamp(before.map)) scope.approachBudget.frostgnawReadyAt = turn.finishedAt + 6000;
     await api.sleep(150);current=await api.observe();
     if(!current||current.session!==before.session||!Number.isInteger(current.frameId)||current.frameId<=before.frameId)throw new Error('Field rotation needs a new observation');
     turn.afterFrameId=current.frameId;turn.afterHealth=current.hud&&current.hud.health;turn.afterBars=targets(current);
@@ -724,6 +748,7 @@
    if(api.pack)current=await reacquireFieldTarget(current,api);
    if(!api.eligible(current))throw new Error('Field target or grounded health changed during approach');
    if(Math.hypot(current.map.x-origin.x,current.map.y-origin.y)>(routeApproach?22:12))throw new Error('Field combat approach exceeded its travel budget');
+   if (routeApproach && takeBowShot(current, api.approachBudget?.bowUsed)) return current;
    // A club wielder can move into melee range while the camera turns toward the platform.
    if(api.closeTargets&&api.closeTargets(current).length)return current;
    if(api.towerCandidate&&api.towerCandidate(current))return current;
@@ -913,6 +938,6 @@
   if(p.shieldProbe===true){if(p.shieldReviewed!==true||p.nativeAvatar!=='Kaeya'||p.enemyLevel!==13)throw new Error('Reviewed Kaeya shield probe required');return {strategy:'English Whopperflower Shield Probe',seconds:2,deadlineMs:3000,sampleAfterMs:750,minimumHealth:.85};}
   return {strategy:p.nativeAvatar==='Lumina'?'English Ley Line Anemo':'English Ley Line Defense',seconds:6,deadlineMs:8000,sampleAfterMs:2500,minimumHealth:.5};
  }
- root.ActTwoNativeCombat={rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
+ root.ActTwoNativeCombat={canUseBow,rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.ActTwoNativeCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

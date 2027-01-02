@@ -1758,6 +1758,20 @@ function actOneSeesHutGuardLevel(chip, cv, dispose, model) {
     }
 }
 
+// Read across the 90% point of Amber's party health bar.
+function actOneAmberCanFight(img, cv, dispose) {
+    const width = 64, height = 3;
+    const slot = img.deriveCrop(1693, 380, width, height);
+    let green;
+    try {
+        green = slot.srcMat.inRange(new cv.Scalar(24,207,142), new cv.Scalar(44,224,158));
+        return cv.Cv2.countNonZero(green) === width * height;
+    } finally {
+        dispose(green);
+        dispose(slot);
+    }
+}
+
 // Share the little filter between scales on this image.
 function actOneHutBadgeReader(img, cv, dispose, scan) {
     let model;
@@ -7587,18 +7601,24 @@ function createActOneAdapter(sessionId,options) {
                 checkStop();ready();
                 if(finishing){permit.usedAt=Date.now();var saved=JSON.stringify(permit);if(!file.writeTextSync('act-two-native-finish-request.json',saved)||file.readTextSync('act-two-native-finish-request.json')!==saved)throw new Error('Finishing permission consumption failed');result.finishing=true;}
                 if(!pack){result.beforeFrameId=current.frameId;result.beforeHealth=current.hud.health;result.beforeBars=current.acquisition?acquisition.framingTargets(current.hud.enemyBars):native.targets(current);result.nativeAttempted=true;}
-                async function runChunk(o,index,ranged){
+                async function runChunk(o,index,ranged,bowShot){
                     var rotation=ranged===true?'attack':probing?'凯亚 '+Array(200).fill('wait(0.05)').join(', '):group&&!finishing?(acquisition.ambushObjective(o.hud.objectives)?native.ambushStrategy:native.groupStrategy):
-                        pack?native.fieldStrategy(o,index):native.strategy;
+                        pack?native.fieldStrategy(o,index,bowShot):native.strategy;
                     var defensive=group&&!finishing&&acquisition.ambushObjective(o.hud.objectives);
                     if(defensive&&!acquisition.stationaryReady(o.acquisition?o.hud.enemyBars:native.targets(o)))throw new Error('Centered or close verified enemy required for stationary combat');
-                    var event={type:'actTwoNativeCombat',engine:defensive?'AutoFightTask':'RunCombatScript',strategy:defensive?'English Cyrus Defense':rotation,avatar:ranged===true?'Amber':undefined,chunkIndex:index,frameId:o.frameId,startedAt:Date.now()};events.push(event);
+                    var event={type:'actTwoNativeCombat',engine:defensive?'AutoFightTask':'RunCombatScript',strategy:defensive?'English Cyrus Defense':rotation,avatar:ranged===true||bowShot?'Amber':undefined,chunkIndex:index,frameId:o.frameId,startedAt:Date.now()};events.push(event);
                     if(pack){event.actionId=request.id+':rotation:'+index;result.nativeAttempted=true;if(result.beforeFrameId===undefined){result.beforeFrameId=o.frameId;result.beforeHealth=o.hud.health;result.beforeBars=ranged===true?towerBars(o):native.targets(o);}}
                     try{var completed=await native.chunk({
                         createCancellation:function(){return dispatcher.GetLinkedCancellationTokenSource();},
                         armDeadline:function(cts,ms){cts.CancelAfter(ms);},
                         run:function(script,token){if(defensive)return dispatcher.RunAutoFightTask(defenseParam||native.targetingParam(new AutoFightParam('English Cyrus Defense'),true),token);return dispatcher.RunCombatScript(script,ranged===true?'安柏':script===native.ambushStrategy?null:'凯亚',token);},
-                        release:function(){release();try{keyUp('VK_W');}finally{try{keyUp('VK_E');}finally{try{keyUp('VK_Q');}finally{try{keyUp('VK_3');}finally{try{keyUp('VK_D');}finally{leftButtonUp();rightButtonUp();}}}}}}
+                        release:function() {
+                            try {
+                                release();try{keyUp('VK_W');}finally{try{keyUp('VK_E');}finally{try{keyUp('VK_Q');}finally{try{keyUp('VK_3');}finally{try{keyUp('VK_D');}finally{leftButtonUp();rightButtonUp();}}}}}
+                            } finally {
+                                if (bowShot) keyUp('VK_2');
+                            }
+                        }
                     },function(){checkStop();ready();},{now:Date.now,sleep:sleep,timeoutMs:4000,strategy:rotation,sampleAfterMs:900,sample:defensive?async function(){
                         var sampled=await observe(),hp=sampled.hud&&sampled.hud.health;
                         if(!result.midFightObservations)result.midFightObservations=[];
@@ -13861,6 +13881,10 @@ function createActOneAdapter(sessionId,options) {
                         ocrMs+=elapsed;fullOcrMs+=elapsed;
                         return crop;
                     });
+                }
+                if (hud.enemyBars?.length === 1 && (hud.enemyBars[0].selection || hud.enemyBars[0].levelBadge) &&
+                    getNativeCombat().canUseBow({hud, ocr:rows, map:pos, session, frameId:frame})) {
+                    hud.amberFit = actOneAmberCanFight(img, OpenCvSharp.OpenCvSharp, dispose);
                 }
                 // Preserve this invocation's capture start through engine HUD serialization.
                 // This is neither compositor acquisition time nor evidence of physical input delivery.

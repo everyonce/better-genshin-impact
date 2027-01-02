@@ -1217,3 +1217,96 @@ test('approach the archer at the pot as his badge grows', async () => {
     const edge = {"x":156,"y":497,"width":4,"height":6,"rectangularity":0.8666666666666667};
     assert.equal(await approach(edge,[146,457,4/3],[148,467,1],[147,462,7/6]),'turn -200');
 });
+
+test('shoot a sidestepping archer across the cooking pot', async () => {
+    const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
+    const {ctx} = harness(false,true);
+    const view = {
+        "session": "live",
+        "frameId": 13,
+        "timestamp": 1500,
+        "map": {
+            "x": -1480.142578125,
+            "y": 2191.015625,
+            "map": "Teyvat",
+            "cameraAngle": 163.5
+        },
+        "ocr": [
+            {
+                "text": "Amber",
+                "x": 1690,
+                "y": 347,
+                "width": 71,
+                "height": 23
+            },
+            {
+                "text": "2",
+                "x": 1856,
+                "y": 353,
+                "width": 33,
+                "height": 29
+            }
+        ],
+        "hud": {
+            "health": {
+                "current": 3788,
+                "max": 4015
+            },
+            "captureStamp": {
+                "session": "live",
+                "frameId": 13,
+                "capturedAt": 1200,
+                "source": "game-capture-start"
+            },
+            "enemyBars": [
+                {
+                    "x": 641,
+                    "y": 448.5,
+                    "width": 4,
+                    "height": 5,
+                    "rectangularity": 0.8333333333333334,
+                    "levelBadge": {
+                        "session": "live",
+                        "frameId": 13,
+                        "capturedAt": 1200,
+                        "source": "game-capture-start",
+                        "left": 633,
+                        "top": 419,
+                        "scale": 1
+                    }
+                }
+            ],
+            "world": true,
+            "groundControls": true,
+            "objectives": []
+        }
+    };
+
+    assert.equal(native.canUseBow(view),true);
+    for (const change of [{frameId:1},{session:'other'},{map:{...view.map,x:-1300}},{ocr:view.ocr.slice(1)}])
+        assert.equal(native.canUseBow({...view,...change}),false);
+
+    async function fight(greenLength) {
+        const cv = {Scalar:Array, Cv2:{countNonZero:() => 3*greenLength}};
+        const img = {deriveCrop(...args) {
+            assert.deepEqual(args,[1693,380,64,3]);
+            return {srcMat:{inRange(){}}};
+        }};
+        view.hud.amberFit = ctx.actOneAmberCanFight(img,cv,() => {});
+
+        const batch = await native.fieldSequence(view,{
+            now:() => 1500, checkStop(){}, sleep(){}, encounterDeadline:34000,
+            eligible:v => native.encounter(v,1500,v.session,() => true,false,true),
+            turn() { throw Error('face him for melee'); },
+            actionId:i => 'rotation-' + i,
+            run(o,index,tower,bow) {
+                assert.equal(tower,false);
+                assert.equal(bow,true);
+                throw Error(native.fieldStrategy(o,index,bow));
+            }
+        });
+        return batch.error;
+    }
+    assert.equal(await fight(64),'安柏 attack(1); 凯亚 wait(0.16)');
+    assert.equal(await fight(32),'face him for melee');
+});

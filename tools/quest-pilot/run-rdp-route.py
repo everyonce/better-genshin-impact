@@ -1072,6 +1072,38 @@ def final_arrival_record(leg, native, ground_ready, uid):
     return movement
 
 
+def verify_checkpoint_images(output, frames, record, digest, place, point, uid, ground_ready):
+    """Corroborate a native walking receipt with its retained views of the assigned point."""
+    req, receipt = record['request'], record['receipt']
+    session = req['session']
+    result = receipt['details']['result']
+    require(req.get('mission') == 'navigation' and receipt['status'] == 'completed'
+            and result.get('status') == 'arrived' and req['waypoints'][-1] == point,
+            f'Did not reach {place}.')
+
+    images = ENCOUNTERS.checkpoint_images(req, receipt)
+    x, y = point['x'], point['y']
+    previous = None
+    for number in images:
+        matches = [e for e in frames if e['session'] == session and e['frameId'] == number and any(
+            u['role'] == place and u['requestId'] == req['id'] and u['receiptSha256'] == digest
+            for u in e['uses'])]
+        require(len(matches) == 1 and req['expectedFrameId'] < number <= receipt['frameId'],
+                f'Missing {place} capture for this leg.')
+        frame = archived_frame(output, session, matches[0])
+        require(frame['frameId'] == number and ground_ready(frame, session, uid, frame['timestamp'])
+                and math.hypot(frame['map']['x']-x, frame['map']['y']-y) <= 2, f'Unverified {place} location.')
+
+        if len(images) == 2:
+            captured = frame['hud']['captureStamp']['capturedAt']
+            start = req['createdAt']
+            require(start <= captured <= frame['timestamp'] < start + req['deadlineMs']
+                    and (previous is None or captured > previous),
+                    f'Arrival pair outside the walk or out of order at {place}.')
+            previous = captured
+    return images[-1]
+
+
 def verify_gate_circuit(config, state, output, pilot, route_cli, *, require_archer=True, return_in_world=False):
     """Verify one ordered lap. The combat regression requires an archer on every run."""
     session, uid = state['session'], config['expectedUid']
@@ -1155,32 +1187,9 @@ def verify_gate_circuit(config, state, output, pilot, route_cli, *, require_arch
     def checkpoint_frame(index, place='bridge-midpoint', point=PATHS.BRIDGE_MIDPOINT):
         """Require the native receipt and its archived image to agree that Kaeya walked to this point."""
         record = final_arrival_record(legs[index], native, route_cli.continuous_ground_ready, uid)
-        req, measured = record['request'], result(record)
-        require(req.get('mission') == 'navigation' and record['receipt']['status'] == 'completed'
-                and measured.get('status') == 'arrived' and req['waypoints'][-1] == point,
-                f'Did not reach {place}.')
-        arrival, pause = measured.get('worldArrival'), measured.get('pauseProof')
-        if arrival:
-            require(arrival['session'] == session and arrival['waypoint'] == point
-                    and arrival['arrivalFrameId'] < arrival['confirmedFrameId'],
-                    f'No settled arrival at {place}.')
-            number = arrival['confirmedFrameId']
-        else:
-            require(pause and pause['session'] == session and pause['kind'] == 'inventory'
-                    and pause['verified'] is True and pause['sourceFrameId'] < pause['pauseFrameId'],
-                    'No measured position before inventory.')
-            number = pause['sourceFrameId']
         digest = hashlib.sha256(native(record)).hexdigest()
-        matches = [e for e in frames if e['session'] == session and e['frameId'] == number and any(
-            u['role'] == place and u['requestId'] == req['id'] and u['receiptSha256'] == digest
-            for u in e['uses'])]
-        require(len(matches) == 1 and req['expectedFrameId'] < number <= record['receipt']['frameId'],
-                f'Missing {place} capture for this leg.')
-        frame = archived_frame(output, session, matches[0])
-        x, y = (point[k] for k in ('x','y'))
-        require(frame['frameId'] == number and route_cli.continuous_ground_ready(frame, session, uid, frame['timestamp'])
-                and math.hypot(frame['map']['x']-x, frame['map']['y']-y) <= 2, f'Unverified {place} location.')
-        return number
+        return verify_checkpoint_images(output, frames, record, digest, place, point, uid,
+                                        route_cli.continuous_ground_ready)
 
     if walking:
         require(not any(leg.get('teleportArrival') or leg['route'].get('teleportTo') for leg in legs[1:]),

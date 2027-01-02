@@ -162,6 +162,39 @@ def tower_turn(request, receipt):
     return None
 
 
+def checkpoint_images(request, receipt):
+    """Select the original field captures that establish arrival at a walking checkpoint."""
+    session = request['session']
+    result = receipt['details']['result']
+    arrival = result.get('worldArrival')
+
+    if arrival:
+        if ('arrivalBeforePause' in result or arrival['session'] != session
+                or arrival['waypoint'] != request['waypoints'][-1]
+                or not request['expectedFrameId'] < arrival['arrivalFrameId'] < arrival['confirmedFrameId']):
+            raise ValueError('No settled arrival at checkpoint.')
+        return [arrival['confirmedFrameId']]
+
+    pause = result.get('pauseProof')
+    if (not pause or pause['session'] != session or pause['kind'] != 'inventory'
+            or pause['verified'] is not True
+            or not request['expectedFrameId'] < pause['sourceFrameId'] < pause['pauseFrameId'] <= receipt['frameId']):
+        raise ValueError('No measured position before inventory.')
+    if 'arrivalBeforePause' not in result:
+        return [pause['sourceFrameId']]
+
+    # An enemy or a torch flicker can send Kaeya to inventory after
+    # he arrives. The native receipt still identifies both clear views.
+    before = result['arrivalBeforePause']
+    pair = before['frames']
+    if (request.get('groundHandoff') != 'world' or result['nextWaypointIndex'] != len(request['waypoints'])
+            or not isinstance(pair, list) or len(pair) != 2
+            or not all(type(n) is int for n in (*pair, before['interruptedAt']))
+            or not request['expectedFrameId'] < pair[0] < pair[1] < before['interruptedAt'] <= pause['sourceFrameId']):
+        raise ValueError('Arrival pair does not precede the inventory pause.')
+    return pair
+
+
 def _selected(request, receipt, rewards):
     """Select bounded combat action pairs, verified reward evidence and named dialogue transitions."""
     result = receipt['details']['result']
@@ -174,12 +207,9 @@ def _selected(request, receipt, rewards):
         yield 'camp-entry', result['entryFrameId']
     elif request['mission'] == 'navigation':
         if receipt['status'] == 'completed' and result.get('status') == 'arrived':
-            arrival, pause = result.get('worldArrival'), result.get('pauseProof')
             place = 'hill-camp' if hill_camp_destination(request.get('waypoints')) else 'bridge-midpoint'
-            if arrival:
-                yield place, arrival['confirmedFrameId']
-            elif pause and pause.get('verified'):
-                yield place, pause['sourceFrameId']
+            for number in checkpoint_images(request, receipt):
+                yield place, number
         return
     if request['mission'] == 'dialogue':
         if result.get('talkTo', request['talkTo']) != request['talkTo']:

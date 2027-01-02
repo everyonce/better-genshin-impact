@@ -177,5 +177,116 @@ class EncounterEvidenceTests(unittest.TestCase):
         self.assertTrue(launcher.parse_args(args+['--save-encounter-frames']).save_encounter_frames)
 
 
+class HillVisitTests(unittest.TestCase):
+    """A torch flickered after Kaeya reached the camp at (-1478.27, 2195.04)."""
+
+    session = 'new-owned'
+    hut = launcher.ENCOUNTERS.HILL_CAMP
+    cli = Path(__file__).with_name('act-one-route.py')
+    ground = staticmethod(load(cli, '_torch_ground_check').continuous_ground_ready)
+
+    def setUp(self):
+        """Use the native receipt's ordering from the walk that stopped before its second lap."""
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.f = Fixture(Path(temporary.name), 2)
+        ticket = dict(session=self.session, id='mission-' + 'a'*32, mission='navigation')
+        self.pause = dict(session=self.session, kind='inventory', verified=True, sourceFrameId=349, pauseFrameId=351)
+        self.arrival = dict(frames=[346, 347], interruptedAt=348)
+        self.result = dict(status='arrived', nextWaypointIndex=1, pauseProof=self.pause, arrivalBeforePause=self.arrival)
+        self.receipt = dict(ticket, status='completed', frameId=351, details=dict(result=self.result))
+        self.request = dict(ticket, createdAt=330_000, deadlineMs=45_000, expectedFrameId=330,
+                            waypoints=[self.hut], groundHandoff='world')
+
+        self.images = {n: self.view(n, clear=n < 348) for n in range(346, 352)}
+        self.record = dict(receipt=self.receipt, request=self.request, observation=self.images[351])
+
+    def view(self, n, *, clear):
+        """Simulate a fresh, legible view. Only the first two show clear ground."""
+        exposure = dict(session=self.session, frameId=n, capturedAt=n*1000)
+        scan = dict(exposure, version=1, kind='normal-ground-enemy-observation-v1',
+                    state='clear' if clear else 'ambiguous', candidateCount=int(not clear), acceptedCount=0)
+        hud = dict(world=n < 350, groundControls=n < 350, health=dict(current=3828, max=4015),
+                   captureStamp=dict(exposure, source='game-capture-start'), enemyBars=[], enemyBarObservation=scan)
+        return dict(exposure, timestamp=n*1000+235, hud=hud, map=dict(self.hut, x=-1477.76, y=2194.05),
+                    ocr=[dict(text='123456789', x=1700, y=1040)])
+
+    def retain(self):
+        """Run the worker's archive step over real files in a temporary pilot."""
+        pilot = self.f.pilot
+        protocol = launcher.FILE_PROTOCOL
+        for n, view in self.images.items():
+            path = protocol.observation_path(pilot, self.session, n)
+            picture = path.with_suffix('.png')
+            view['screenshotPath'] = picture.relative_to(pilot).as_posix()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            launcher.save(path, view)
+            picture.write_bytes(pixel(n % 256))
+
+        receipt_path = protocol.request_receipt_path(pilot, self.session, self.request['id'])
+        receipt_path.parent.mkdir(parents=True, exist_ok=True)
+        launcher.save(receipt_path, self.receipt)
+        self.digest = hashlib.sha256(receipt_path.read_bytes()).hexdigest()
+        archive = launcher.ENCOUNTERS.EncounterArchive(pilot, self.f.output, protocol, launcher.save, crossing_legs=[1])
+        progress = self.f.output / 'progress.json'
+        launcher.save(progress, dict(session=self.session, records=[self.record]))
+        archive.poll(progress, self.session, 1)
+        self.assertEqual(archive.summary['issues'], [])
+        self.retained = launcher.read(self.f.output / 'encounter-evidence.json')['frames']
+
+    def visit(self):
+        """Check exactly the files retained for the lap verifier."""
+        return launcher.verify_checkpoint_images(self.f.output, self.retained, self.record, self.digest,
+                                                 'hill-camp', self.hut, '123456789', self.ground)
+
+    def test_visit_survives_a_later_flicker(self):
+        self.retain()
+        self.assertEqual(self.visit(), 347)
+        self.assertEqual([f['frameId'] for f in self.retained], [346, 347])
+
+    def test_normal_arrival_only_archives_the_confirmation(self):
+        del self.result['arrivalBeforePause'], self.result['pauseProof']
+        self.result['worldArrival'] = dict(session=self.session, waypoint=self.hut,
+                                          arrivalFrameId=346, confirmedFrameId=347)
+        self.retain()
+        self.assertEqual(self.visit(), 347)
+        self.assertEqual(len(self.retained), 1)
+
+    def test_without_the_pair_the_flicker_still_disqualifies_the_visit(self):
+        del self.result['arrivalBeforePause']
+        self.retain()
+        with self.assertRaisesRegex(RuntimeError, 'Unverified hill-camp'):
+            self.visit()
+
+    def test_interruption_has_to_follow_arrival(self):
+        self.arrival['interruptedAt'] = 347
+        with self.assertRaisesRegex(ValueError, 'Arrival pair'):
+            launcher.ENCOUNTERS.checkpoint_images(self.request, self.receipt)
+
+    def test_both_views_must_still_show_clear_ground(self):
+        self.images[346] = self.view(346, clear=False)
+        self.retain()
+        with self.assertRaisesRegex(RuntimeError, 'Unverified hill-camp'):
+            self.visit()
+
+    def test_second_view_too_far_from_the_hut(self):
+        self.images[347]['map']['x'] += 3
+        self.retain()
+        with self.assertRaisesRegex(RuntimeError, 'Unverified hill-camp'):
+            self.visit()
+
+    def test_a_previous_receipts_confirmation_is_no_substitute(self):
+        self.retain()
+        self.retained[1]['uses'][0]['receiptSha256'] = 'another-walk'
+        with self.assertRaisesRegex(RuntimeError, 'Missing hill-camp capture'):
+            self.visit()
+
+    def test_both_views_must_have_been_captured_during_this_walk(self):
+        self.request['createdAt'] = self.images[346]['timestamp']
+        self.retain()
+        with self.assertRaisesRegex(RuntimeError, 'outside the walk'):
+            self.visit()
+
+
 if __name__ == '__main__':
     unittest.main()

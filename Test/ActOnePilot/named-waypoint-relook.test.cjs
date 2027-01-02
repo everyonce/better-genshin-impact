@@ -1107,3 +1107,27 @@ test('lower the camera at the first tower bend only with current evidence for bo
     assert.notEqual(outcome.measuredClear,true);
     assert.deepEqual(stillAmbiguous.inputs,['lower']);
 });
+
+test('look past the sunset spires when returning from Windrise', async () => {
+    const {cameraAngle,x,y} = {"x":-1147.65625,"y":2122.466796875,"map":"Teyvat","cameraAngle":223};
+    const to = {map:'Teyvat', x:-1131, y:2137};
+    const request = {...grid,deadlineMs:5000,waypoints:[to]};
+    const spires = [{"x":417,"y":146.5,"width":2,"height":7,"rectangularity":0},{"x":417,"y":153.5,"width":4,"height":5,"rectangularity":0.20833333333333334}];
+
+    function scene(n, t, parts = spires) {
+        const o = gridFrame(n,t,cameraAngle,parts.length ? 'ambiguous' : 'clear');
+        Object.assign(o.map,{x,y});
+        o.hud.enemyBarDiagnostic.fieldCandidates = parts;
+        o.hud.enemyBarObservation.candidateCount = parts.length;
+        return o;
+    }
+    const start = scene(58,1168), second = scene(59,1442), after = scene(60,2060,[]);
+    const clear = gridRun(start,second,after,request);
+    assert.equal((await clear.result).measuredClear,true);
+    assert.deepEqual(clear.inputs,['lower']);
+
+    const redBar = {...spires[0],width:50,height:4,rectangularity:.96};
+    const threat = gridRun(start,scene(59,1442,[redBar]),after,request);
+    await assert.rejects(threat.result, /zero-accepted scan/);
+    assert.deepEqual(threat.inputs,[]);
+});

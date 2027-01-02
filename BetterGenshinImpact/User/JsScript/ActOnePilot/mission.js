@@ -198,6 +198,23 @@ var ActOneMission = (function () {
     // The hut route joins the bridge from the meadow.
     var meadowApproach = [[-1092,2141],[-1080,2149.5],[-1069,2161.5],[-1052.1,2171.9]];
 
+    // Kaeya first sees the red spires from the grass, before he
+    // reaches the bridge. He can look down the road here too.
+    var lowBendRoad = [[-1169,2088.5],[-1155,2105.5],[-1147.5,2123.5],[-1131,2137],[-1112.5,2140.5],[-1092,2141]];
+
+    function distantSpireLook(view, target) {
+        const p = view.map;
+        const flecks = view.hud.enemyBarDiagnostic?.fieldCandidates;
+        return Array.isArray(flecks) && flecks.length > 0 &&
+            flecks.every(c => c && c.y >= 30 && c.y + c.height/2 < 270 &&
+                c.width > 0 && c.width <= 6 && c.height > 0 && c.height <= 10 &&
+                c.rectangularity >= 0 && c.rectangularity < .5) &&
+            target.x >= p.x &&
+            (Math.hypot(p.x-target.x, p.y-target.y) <= 2 ||
+                Math.abs(waypointHeadingError(p, target)) <= 12) &&
+            nearPath(p, lowBendRoad) && nearPath(target, lowBendRoad);
+    }
+
     function onBridgeApproach(p) {
         return nearPath(p,marketAndBridge) || nearPath(p,meadowApproach);
     }
@@ -301,6 +318,7 @@ var ActOneMission = (function () {
             (withinMarketWalk(p)&&withinMarketWalk(target)||returningToGate(p,target))&&
             (Math.hypot(p.x-target.x,p.y-target.y)<=2||Math.abs(waypointHeadingError(p,target))<=12))&&
             Array.isArray(items)&&items.length>0&&items.every(c=>c&&Number.isFinite(c.y)&&c.y>=30&&c.y<=540))return true;
+        if (distantSpireLook(o, target)) return true;
         // At the guild stairs, two turns can leave the sunset stalls centered.
         // The same stationary-pair and threat checks also apply to this downward look.
         if(Math.hypot(p.x+918,p.y-2235)<=7 && Math.hypot(target.x+920,target.y-2237)<=1 &&
@@ -363,7 +381,7 @@ var ActOneMission = (function () {
         for(var n=1;n<=count;n++){
             var next={map:to.map,x:from.x+dx*n/count,y:from.y+dy*n/count};
             if(!covered(previous,next,guildLowerStreet)&&!covered(previous,next,marketAndBridge)&&
-                !covered(previous,next,meadowApproach))return false;
+                !covered(previous,next,meadowApproach)&&!covered(previous,next,lowBendRoad))return false;
             previous=next;
         }
         return true;
@@ -394,7 +412,7 @@ var ActOneMission = (function () {
         // On the way into Mondstadt Kaeya sees the windmill tops and
         // gate banners above the bridge. Both can set off the red warning.
         function onBridgeRoad(p){
-            return p.x>=-1100&&p.x<=-962&&onBridgeApproach(p);
+            return p.x>=-1100&&p.x<=-962&&onBridgeApproach(p) || nearPath(p,lowBendRoad);
         }
         var enteringCity=target.x>image.map.x&&onBridgeRoad(target)&&onBridgeRoad(image.map);
         var byTorch=needsLowerViewAtTorch(image,target);

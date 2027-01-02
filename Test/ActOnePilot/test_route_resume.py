@@ -894,6 +894,21 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                     self.assertGreater(look['independentFrameId'], terminal)
                     self.assertEqual(pilot.calls[-1]['expectedFrameId'], look['independentFrameId'])
 
+    def test_spires_above_the_low_bend(self):
+        field = controller_scene(objective='')
+        field['map'].update({"x":-1147.65625,"y":2122.466796875,"map":"Teyvat","cameraAngle":223})
+        parts = [{"x":417,"y":146.5,"width":2,"height":7,"rectangularity":0},{"x":417,"y":153.5,"width":4,"height":5,"rectangularity":0.20833333333333334}]
+        record_ground_scan(field)
+        field['hud']['enemyBarObservation'].update(
+            state='ambiguous', candidateCount=2, reason='unanchored_bar_shaped_components')
+        field['hud']['enemyBarDiagnostic'] = dict(fieldCandidates=parts)
+        target = dict(map='Teyvat', x=-1131, y=2137)
+        uid = field['ocr'][0]['text'].split()[-1]
+        args = field, field['session'], uid, target, field['timestamp']
+        self.assertTrue(route_tool.grid_relook_ready(*args))
+        parts[0].update(width=32, height=4, rectangularity=.90)
+        self.assertFalse(route_tool.grid_relook_ready(*args))
+
     def test_look_down_coming_home_from_the_meadow_at_sunset(self):
         field = controller_scene(objective='')
         field['map'].update(x=-1069.001953125, y=2161.388671875, cameraAngle=212)

@@ -1754,10 +1754,11 @@ test('an arrow hit Kaeya just as he centered the torch-road archer', async () =>
     const hit = {i:10, angle:25.5, hp:3843, mark:{x:950,y:422,score:.921}};
     const request = {session, expectedFrameId:6, createdAt:1000};
 
-    async function follow(baseline, override={}) {
+    async function follow(baseline, override={}, fromBar=false, heading=42.92) {
         let time = 1200;
         const queue = [
-            {i:9, angle:18, hp:3877, mark:{x:1069,y:429,score:.893}},
+            fromBar ? {i:9, angle:5.5, hp:3877, mark:{x:1282,y:429,score:.899}} :
+                {i:9, angle:18, hp:3877, mark:{x:1069,y:429,score:.893}},
             {...hit,...override}, {...hit,i:11,...baseline}
         ];
         let tookStep = false, centered = false;
@@ -1774,7 +1775,17 @@ test('an arrow hit Kaeya just as he centered the torch-road archer', async () =>
             Object.assign(h.enemyBarObservation,s,{state:'clear',candidateCount:0});
             return o;
         }
-        await ctx.actOneApproachShooter(frame(before),request,7000,true,{
+        const source = frame(before);
+        const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
+        if (fromBar) {
+            source.map.cameraAngle = 5;
+            source.hud.enemyBars = [{x:1319.5,y:451.5,width:65,height:5,rectangularity:.97}];
+            Object.assign(source.hud.enemyBarObservation,{
+                acceptedCount:1,candidateCount:1,state:'threat',reason:'outdoor_bar_candidates'
+            });
+        }
+        await ctx.actOneApproachShooter(source,request,7000,true,{
+            ...native,
             now:() => time, isCurrent:() => true, ready(){}, checkStop(){},
             turn(view) {
                 assert.equal(view.frameId,9);
@@ -1791,10 +1802,12 @@ test('an arrow hit Kaeya just as he centered the torch-road archer', async () =>
                 tookStep = true;
                 time = 7001;
             }
-        });
+        },{heading});
         return tookStep;
     }
 
+    assert.equal(await follow({}, {}, true),true);
+    assert.equal(await follow({}, {}, true, -12),false);
     assert.equal(await follow(),true);
     assert.equal(await follow({hp:3809}),false);
     assert.equal(await follow({mark:null}),false);

@@ -151,7 +151,7 @@ async function actOneApproachShooter(origin, request, deadline, canTurn, api, wa
     const result = {turns: 0, steps: 0};
     const distance = (a, b) => Math.hypot(b.map.x - a.map.x, b.map.y - a.map.y);
     const fromBar = Boolean(actOneShooterBar(origin));
-    const onRoad = !fromBar && origin.hud.health.max === 4015 && actOneTorchClearing(origin.map);
+    const onRoad = origin.hud.health.max === 4015 && actOneTorchClearing(origin.map);
     const hp = o => o.hud.health.current;
     const wrap = degrees => ((degrees % 360) + 540) % 360 - 180;
 
@@ -166,7 +166,7 @@ async function actOneApproachShooter(origin, request, deadline, canTurn, api, wa
 
         let x, y;
         if (h.enemyBars?.length) {
-            const bar = fromBar && actOneShooterBar(view);
+            const bar = (fromBar || onRoad) && actOneShooterBar(view);
             if (!bar) return null;
             x = bar.x;
             y = bar.y - 14;
@@ -183,7 +183,15 @@ async function actOneApproachShooter(origin, request, deadline, canTurn, api, wa
         return {offset, heading:view.map.cameraAngle + offset, y};
     }
     let target = sight(origin);
-    if (!target || fromBar && !(Math.abs(wrap(warning?.heading - target.heading)) <= 10)) return result;
+    if (!target) return result;
+    if (fromBar && !(Math.abs(wrap(warning?.heading - target.heading)) <= 10)) {
+        // Treat the warning as an approximate direction. From
+        // three places on this road the archer's actual position
+        // on screen agreed with the surveyed bearing within one degree.
+        const torch = api.bearingToRoadTorch?.(origin.map);
+        if (!(onRoad && Number.isFinite(torch) && Math.abs(wrap(target.heading - torch)) <= 3 &&
+              Math.abs(wrap(warning?.heading - target.heading)) <= 35)) return result;
+    }
 
     function seesSameEnemy(before, view, started, pan, next) {
         const now = api.now();
@@ -217,7 +225,7 @@ async function actOneApproachShooter(origin, request, deadline, canTurn, api, wa
         const next = sight(view);
         // Confirm that his health has settled and it's still
         // the same shooter, in back-to-back stationary views.
-        if (onRoad && hp(view) < steady) {
+        if (onRoad && hp(view) < steady && hp(origin) - hp(view) <= 80) {
             steady = hp(view);
             waiting = true;
             before = view;
@@ -7465,6 +7473,7 @@ function createActOneAdapter(sessionId,options) {
             direction: direction, now: Date.now, checkStop: checkStop, ready: ready, observe: observe,
             isCurrent: view => actOneSameLiveCapture(view, lastObservation, request.session),
             atHillCamp: p => getNativeCombat().atHillCamp(p),
+            bearingToRoadTorch: p => getNativeCombat().bearingToRoadTorch(p),
             forwardProgress: (a, b) => getNativeCombat().forwardProgress(a, b),
             advance: async (view, mayWalk) => {
                 events.push({type:'approachShooter', frameId:view.frameId, ms:400});

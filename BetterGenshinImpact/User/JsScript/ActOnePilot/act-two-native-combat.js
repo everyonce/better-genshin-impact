@@ -543,6 +543,15 @@
  }
 
  // These two areas have recorded camera calibration at this zoom.
+ // Estimate where Kaeya first expects to see the guard.
+ // Further tracking is by his actual bar and badge.
+ function bearingToRoadTorch(p) {
+  if (p?.map !== 'Teyvat' || !inEastRoadCamp(p)) return null;
+  const x = p.x - eastRoadTorch.x, y = p.y - eastRoadTorch.y;
+  const distance = Math.hypot(x,y);
+  return distance >= 10 && distance <= 25 ? Math.atan2(y,x)*180/Math.PI : null;
+ }
+
  function inSurveyedCamp(p) {
   return p?.map === 'Teyvat' && (inEastRoadCamp(p) || atHillCamp(p));
  }
@@ -1107,6 +1116,6 @@
   if(p.shieldProbe===true){if(p.shieldReviewed!==true||p.nativeAvatar!=='Kaeya'||p.enemyLevel!==13)throw new Error('Reviewed Kaeya shield probe required');return {strategy:'English Whopperflower Shield Probe',seconds:2,deadlineMs:3000,sampleAfterMs:750,minimumHealth:.85};}
   return {strategy:p.nativeAvatar==='Lumina'?'English Ley Line Anemo':'English Ley Line Defense',seconds:6,deadlineMs:8000,sampleAfterMs:2500,minimumHealth:.5};
  }
- root.ActTwoNativeCombat={inDendroMeadow,barSizeInGrass,canUseBow,rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,lookBelow,clearCamera,atHillCamp,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,rotationBudget,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
+ root.ActTwoNativeCombat={inDendroMeadow,barSizeInGrass,canUseBow,rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,lookBelow,clearCamera,atHillCamp,bearingToRoadTorch,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,rotationBudget,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.ActTwoNativeCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

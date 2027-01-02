@@ -160,7 +160,7 @@ async function actOneApproachShooter(origin, request, deadline, canTurn, api, wa
         // On the road the archer did 34 damage as we centered him.
         // If we're still tracking his label we can keep watching.
         const hit = hp(origin) - hp(view);
-        const lightHit = onRoad && hit > 0 && hit <= 80 && level?.score >= .85;
+        const lightHit = onRoad && hit > 0 && hit <= 80;
         if (h.interact || h.aerialBossVisible || !fromBar && hp(view) !== hp(origin) && !lightHit ||
             h.enemyBarDiagnostic?.overloaded || !actOneShooterClearing(view.map,api) || distance(origin, view) > 15) return null;
 
@@ -220,7 +220,7 @@ async function actOneApproachShooter(origin, request, deadline, canTurn, api, wa
         if (!result.steps || turned || waiting) {
             if (moved > .5) break;
         } else if (!(moved >= .5 && api.forwardProgress(before, view) >= moved * .9)) break;
-        if (result.steps === 4) break;
+        if (result.steps === (onRoad && request?.deadlineMs === 9000 ? 6 : 4)) break;
 
         const next = sight(view);
         // Confirm that his health has settled and it's still
@@ -1714,9 +1714,10 @@ async function actOneFaceCampEnemy(source, initial, request, api) {
     if (!sameField(initial, warning) || warning.sighting !== first.sighting || Math.abs(diff(warning.heading, first.heading)) > 10 ||
         Math.abs(diff(initial.map.cameraAngle, source.map.cameraAngle)) > (hut ? 12 : 4)) return null;
 
-    var deadline = request.createdAt + Math.min(request.deadlineMs ?? 6000, 6000);
     const approach = !hut && !first.sighting && request.approachShooter === true &&
         actOneShooterClearing(initial.map,api);
+    const pursuit = approach && request.deadlineMs === 9000 && actOneTorchClearing(initial.map);
+    const deadline = request.createdAt + (pursuit ? 9000 : Math.min(request.deadlineMs ?? 6000,6000));
     var view = initial, result, followedSideWarning = false;
     for (var n = 0; n < 3 && sameField(view, warning); n++) {
         api.checkStop();
@@ -1728,12 +1729,20 @@ async function actOneFaceCampEnemy(source, initial, request, api) {
         // This session moves about one degree per ten mouse counts. A
         // 600-count pan leaves room to measure its direction at wraparound.
         var dx = Math.max(-600, Math.min(600, Math.round(warning.relative * 10)));
+        // On this road his screen position matched the map to
+        // within a degree. Face him in one turn. Stay well short
+        // of a half turn so we can verify our direction.
+        const torch = pursuit ? api.bearingToRoadTorch(view.map) : null;
+        const bearing = diff(torch, view.map.cameraAngle);
+        const atTorch = Number.isFinite(torch) && Math.abs(bearing) <= 130 &&
+            Math.abs(diff(torch, warning.heading)) <= 35 && dx*bearing > 0;
+        if (atTorch) dx = Math.round(bearing*10);
         if (Math.abs(dx) < 50) break;
         await api.turn(view, dx, now);
         api.checkStop();
         var after = await api.observe(approach ? {shooterLevel: true} : undefined);
         var change = diff(after?.map?.cameraAngle, view.map.cameraAngle);
-        var changed = actOneFieldPanObserved(view, after, request, now, api.now(), api.original) &&
+        var changed = actOneFieldCameraPair(view, after, request, now, api.now(), 4, atTorch?142:90, 3, api.original) &&
             after.frameId === view.frameId + 1 && dx * change > 0 && Math.abs(change - dx / 10) <= 12;
         result = {
             status: 'completed', turnSent: true, viewChanged: changed,

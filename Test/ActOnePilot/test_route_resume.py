@@ -3712,8 +3712,9 @@ class GuardedPilotProtocolTests(unittest.TestCase):
             face_archer(expectedUid='693306810')
         self.assertFalse(self.writes)
 
-        options = route_tool.enemy_search_options({}, self.source, [])
-        self.assertEqual(options, dict(approachShooter=True))
+        self.assertFalse(route_tool.enemy_search_options({}, self.source, [], 14.9))
+        options = route_tool.enemy_search_options({}, self.source, [], 15)
+        self.assertEqual(options, dict(approachShooter=True, deadlineMs=9000))
         face_archer(**options)
         request, = [r for path, r in self.writes if path == 'request.json']
         self.assertEqual(request['rewardFrameId'], 182)

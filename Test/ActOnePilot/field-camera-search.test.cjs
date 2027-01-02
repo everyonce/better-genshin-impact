@@ -1809,6 +1809,10 @@ test('an arrow hit Kaeya just as he centered the torch-road archer', async () =>
     assert.equal(await follow({}, {}, true),true);
     assert.equal(await follow({}, {}, true, -12),false);
     assert.equal(await follow(),true);
+    // Still good enough to confirm the archer's label on the next
+    // stationary frame after he hit Kaeya (match score dropped to .82).
+    for (const score of [.8198,.778])
+        assert.equal(await follow({mark:{x:954,y:416,score}}),score >= .78);
     assert.equal(await follow({hp:3809}),false);
     assert.equal(await follow({mark:null}),false);
     assert.equal(await follow({hp:3700},{hp:3700}),false);

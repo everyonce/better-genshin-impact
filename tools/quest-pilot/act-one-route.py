@@ -621,6 +621,11 @@ class GuardedPilot:
                 expected_fields['questStep'].add('lookAt')
             if 'approachShooter' in fields:
                 expected_fields['questStep'].add('approachShooter')
+            if 'deadlineMs' in fields:
+                if not (fields.get('approachShooter') is True and type(fields['deadlineMs']) is int
+                        and fields['deadlineMs'] == 9000 and in_torch_clearing(source)):
+                    raise RouteError('Pursuit reserved for the torch road.')
+                expected_fields['questStep'].add('deadlineMs')
             # First contact names the account. After a fight the native
             # pilot looks up that fight's receipt and original images.
             if fields['step'] == 'actTwoFaceFieldEnemy':
@@ -2145,11 +2150,15 @@ def field_enemy_look(source, session, expected_uid, now_ms, points):
     return look_toward_hut(source, session, expected_uid, now_ms, points)
 
 
-def enemy_search_options(look, source, points):
+def enemy_search_options(look, source, points, seconds_left):
     """Decide whether Kaeya may follow a shot after turning."""
     if 'lookAt' in look:
         return dict(lookAt=look['lookAt'])
-    if in_torch_clearing(source) or (ENCOUNTERS.hill_camp_destination(points) and at_hill_camp(source)):
+    if in_torch_clearing(source):
+        # Reserve the whole approach and time to release keys
+        # and get him back into inventory if we have to.
+        return dict(approachShooter=True, deadlineMs=9000) if seconds_left >= 15 else {}
+    if ENCOUNTERS.hill_camp_destination(points) and at_hill_camp(source):
         return dict(approachShooter=True)
     return {}
 
@@ -3875,7 +3884,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 state['fieldEntryCamera'] = search
                 save()
                 search_step = dict(step='actTwoFaceFieldEnemy', expectedUid=expected_uid,
-                                   **enemy_search_options(look, source, points))
+                                   **enemy_search_options(look, source, points, deadline - monotonic()))
                 turn = dispatch('questStep', source, search_step)
                 post = pilot.current()
                 checked = clock_ms()
@@ -3913,7 +3922,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 save()
                 result = dispatch('questStep', source, dict(step='actTwoFaceRemainingEnemy',
                                   combatRequestId=reward['requestId'], rewardFrameId=reward['rewardFrameId'],
-                    **enemy_search_options(look, source, points)))
+                    **enemy_search_options(look, source, points, deadline - monotonic())))
                 if not isinstance(result, dict) or type(result.get('turnSent')) is not bool:
                     raise RouteError('Camera search did not return a measured result.')
                 search['turnSent'] = result['turnSent']

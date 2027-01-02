@@ -85,6 +85,11 @@ var ActOnePilot = (function () {
         }
         if (r.mission === 'questStep' &&
             (r.step === 'actTwoFaceFieldEnemy' || r.step === 'actTwoFaceRemainingEnemy')) {
+            if (r.deadlineMs !== undefined) {
+                if (r.approachShooter !== true || r.deadlineMs !== 9000)
+                    return 'Invalid pursuit time';
+                allowed.push('deadlineMs');
+            }
             // Only an incoming attack can justify following the shooter.
             if (r.approachShooter !== undefined) {
                 if (r.lookAt !== undefined || r.approachShooter !== true)

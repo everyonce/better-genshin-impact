@@ -21,6 +21,37 @@ test('watchtower approach attacks before opening inventory and returns one parke
         assert.ok(files[name],name);
 });
 
+for (const charging of [true,false]){
+    test(charging ? 'a warning followed by a rush' : 'a warning with nobody in sight', async()=>{
+        function onTheRoad(n,inputs){
+            const o=camp(n,inputs);
+            if(!o.map)return o;
+            Object.assign(o.map,{x:-1180,y:2201,cameraAngle:327});
+            o.ocr.push({text:'2',x:1854,y:349},{text:'Amber',x:1684,y:342});
+            if(n===1||!charging&&!inputs.length){
+                const x=461.5,y=487.5;
+                const h=o.hud;
+                h.enemyBars=[];
+                Object.assign(h.enemyBarObservation,{
+                    state:'ambiguous',reason:'unanchored_bar_shaped_components',acceptedCount:0
+                });
+                h.hostileDirectionArrow={kind:'single-hostile-direction-arrow',side:'left',x,y};
+                h.enemyBarDiagnostic.fieldCandidates=[{x,y,width:13,height:11,rectangularity:.475}];
+            }
+            return o;
+        }
+        const {inputs,receipt,held}=await approach(root,onTheRoad);
+        assert.deepEqual(inputs,charging?['attack','VK_B']:['VK_B']);
+        if(charging){
+            const {entryFrameId,interruptedWalk}=receipt.details.result;
+            assert.equal(interruptedWalk.warningFrameId,1);
+            assert.equal(interruptedWalk.fieldFrameId,2);
+            assert.equal(entryFrameId,3);
+        }
+        assert.deepEqual(held,[]);
+    });
+}
+
 for(const [scene,edit,options] of [
     ['Stop after contact',null,{stopAt:2}],
     ['no approved plan',null,{approval:'absent'}],

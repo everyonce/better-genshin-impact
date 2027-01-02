@@ -5294,8 +5294,10 @@ function createActOneAdapter(sessionId,options) {
     // its receipt. Once explicitly authorized, take combat's fresh entry
     // frame here. Do not park first, reset the clock, or issue a new mission.
     async function fightIfReady(api,walk,seen,observe,walkable){
+        const enemy='Enemy observed during exploration';
+        const warning=walk?.reason==='Ground enemy scan did not establish clear ground';
         if(!request.fightOnContact||request.mission!=='navigation'||!['world','park'].includes(request.groundHandoff)||
-            !walk||walk.status!=='stopped'||walk.reason!=='Enemy observed during exploration'||
+            !walk||walk.status!=='stopped'||(!warning&&walk.reason!==enemy)||
             !Number.isInteger(walk.nextWaypointIndex)||walk.nextWaypointIndex<0||
             walk.nextWaypointIndex>=request.waypoints.length||!seen||seen.session!==request.session||
             !Number.isInteger(seen.frameId)||seen.frameId<=request.expectedFrameId)return null;
@@ -5314,6 +5316,25 @@ function createActOneAdapter(sessionId,options) {
         function onApproach(o){
             return hut ? native.atHillCamp(o.map)&&o.hud?.health?.max===4015 : tower.firingLane(o.map,9);
         }
+        const original=o=>actTwoOriginalAccount(o.ocr||[]);
+        const apiContext={now:Date.now,session:request.session,original,aimed:true};
+        if(warning){
+            const ready=o=>tower.base(o,apiContext,.85,5.5)&&!o.hud.aerialBossVisible&&
+                tower.party(o,'Kaeya',true);
+            if(hut||!ready(seen)||!tower.scan(seen,'ambiguous',0,1)||
+                !actOneFieldArrowSide(seen,request,now))return null;
+            // With the keys already up, give the guard one chance to
+            // come into view. Even if the warning clears, do not walk on.
+            const next=await observe();
+            checkStop();
+            const bars=next?.hud?.enemyBars?.length, raw=next?.hud?.enemyBarObservation?.candidateCount;
+            if(!ready(next)||next.hud.hostileDirectionArrow||next.frameId<=seen.frameId||
+                next.hud.captureStamp.capturedAt<=Math.max(now,seen.hud.captureStamp.capturedAt)||
+                !tower.samePose(seen,next)||next.hud.health.max!==seen.hud.health.max||
+                !bars||bars>4||raw<bars||!tower.scan(next,'threat',bars,raw))return null;
+            walk=Object.assign({},walk,{reason:enemy,warningFrameId:seen.frameId});
+            seen=next;
+        }
         if(!onApproach(seen)||seen.fastSample||seen.mapPositionInherited||
             !seen.hud||!Array.isArray(seen.hud.enemyBars)||!seen.hud.enemyBars.length)return null;
         var travel=request;
@@ -5329,8 +5350,6 @@ function createActOneAdapter(sessionId,options) {
             // Declining this fast path is input-free. The normal protected
             // interruption can still handle a warning, changed HUD, low HP,
             // or an archer that has not exposed a health bar yet.
-            var original=o=>actTwoOriginalAccount(o.ocr||[]);
-            var apiContext={now:Date.now,session:travel.session,original:original,aimed:true};
             var atTower=tower.candidate(entry,apiContext);
             var campEnemy=o=>atTower||tower.closeTargets(o,apiContext,'Kaeya').length>0||
                 !!tower.guardsAtFence(o,apiContext);

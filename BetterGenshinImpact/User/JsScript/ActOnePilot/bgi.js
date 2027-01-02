@@ -971,7 +971,7 @@ function actOneEnemyBarSize(w,h) { return w>=2 && w<=300 && h>=3 && h<=12 && w/h
 // Keep field combat's attack detector until the final protector captures the pre-pause world.
 function actOneRequestsGroundObservation(request,inventoryUiOnly,protecting,frame) {
     return !!request&&!inventoryUiOnly&&(request.mission==='observe'||
-        request.mission==='questStep'&&(request.step==='receiveStarfellBlessing'||request.step==='actTwoFaceRemainingEnemy'||request.step==='actTwoFaceFieldEnemy'||request.step==='namedWaypointRelook'||request.step==='explorationWaypointRelook')||
+        request.mission==='questStep'&&(request.step==='clearFieldCamera'||request.step==='receiveStarfellBlessing'||request.step==='actTwoFaceRemainingEnemy'||request.step==='actTwoFaceFieldEnemy'||request.step==='namedWaypointRelook'||request.step==='explorationWaypointRelook')||
         request.mission==='dialogue'&&typeof request.talkTo==='string'||
         request.mission==='navigation'&&(typeof request.talkTo==='string'||request.objective==='Explore for Adventure Rank'&&request.requireMeasuredGround===true)||
         request.mission==='questStep'&&request.step==='actTwoFieldCombat'&&
@@ -14401,11 +14401,11 @@ function createActOneAdapter(sessionId,options) {
                             hud.enemyBars=readEnemyBars(img,rows,'any',true,true,pos,hud.captureStamp);
                             // A down arrow above his health is outside the usual scan.
                             // At the ledge, include it before declaring the way clear.
-                            if (!enemyBarDiagnostic.overloaded && hp.max === 4015 &&
+                            if (hp.max === 4015 &&
                                 Math.hypot(pos.x+1125.77,pos.y-2048.77) <= 22) {
                                 const inside = actOneInsideCharacter(img,hud.captureStamp,OpenCvSharp.OpenCvSharp,dispose);
                                 if (inside) hud.cameraInsideCharacter = inside;
-                                const low = actOneBelowFeet(img,hud.captureStamp,OpenCvSharp.OpenCvSharp,dispose);
+                                const low = !enemyBarDiagnostic.overloaded && actOneBelowFeet(img,hud.captureStamp,OpenCvSharp.OpenCvSharp,dispose);
                                 if (low) {
                                     const parts = enemyBarDiagnostic.fieldCandidates;
                                     if (!Array.isArray(parts) || parts.length >= 64)

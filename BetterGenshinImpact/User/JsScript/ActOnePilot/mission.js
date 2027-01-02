@@ -3065,6 +3065,11 @@ var ActOneMission = (function () {
             }
         });
         if(name==='actTwoPauseProbe')return api.runActTwoPauseProbe(observation,observe);
+        if (name === 'clearFieldCamera') {
+            const view = await api.clearCamera(observation,observe);
+            // If the cape's already gone, there is nothing to do.
+            return {status:'completed',step:name,frameId:(view ?? observation).frameId};
+        }
         if(name==='actTwoFaceFieldEnemy')return api.faceFieldEnemy(observation,observe);
         if(name==='actTwoFaceRemainingEnemy')return api.faceRemainingEnemy(observation,observe);
         if(name==='actTwoNativeCombat'||name==='actTwoFieldCombat'||name==='actTwoNativeGroup'||name==='actTwoNativeFinish'||name==='actTwoNativeDeadlineProbe'){

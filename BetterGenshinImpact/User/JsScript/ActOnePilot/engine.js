@@ -75,6 +75,10 @@ var ActOnePilot = (function () {
                 return 'Statue visit requires the expected account';
             allowed.push('expectedUid');
         }
+        if (r.mission === 'questStep' && r.step === 'clearFieldCamera') {
+            if (r.expectedUid !== '693306810' || r.deadlineMs !== 5000) return 'Invalid field camera request';
+            allowed.push('expectedUid','deadlineMs');
+        }
         if(r.mission==='questStep'&&r.step==='actTwoFaceFieldEnemy'){
             if(r.expectedUid!=='693306810')return 'Invalid first-contact field account';
             allowed.push('expectedUid');

@@ -69,3 +69,5 @@ There's another way to tell he needs a better view. When the camera hits the che
 BetterGI measured this on 30 of 31 such images. It missed the one where Kaeya was staggered and falling out of the picture. It didn't trigger in the 81 ordinary views of the ledge. Check limited to Kaeya within 22 units of the chest. With warm OpenCV this took about 1 ms, including the cases where the pattern was present.
 
 With two such views he can tilt the camera to get his bearings. As usual, require a visible enemy before attacking or measured clear ground before walking.
+
+With the slime very close, the down arrow was out of view and the bar rendered as 188 little red flecks. Yet we could see right through Kaeya's cape. Let him free the camera in that case too. This is a separate decision from counting the enemies. All keys up. You can turn the camera once, then decide what to do based on what you see. Until he can count the bars he can't attack or walk.

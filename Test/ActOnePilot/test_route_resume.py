@@ -42,6 +42,22 @@ class FakeClock:
 class LeavingTheLedgeTests(unittest.TestCase):
     """A slime can jump from above Kaeya to below the field of view."""
 
+    def test_look_even_if_we_cannot_yet_count_the_enemies(self):
+        view = controller_scene(objective='')
+        view['map'].update(x=-1128.66, y=2049.06)
+        record_ground_scan(view)
+        hud = view['hud']
+        hud['health'].update(current=3900, max=4015)
+        hud['enemyBarObservation'].update(candidateCount=188, state='overloaded')
+        hud['cameraInsideCharacter'] = dict(hud['captureStamp'])
+
+        def can_see_the_cape():
+            return route_tool.inside_kaeya(view, view['session'], '693306810', view['timestamp'])
+
+        self.assertTrue(can_see_the_cape())
+        hud['cameraInsideCharacter']['capturedAt'] -= 1
+        self.assertFalse(can_see_the_cape())
+
     def test_find_the_slime_again(self):
         view = controller_scene(objective='')
         view['map'].update(x=-1128.66, y=2049.06, cameraAngle=4)

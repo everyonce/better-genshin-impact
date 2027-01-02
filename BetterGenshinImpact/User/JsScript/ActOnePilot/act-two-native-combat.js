@@ -268,13 +268,20 @@
  }
 
  function verifiedWorldEnemyScan(o,request,now,state='threat'){
+  if (!verifiedFieldImage(o,request,now)) return false;
   const h=o.hud,stamp=h.captureStamp,scan=h.enemyBarObservation,d=h.enemyBarDiagnostic||{},bars=h.enemyBars;
   const candidates=d.fieldCandidates===undefined?bars:d.fieldCandidates;
   if(h.loading||h.unknownHud||h.lowHealth||d.overloaded||!Array.isArray(candidates)||candidates.length<bars.length||candidates.length>64||
-     !stamp||!scan||stamp.source!=='game-capture-start'||stamp.session!==o.session||stamp.frameId!==o.frameId||
-     !Number.isInteger(stamp.capturedAt)||stamp.capturedAt<request.createdAt||stamp.capturedAt>o.timestamp||now-stamp.capturedAt>2000||
-     scan.version!==1||scan.kind!=='normal-ground-enemy-observation-v1'||scan.state!==state||scan.session!==o.session||
+     !scan||scan.version!==1||scan.kind!=='normal-ground-enemy-observation-v1'||scan.state!==state||scan.session!==o.session||
      scan.frameId!==o.frameId||scan.capturedAt!==stamp.capturedAt||scan.candidateCount!==candidates.length||scan.acceptedCount!==bars.length)return false;
+  return true;
+ }
+
+ // Even if we cannot count the enemies in this scene, we can still
+ // recognize Kaeya, his HP and his cape.
+ function verifiedFieldImage(o,request,now) {
+  const t = fieldTime(o);
+  if (!(Number.isInteger(t) && t >= request.createdAt && t <= o.timestamp && now - t <= 2000)) return false;
   const ids=(o.ocr||[]).filter(r=>r.x>1600&&r.y>1020).map(r=>String(r.text||'').match(/[0-9]{9,10}/)).filter(Boolean);
   return ids.length===1&&ids[0][0]===request.expectedUid;
  }
@@ -444,23 +451,27 @@
  }
 
  async function clearCamera(first,request,api) {
-  if (request.mission !== 'navigation' || request.objective !== 'Explore for Adventure Rank' ||
-      !request.groundHandoff || !byWindriseLedge(first?.map)) return null;
-  return betterAngle(first,request,api,insideCharacter);
+  const walk = request.mission === 'navigation' && request.objective === 'Explore for Adventure Rank' &&
+    request.groundHandoff;
+  const look = request.mission === 'questStep' && request.step === 'clearFieldCamera' &&
+    first?.frameId === request.expectedFrameId + 1 && request.deadlineMs === 5000;
+  if (!byWindriseLedge(first?.map) || !(walk || look)) return null;
+  return betterAngle(first,request,api,insideCharacter,true);
  }
 
- async function betterAngle(first,request,api,obstructed) {
+ async function betterAngle(first,request,api,obstructed,cameraOnly=false) {
   const end = request.createdAt + request.deadlineMs;
   function stillHere(view, before, scanRequest=request) {
    const now = api.now(), h = view?.hud;
    return now + 2000 < end && field(view,now,request.session,api.original,true) &&
      h.health.max === 4015 && !h.swimming && !h.interact && !h.aerialBossVisible &&
-     Array.isArray(h.objectives) && h.objectives.every(t => typeof t === 'string' && !t.trim()) &&
+     !h.loading && !h.unknownHud && !h.lowHealth && Array.isArray(h.objectives) && h.objectives.every(t => typeof t === 'string' && !t.trim()) &&
      Array.isArray(h.enemyBars) && !view.mapPositionInherited && !view.fastSample &&
      sameFieldPose(view,first) && (!before || view.frameId === before.frameId + 1 &&
        fieldTime(view) > fieldTime(before)) &&
-     verifiedWorldEnemyScan(view,scanRequest,now,h.enemyBars.length ? 'threat' :
-       h.enemyBarObservation?.candidateCount ? 'ambiguous' : 'clear');
+     (cameraOnly ? verifiedFieldImage(view,scanRequest,now) :
+       verifiedWorldEnemyScan(view,scanRequest,now,h.enemyBars.length ? 'threat' :
+         h.enemyBarObservation?.candidateCount ? 'ambiguous' : 'clear'));
   }
 
   if (!stillHere(first) || !obstructed(first)) return null;

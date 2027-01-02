@@ -1721,6 +1721,16 @@ test('Kaeya looks down when he sees the down arrow and takes the fight', async (
     api.acceptedView = () => onLedge(6);
     views = [onLedge(8,false)];
     assert.equal((await native.clearCamera(onLedge(7),walk,api)).frameId,8);
+    // If the scout can't even count the bars, he can still see
+    // Kaeya well enough to look down with all keys up.
+    now = first.timestamp;
+    const look = {...request,mission:'questStep',step:'clearFieldCamera',deadlineMs:5000};
+    const busy = onLedge(7);
+    busy.hud.enemyBarDiagnostic.overloaded = true;
+    busy.hud.enemyBarObservation.state = 'overloaded';
+    assert.equal(native.worldEntry(busy,request,now,api.original),false);
+    views = [onLedge(8,false)];
+    assert.equal((await native.clearCamera(busy,look,api)).frameId,8);
     now = first.timestamp;
     views = [onLedge(8)];
     await assert.rejects(native.clearCamera(onLedge(7),walk,api),/clear view/);

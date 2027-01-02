@@ -614,6 +614,8 @@ class GuardedPilot:
             if type(fields['deadlineMs']) is not int or not 6000 <= fields['deadlineMs'] <= 35000:
                 raise RouteError('Invalid field combat deadline.')
             expected_fields['questStep'].add('deadlineMs')
+        if mission == 'questStep' and fields.get('step') == 'clearFieldCamera':
+            expected_fields['questStep'].update(('expectedUid', 'deadlineMs'))
         if mission == 'questStep' and fields.get('step') in ('actTwoFaceFieldEnemy', 'actTwoFaceRemainingEnemy'):
             if 'lookAt' in fields:
                 expected_fields['questStep'].add('lookAt')
@@ -743,6 +745,10 @@ class GuardedPilot:
                           'actTwoStarfellInventoryTeleport'):
                 if not self.inventory_ready(source):
                     raise InventoryEntryUnavailable('A recognized inventory is required for this native step.')
+            elif step == 'clearFieldCamera':
+                now = int(time.time() * 1000)
+                if fields.get('deadlineMs') != 5000 or not inside_kaeya(source, self.session, fields['expectedUid'], now):
+                    raise RouteError('Need a fresh view of Kaeya and the camera obstruction')
             elif step in ('actTwoFaceFieldEnemy', 'actTwoFaceRemainingEnemy'):
                 uid = "693306810" if step == 'actTwoFaceRemainingEnemy' else fields.get('expectedUid')
                 now = int(time.time() * 1000)
@@ -1202,6 +1208,21 @@ def at_hill_camp(source):
     return (pos.get('map') == 'Teyvat'
             and all(type(n) in (int, float) and math.isfinite(n) for n in (x, y))
             and math.hypot(x + 1478.27, y - 2195.04) <= 35)
+
+
+def inside_kaeya(frame, session, uid, now_ms):
+    """Can we see his cape filling the screen? Here he needs the camera even to count enemies."""
+    hud = frame.get('hud') or {}
+    cape = hud.get('cameraInsideCharacter')
+    if (not isinstance(cape, dict) or uid != '693306810'
+            or not positive_parking_field(frame, session, uid)
+            or not fresh_ground_observation(frame, now_ms)):
+        return False
+    p, hp = frame['map'], hud['health']
+    return (all(cape.get(k) == hud['captureStamp'][k] for k in ('source', 'capturedAt', 'frameId', 'session'))
+            and not any(hud.get(k) for k in ('interact', 'aerialBossVisible', 'lowHealth'))
+            and not any(hud.get('objectives', ())) and hp['max'] == 4015 and hp['current'] >= 4015 * .85
+            and math.hypot(p['x'] + 1125.77, p['y'] - 2048.77) <= 22)
 
 
 def enemy_below_kaeya(frame, uid, now_ms):
@@ -3670,6 +3691,19 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 continue
             if inspect_after_encounter:
                 raise RouteError('Encounter handoff did not settle in the expected inventory.')
+            if (allow_field_combat and not state.get('freedFieldCamera')
+                    and inside_kaeya(source, pilot.session, expected_uid, now_ms)
+                    and (not start_near or 'startNearVerified' in state or
+                         math.hypot(source['map']['x'] - start_near['x'],
+                                    source['map']['y'] - start_near['y']) <= start_near['radius'])):
+                if monotonic() + 10 >= deadline:
+                    raise RouteError('Not enough time to look around')
+                state['freedFieldCamera'] = source['frameId']
+                save()
+                look = dispatch('questStep', source, dict(step='clearFieldCamera', expectedUid=expected_uid, deadlineMs=5000))
+                if look['status'] != 'completed':
+                    raise RouteError('Cannot see the ledge')
+                continue
             phase, value = route_phase(source, expected_uid, authorized_objectives,
                 allow_dialogue=allow_dialogue, journal_resume=journal_resume, now_ms=now_ms,
                 allow_field_combat=allow_field_combat, waypoints=None if talk_to else points)

@@ -874,3 +874,31 @@ test('a high bar still stops an uncertain approach', () => {
         assert.equal(native.encounter(first,first.timestamp,first.session,() => true,false,true),false);
     }
 });
+
+test('keep the guard in view beside Kaeya as he walks', async () => {
+    // Turning toward this bar hid it behind Kaeya. A second guard
+    // appeared on the left and the next action undid the turn.
+    const recorded = {"session":"mydyb4vr-vbu4w5uah8i","frameId":446,"map":{"x":-1488.171875,"y":2174.0107421875,"map":"Teyvat","cameraAngle":251.5},"hud":{"captureStamp":{"session":"mydyb4vr-vbu4w5uah8i","frameId":446,"capturedAt":1798866276733,"source":"game-capture-start"},"health":{"current":4015,"max":4015},"enemyBars":[{"x":1326.5,"y":557,"width":65,"height":4,"rectangularity":0.9765625}]}};
+    Object.assign(recorded.hud,{groundControls:true, world:true, objectives:[]});
+    recorded.timestamp = recorded.hud.captureStamp.capturedAt + 300;
+    async function firstStep({mirror=false, onHill=true, canStrafe=true}={}) {
+        const frame = structuredClone(recorded);
+        const [guard] = frame.hud.enemyBars;
+        if (mirror) guard.x = 1920 - guard.x;
+        if (!onHill) frame.map.y += 150;
+        const act = action => { throw Error(action); };
+        const sequence = await native.fieldSequence(frame,{
+            now:() => frame.timestamp, encounterDeadline:frame.timestamp + 30000,
+            checkStop(){}, sleep(){}, cameraDelta:acquisition.cameraDelta,
+            eligible:v => native.encounter(v,frame.timestamp,v.session,() => true,false,true),
+            canStrafe,
+            turn:dx => act('turn ' + dx),
+            forward:(view,sprint,key) => act(key || 'W')
+        });
+        return sequence.error;
+    }
+    assert.equal(await firstStep(),'VK_D');
+    assert.equal(await firstStep({mirror:true}),'VK_A');
+    assert.equal(await firstStep({onHill:false}),'turn 165');
+    assert.equal(await firstStep({canStrafe:false}),'turn 165');
+});

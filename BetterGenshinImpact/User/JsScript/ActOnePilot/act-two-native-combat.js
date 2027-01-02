@@ -342,8 +342,10 @@
   return s?.source === 'game-capture-start' && s.frameId === o.frameId &&
     s.session === o.session && Number.isFinite(s.capturedAt) ? s.capturedAt : NaN;
  }
- function forwardProgress(before, view) {
-  const facing = before.map.cameraAngle * Math.PI / 180;
+ // Progress along the direction of the keys held during the step.
+ function forwardProgress(before, view, strafe) {
+  const direction = strafe === 'VK_A' ? -45 : strafe === 'VK_D' ? 45 : 0;
+  const facing = (before.map.cameraAngle + direction) * Math.PI / 180;
   return -Math.cos(facing) * (view.map.x - before.map.x) -
     Math.sin(facing) * (view.map.y - before.map.y);
  }
@@ -373,7 +375,7 @@
 
  // How far did Kaeya walk? Only associate targets across consecutive
  // captures with movement consistent with the command we sent.
- function measuredStride(before, view, turning) {
+ function measuredStride(before, view, turning, strafe) {
   const elapsed = fieldTime(view) - fieldTime(before);
   const walked = Math.hypot(view.map.x - before.map.x, view.map.y - before.map.y);
   if (view.session !== before.session || view.frameId !== before.frameId + 1 ||
@@ -382,7 +384,7 @@
   if (!turning && walked > .5) {
    // A 400 ms step here covered up to 2.2 map units. Only associate
    // targets over that distance when we actually moved forward.
-   if (!(forwardProgress(before, view) >= .94 * walked)) return null;
+   if (!(forwardProgress(before, view, strafe) >= .94 * walked)) return null;
   }
   return walked;
  }
@@ -395,7 +397,7 @@
   const before = last.view;
 
   const turning = last.dx !== 0;
-  if (measuredStride(before, view, turning) === null) return null;
+  if (measuredStride(before, view, turning, last.strafe) === null) return null;
 
 
   // At this camera zoom, a target about 30 degrees to the side was
@@ -734,6 +736,20 @@
    // during this exchange. Check damage as for every other rotation.
    if (routeApproach && atHillCamp(current.map) && skillInReach(bar) &&
        api.now() >= (api.approachBudget?.frostgnawReadyAt ?? 0)) return current;
+   // Facing this guard put his bar behind Kaeya's back. The
+   // controller then turned left toward a second guard it could
+   // still see. Walk toward him beside Kaeya's shoulder instead.
+   let strafe;
+   if (routeApproach && api.canStrafe && dx && !inReach && atHillCamp(current.map) &&
+       current.hud.health?.max === 4015 && bar.width >= 45 && bar.width <= 90 &&
+       bar.y >= 350 && bar.y < 620) {
+    const angle = bearing(current, bar) - current.map.cameraAngle;
+    if (Math.abs(angle) >= 22.5 && Math.abs(angle) <= 45 && angle * dx > 0) {
+     dx = 0;
+     strafe = angle < 0 ? 'VK_A' : 'VK_D';
+     lastMove = {view: current, bar, dx, strafe};
+    }
+   }
    if (routeApproach && dx === 0 && steps >= 8) {
     if (!canSettle || steps !== 8 || !almostWithinReach(current, bar))
      throw new Error('Field target stayed outside measured attack range');
@@ -766,7 +782,7 @@
      }
     }
     if (sprint) api.approachBudget.dashUsed = true;
-    await api.forward(current, sprint);
+    await api.forward(current, sprint, strafe);
     hit = null;
     steps++;if(api.approachBudget)api.approachBudget.steps=steps;
    }
@@ -843,6 +859,7 @@
   if(!am||!bm||am.map!==bm.map||![am.x,am.y,am.cameraAngle,bm.x,bm.y,bm.cameraAngle].every(Number.isFinite)||Math.hypot(am.x-bm.x,am.y-bm.y)>1||Math.abs((am.cameraAngle-bm.cameraAngle+540)%360-180)>3)return unknown('Camera or player position changed');
   // Compare the stable left edge rather than the shrinking segment centre.
   if(Math.abs(a[0].x-a[0].width/2-b[0].x+b[0].width/2)>12||Math.abs(a[0].y-b[0].y)>12||Math.abs(a[0].height-b[0].height)>1)return unknown('Target geometry is not associated');
+  if (a[0].partialFill || b[0].partialFill) return unknown('Only part of the bar was measured');
   if(b[0].width/b[0].height<a[0].width/a[0].height*.85)return {status:'comparable_bar_reduction',evidence:'bar_reduced'};
   return {status:'no_visible_bar_reduction',evidence:null,reason:'Comparable bar has no measured reduction; this does not prove zero damage'};
  }

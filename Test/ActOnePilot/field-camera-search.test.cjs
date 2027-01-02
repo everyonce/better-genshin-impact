@@ -971,3 +971,39 @@ test('finish the archer with only the pointed end of his health bar left', () =>
         assert.equal(match({...view,box:{...view.box,x:view.box.x-7}}),null);
     }
 });
+
+test('see the four-pixel bar that steps down one row by the hut', () => {
+    const {ctx} = harness(false, true);
+    // In this image the detector found two full rows and dropped the guard.
+    const candidate = {"x":1324.5,"y":557.5,"width":67,"height":7,"rectangularity":0.4734848484848485};
+    const pixels = [
+        '.############################......................................',
+        '##################################...................#.............',
+        '#################################################################..',
+        '###################################################################',
+        '..............#####################################################',
+        '...........................................................#######.',
+        '................................................................#..'
+    ];
+    function Rect(x,y,w,h) { Object.assign(this,{x,y,w,h}); }
+    const cv = {Rect, Cv2:{countNonZero:m => m.count}};
+    function measure(tile=pixels, map={"x":-1488.171875,"y":2174.0107421875,"map":"Teyvat","cameraAngle":251.5}, bar=candidate) {
+        const mask = {
+            subMat({x,y,w,h}) {
+                const parts = tile.slice(y, y+h).map(row => row.slice(x, x+w));
+                return {count:parts.join('').replaceAll('.','').length};
+            }
+        };
+        return ctx.actOneMeasureThinHillBar(map,bar,mask,1291,554,cv,() => {});
+    }
+    const bar = measure();
+    assert.equal(bar.width,51);
+    assert.equal(bar.height,3);
+    assert.equal(bar.partialFill.width,63);
+
+    // Two-pixel lines, holes, other locations, wrong scale.
+    assert.equal(measure(pixels.map((r,i) => (i < 2 ? '#' : '.').repeat(r.length))),null);
+    assert.equal(measure(pixels.map(r => r.slice(0,30) + '.' + r.slice(31))),null);
+    assert.equal(measure(pixels,{map:'Teyvat',x:-1200,y:2100}),null);
+    assert.equal(measure(pixels,undefined,{...candidate,height:12}),null);
+});

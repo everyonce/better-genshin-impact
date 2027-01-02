@@ -1650,6 +1650,45 @@ function actOneOutdoorEnemyBarCandidate(bar,rows) {
     });
 }
 
+// At the hut, the four-pixel health bar stepped down one row
+// halfway across. Its bounding rectangle was seven pixels high.
+// Require two solid rows right across it (apart from the tapered
+// ends), and three across at least three quarters of its width.
+// Return just that measured rectangle. It doesn't tell us his HP.
+function actOneMeasureThinHillBar(position, bar, mask, left, top, cv, dispose) {
+    const {x, y, width, height, rectangularity} = bar;
+    if (!(width >= 62 && width <= 72 && height >= 4 && height <= 8 &&
+          y >= 200 && y <= 700 && rectangularity >= .4 && rectangularity < .8) ||
+        !actOneInHillClearing(position)) return null;
+
+    function filled(x, y, w, h) {
+        const patch = mask.subMat(new cv.Rect(x - left, y - top, w, h));
+        try {
+            return cv.Cv2.countNonZero(patch) === w * h;
+        } finally {
+            dispose(patch);
+        }
+    }
+
+    const start = x - width/2 + 2, span = width - 4;
+    const w = Math.ceil(width * .75);
+    const first = y - height/2;
+    for (let row = first; row + 2 <= first + height; ++row) {
+        if (!filled(start, row, span, 2)) continue;
+        for (const edge of [start + span - w, start]) {
+            for (const from of [row, row - 1]) {
+                if (from >= first && from + 3 <= first + height && filled(edge, from, w, 3)) {
+                    return {
+                        x:edge + w/2, y:from + 1.5, width:w, height:3, rectangularity:1,
+                        partialFill:{x:start, y:row, width:span, height:2}
+                    };
+                }
+            }
+        }
+    }
+    return null;
+}
+
 // The white arrow over the selected enemy tapers to a centered point. Read
 // just the space above the bar so level text, or an icon elsewhere in the HUD,
 // cannot stand in for that arrow.
@@ -4805,6 +4844,7 @@ function createActOneAdapter(sessionId,options) {
     function ready() { if(actTwoShieldDeadlineReached(request,Date.now())){release();var deadlineError=new Error('Whole shield request deadline reached; all further input blocked');deadlineError.code='PAUSE_PROTECTION_EXHAUSTED';throw deadlineError;}sessionReady(); if (genshin.isGameForeground !== true) throw new Error('Game lost foreground focus'); }
     var heldSteeringReceipt=null;
     var sprintHeld = false;
+    var strafeHeld; // Release the second key in a diagonal step.
     // Keep the native Mat crops out of observations and receipts. Optional:
     // an older installation or another resolution can still use the compass.
     var compass,compassUnavailable=false,lastTurn;
@@ -4866,9 +4906,16 @@ function createActOneAdapter(sessionId,options) {
                 heldSteeringReceipt=null;
             }
         } finally {
-            if (sprintHeld) {
-                rightButtonUp();
-                sprintHeld = false;
+            try {
+                if (strafeHeld) {
+                    keyUp(strafeHeld);
+                    strafeHeld = null;
+                }
+            } finally {
+                if (sprintHeld) {
+                    rightButtonUp();
+                    sprintHeld = false;
+                }
             }
         }
     }
@@ -5455,7 +5502,7 @@ function createActOneAdapter(sessionId,options) {
             if(sample)sample.dispose();
         }
     }
-    async function boundedKey(key, ms, frameId, sourceGuard, stream, sprint) {
+    async function boundedKey(key, ms, frameId, sourceGuard, stream, sprint, strafe) {
         // A failed earlier key-up must be retried before a new key can replace
         // the held-key record, including during failure cleanup.
         checkStop(); release();
@@ -5468,6 +5515,17 @@ function createActOneAdapter(sessionId,options) {
             keyDown(key);
             var down=Date.now(), deadline=down+ms,receipt=null;
             event.downAt=down;
+            if (strafe) {
+                checkStop();
+                sourceGuard();
+                if (held === 'VK_W' && Date.now() + 60 < deadline &&
+                    (strafe === 'VK_A' || strafe === 'VK_D')) {
+                    strafeHeld = strafe;
+                    keyDown(strafe);
+                    event.strafe = strafe;
+                    event.strafeDownAt = Date.now();
+                }
+            }
             if (sprint) {
                 // Let W register before tapping sprint. Both inputs share
                 // the original deadline for this forward step.
@@ -6376,6 +6434,11 @@ function createActOneAdapter(sessionId,options) {
                     if(raw.width<30||raw.height<3||raw.height>12||raw.width/raw.height<6||!Number.isFinite(raw.rectangularity)||raw.rectangularity>=.8)continue;
                     coreReads++;
                     var measured=solidCore(raw);
+                    if (!measured) {
+                        const core = actOneMeasureThinHillBar(position, raw, mask, left, top,
+                            OpenCvSharp.OpenCvSharp, dispose);
+                        if (core) measured = {raw, core};
+                    }
                     if(measured){enemyBarDiagnostic.solidCores.push(measured);candidates[k]=measured.core;}
                 }
             }
@@ -7454,19 +7517,20 @@ function createActOneAdapter(sessionId,options) {
                             }finally{if(region)dispose(region);else dispose(mat);}
                         },
                         turn:async function(dx,o){checkStop();ready();result.approach.push({action:'turn',dx:dx,frameId:o.frameId});moveMouseBy(dx,0);},
-                        forward: async function(o, sprint) {
+                        canStrafe: true,
+                        forward: async function(o, sprint, strafe) {
                             function verify() {
                                 ready();
                                 var age = Date.now() - o?.hud?.captureStamp?.capturedAt;
                                 if (!actOneSameLiveCapture(o, lastObservation, request.session) ||
                                     !native.atHillCamp(o.map) || !eligible(o) ||
                                     !(age >= 0 && age <= 750))
-                                    throw new Error('Lost the view of the camp before dodging');
+                                    throw new Error('Lost the view of the camp before moving');
                             }
                             checkStop();
                             ready();
                             result.approach.push({action:'forward', ms:400, frameId:o.frameId});
-                            await boundedKey('VK_W', 400, o.frameId, sprint && verify, null, sprint);
+                            await boundedKey('VK_W', 400, o.frameId, (sprint || strafe) && verify, null, sprint, strafe);
                         }
                     });
                     current=fieldBatch.current;result.chunks=fieldBatch.turns;result.nativeReturned=fieldBatch.nativeReturned;

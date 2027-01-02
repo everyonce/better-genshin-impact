@@ -7,16 +7,17 @@ const script = fs.readFileSync(require.resolve(
     '../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js'
 ), 'utf8');
 
+const fn = name => {
+    const start = script.indexOf(name);
+    return script.slice(start, script.indexOf('\n    }', start) + 6);
+};
+
 test('a sprint fits inside one step and releases both inputs on failure', async () => {
     // Exercise the adapter's actual key timer and release handler.
-    const fn = name => {
-        const start = script.indexOf(name);
-        return script.slice(start, script.indexOf('\n    }', start) + 6);
-    };
     async function step({tapFails=false, stale=false, stop=false, ordinary=false}={}) {
         let clock=0, mouse=false, presses=0, w=false;
         const ctx = vm.createContext({
-            events:[], held:null, compass:null, heldSteeringReceipt:null, sprintHeld:false,
+            events:[], held:null, compass:null, heldSteeringReceipt:null, sprintHeld:false, strafeHeld:null,
             Date:{now:()=>clock}, sleep:async ms=>{clock += ms;},
             checkStop(){if(stop && clock >= 60) throw Error('STOP');},
             keyDown:()=>{w=true;}, keyUp:()=>{w=false;},
@@ -44,4 +45,44 @@ test('a sprint fits inside one step and releases both inputs on failure', async 
     await assert.rejects(step({tapFails:true}), /Interrupted tap/);
     await assert.rejects(step({stale:true}), /stale/);
     await assert.rejects(step({stop:true}), /STOP/);
+});
+
+test('release both movement keys even if the second key fails', async () => {
+    for (const failure of ['keyDown','STOP','stale','keyUp',null]) {
+        const down = new Set();
+        const events = [];
+        let now = 0, failed = false;
+        function interrupt(where) {
+            if (failure === where && !failed) {
+                failed = true;
+                throw Error(where);
+            }
+        }
+        const ctx = vm.createContext({
+            events, held:null, strafeHeld:null, sprintHeld:false, compass:null, heldSteeringReceipt:null,
+            sleep:ms => now += ms, Date:{now:() => now},
+            checkStop(){ if (now > 0) interrupt('STOP'); },
+            keyDown(k) {
+                down.add(k);
+                if (k === 'VK_A') interrupt('keyDown');
+            },
+            keyUp(k) {
+                if (k === 'VK_W') interrupt('keyUp');
+                down.delete(k);
+            }
+        });
+        vm.runInContext(fn('function release()') + '\n' + fn('async function boundedKey('), ctx);
+        function guard(){ if (down.has('VK_W')) interrupt('stale'); }
+        const step = ctx.boundedKey('VK_W',400,446,guard,null,null,'VK_A');
+
+        if (failure) await assert.rejects(step,new RegExp(failure));
+        else {
+            await step;
+            assert.equal(events[0].strafe,'VK_A');
+            assert.equal(events[0].finishedAt,400);
+        }
+        assert.equal(down.has('VK_A'),false);
+        ctx.release(); // Retry W key-up if the first attempt failed.
+        assert.equal(down.size,0);
+    }
 });

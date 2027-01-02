@@ -1,0 +1,11 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {"map": "Teyvat", "x": -1487.75, "y": 2176.06, "radius": 6},
+  "provenance": "Two sightings placed the archer 330 to 332 degrees from the fence opening. Follow the dirt up the slope and return to the hut.",
+  "waypoints": [
+    {"map": "Teyvat", "x": -1496.61, "y": 2180.7},
+    {"map": "Teyvat", "x": -1503.69, "y": 2184.41},
+    {"map": "Teyvat", "x": -1486.92, "y": 2176.88},
+    {"map": "Teyvat", "x": -1478.27, "y": 2195.04}
+  ]
+}

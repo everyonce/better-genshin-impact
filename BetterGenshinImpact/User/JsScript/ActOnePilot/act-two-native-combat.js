@@ -197,29 +197,65 @@
  // Kaeya knocked this archer to the far side of the cooking pot.
  // If he's still in normal-attack targeting range, let Amber finish
  // him there. The game aims for us, even as he sidesteps.
+
+ // While Kaeya closes the distance by the tree, it can obscure
+ // the camera even though nothing stands between the characters.
+ // Take this shot while the archer is visible off to one side.
+ function bowRangeByTorch(view) {
+  const bars = view?.hud?.enemyBars;
+  if (bars?.length !== 1 || view.hud.health?.max !== 4015 || !byTorchRoad(view.map)) return false;
+
+  const b = bars[0];
+  return b?.height >= 3 && b.height <= 7 && b.width >= 32 && b.width <= 104 &&
+   b.rectangularity >= .8 && b.rectangularity <= 1.05 &&
+   Math.hypot((b.x-960)/620, (b.y-500)/220) <= 1 && amberInSecondSlot(view);
+ }
+
+ function amberInSecondSlot(view) {
+  const rows = (view.ocr ?? []).filter(r => r.y >= 340 && r.y <= 380 && r.x > 1640);
+  return rows.filter(r => r.text === 'Amber' && r.x >= 1683 && r.x <= 1700).length === 1 &&
+    rows.filter(r => r.text === '2' && r.x >= 1840 && r.x <= 1880).length === 1;
+ }
+
+ // The level template must have matched above this very bar.
+ function labeledTorchTarget(view, b) {
+  const mark = b.nameplate || b.depletedRail;
+  if (!mark || !mark.session || mark.session !== view.session ||
+      !Number.isSafeInteger(view.frameId) || mark.frameId !== view.frameId ||
+      fieldTime(view) !== mark.capturedAt || !Number.isFinite(mark.capturedAt) ||
+      mark.source !== 'game-capture-start') return false;
+
+  const {scale, left, top} = mark.level ?? {};
+  const tip = mark.remainingRed ?? b;
+  return [1,13/12,7/6,4/3,3/2].includes(scale) &&
+   top === Math.round(b.y) - Math.round(30*scale) &&
+   left === Math.floor(tip.x-tip.width/2) - Math.round(6*scale);
+ }
+
  function canUseBow(view) {
   const [bar, another] = view?.hud?.enemyBars ?? [];
   if (!bar || another || view.hud.health?.max !== 4015) return false;
+  if (labeledTorchTarget(view,bar) && bowRangeByTorch(view)) return true;
   if (loneDendroTarget(view, bar)) {
    // With an empty Burst, let Kaeya approach and fight in melee.
    if (bar.dendro.fieryRainReady !== true || Math.abs(aimX(bar) - 960) > 140) return false;
   } else if (!(bar.selection || bar.levelBadge) || !markedShortBar(view, bar) ||
              Math.hypot((aimX(bar)-960)/620, (bar.y-500)/220) > 1) return false;
 
-  const rows = (view.ocr ?? []).filter(r => r.y >= 340 && r.y <= 380 && r.x > 1640);
-  return rows.filter(r => r.text === 'Amber' && r.x >= 1683 && r.x <= 1700).length === 1 &&
-    rows.filter(r => r.text === '2' && r.x >= 1840 && r.x <= 1880).length === 1;
+  return amberInSecondSlot(view);
  }
 
  function takeBowShot(view, used) {
   return !used && view?.hud?.amberFit === true && canUseBow(view);
  }
 
+ const archerVolley = '安柏 attack(3); 凯亚 wait(0.16)';
  const fieryRain = '安柏 q; 凯亚 wait(0.16)';
 
  // Under the ledge, Fiery Rain and the switch back to Kaeya took 4259 ms.
  // Use the same time limit in the fight planner and the native executor.
  function rotationBudget(strategy) {
+  if (strategy === archerVolley) return 6500;
   return strategy === fieryRain ? 5500 : 4000;
  }
 
@@ -228,6 +264,8 @@
   // on both switches. Wait a beat at the end for the HUD to settle.
   if (bowShot && loneDendroTarget(view, view.hud.enemyBars[0]))
    return fieryRain;
+  // Several normal shots before paying the cost of switching back.
+  if (bowShot && byTorchRoad(view.map)) return archerVolley;
   if (bowShot) return '安柏 attack(1); 凯亚 wait(0.16)';
 
   const inReach = b => (b.height >= 7 || (b.height >= 6 && b.width >= 80)) &&
@@ -831,6 +869,17 @@
     turn.afterFrameId=current.frameId;turn.afterHealth=current.hud&&current.hud.health;turn.afterBars=targets(current);
     turn.visibleRewardRows=api.fieldReady(current)?rewardFeedback(before,current):[];
     turn.assessment=assessProgress(before,current);
+
+    // Keep shooting a retreating archer if it worked. One more
+    // volley, on the same limits and only if Kaeya took no damage.
+    // The next iteration checks range, target, HP and time as usual.
+    if (bowShot && !scope.approachBudget.secondVolley && byTorchRoad(before.map) &&
+        current.session === before.session && fieldTime(current) > fieldTime(before) &&
+        sameFieldPose(before,current) && current.hud?.health?.current === before.hud.health.current &&
+        ['bar_reduced','post_hit_damage_trail'].includes(turn.assessment.evidence)) {
+     scope.approachBudget.bowUsed = false;
+     scope.approachBudget.secondVolley = true;
+    }
     // A returned rotation remains evidence even if this next guard or STOP fails.
     scope.checkStop();
     if(!api.fieldReady(current)){reason='encounter_or_health_guard';break;}
@@ -959,6 +1008,48 @@
   return Math.abs(pan) > Math.abs(dx) ? pan : dx;
  }
 
+
+ // The second pan toward the archer hid both characters
+ // behind a tree. Undo that pan once, using up one of the
+ // remaining turns. Movement and attacks still require
+ // the enemy in the ensuing image.
+ function lostAfterPan(before, after, budget, api, dx) {
+  if (!dx || !api.pack || !budget || budget.panUndone || !(budget.turns < 4) ||
+      !(api.now() + 1000 < api.deadline) ||
+      !byTorchRoad(before?.map) || !byTorchRoad(after?.map) ||
+      before.hud.enemyBars.length !== 1 || !api.emptyField?.(after) ||
+      before.hud.health.max !== 4015 || after.hud.health.max !== 4015 ||
+      before.hud.health.current !== after.hud.health.current ||
+      after.mapPositionInherited || after.fastSample ||
+      after.hud.enemyBarDiagnostic?.overloaded || after.hud.unknownHud || after.hud.objectiveChanged !== false) return false;
+
+  const yaw = angleDiff(after.map.cameraAngle, before.map.cameraAngle);
+  return measuredStride(before,after,true) !== null &&
+   Math.abs(yaw) >= 4 && yaw/dx >= .06 && yaw/dx <= .14;
+ }
+
+ async function restoreArcher(before,blocked,bar,api,dx) {
+  api.approachBudget.panUndone = true;
+  api.approachBudget.turns++;
+  api.checkStop();
+  await api.turn(-dx,blocked,true);
+  const turnedAt = api.now();
+
+  await api.sleep(200);
+  const restored = await api.observe();
+  api.checkStop();
+  if (!api.eligible(restored) || !(api.now() < api.deadline) ||
+      !(fieldTime(restored) >= turnedAt) || !sameFieldPose(restored,before) ||
+      measuredStride(blocked,restored,true) === null ||
+      restored.hud.health.current !== before.hud.health.current ||
+      restored.hud.enemyBars.length !== 1)
+   throw Error('Lost the view of the archer');
+  const [seen] = restored.hud.enemyBars;
+  if (!(Math.abs(angleDiff(bearing(restored,seen),bearing(before,bar))) <= 8 &&
+        Math.abs(seen.y-bar.y) <= 28))
+   throw Error('Could not confirm the same archer');
+  return restored;
+ }
  async function approachFieldTarget(initial,api,firstApproach=false){
   let canSettle = true;
   let lastMove = null, hit = null;
@@ -1076,6 +1167,12 @@
    const next=await api.observe();
    if(!next||next.session!==initial.session||!Number.isInteger(next.frameId)||next.frameId<=current.frameId)
     throw new Error('Field combat approach needs a new observation');
+   if (lostAfterPan(current,next,api.approachBudget,api,dx)) {
+    current = await restoreArcher(current,next,bar,api,dx);
+    turns = api.approachBudget.turns;
+    lastMove = null;
+    continue;
+   }
    if (api.pack && api.levelAt && api.approachBudget && api.origin && api.emptyField(next) &&
        (dx !== 0 || walkedIntoCamp(current, next))) {
     current=await followEnemyLabel(current,next,bar,api);
@@ -1167,6 +1264,6 @@
   if(p.shieldProbe===true){if(p.shieldReviewed!==true||p.nativeAvatar!=='Kaeya'||p.enemyLevel!==13)throw new Error('Reviewed Kaeya shield probe required');return {strategy:'English Whopperflower Shield Probe',seconds:2,deadlineMs:3000,sampleAfterMs:750,minimumHealth:.85};}
   return {strategy:p.nativeAvatar==='Lumina'?'English Ley Line Anemo':'English Ley Line Defense',seconds:6,deadlineMs:8000,sampleAfterMs:2500,minimumHealth:.5};
  }
- root.ActTwoNativeCombat={inDendroMeadow,barSizeInGrass,canUseBow,rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,lookBelow,clearCamera,atHillCamp,bearingToRoadTorch,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,rotationBudget,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
+ root.ActTwoNativeCombat={inDendroMeadow,barSizeInGrass,bowRangeByTorch,canUseBow,rewardFeedback,localLevel,leyLineProfile,strategy,fieldStrategy,groupStrategy,ambushStrategy,entrySettled,worldEntry,frameHutGuards,lookBelow,clearCamera,atHillCamp,bearingToRoadTorch,inSurveyedCamp,inEastRoadCamp,centerEastRoadTarget,pauseSeed,targetingParam,deadlineProbe,field,targets,fieldTarget,sameFieldPose,emptyField,reacquireFieldTarget,fieldSequence,rotationBudget,approachFieldTarget,forwardProgress,encounter,finish,chunk,assessProgress,progress,sequence};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.ActTwoNativeCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

@@ -2394,7 +2394,7 @@ function actOneFindSurvivor(img, box, stamp, cv, dispose) {
                 const line = actOneTrackByLastPixel(gray, center, cv, dispose);
                 if (!line) continue;
                 const rail = screen(line), dot = screen(center);
-                const level = actOneMatchEmptyTrack(rail, dot, read);
+                const level = actOneMatchRailLevel(rail, dot, read);
                 if (!level) continue;
                 if (match) return null;
                 match = {...rail, depletedRail:{...stamp, remainingRed:dot, level}};
@@ -2461,7 +2461,7 @@ function actOneTrackByLastPixel(gray, pink, cv, dispose) {
 }
 
 // Confirm this hilichurl's Lv. 9 immediately above the track.
-function actOneMatchEmptyTrack(rail, dot, readLabel) {
+function actOneMatchRailLevel(rail, dot, readLabel) {
     // Use the bright tip as the left endpoint. The dark strip
     // can bleed a few pixels into his bow.
     const width = rail.x + rail.width/2 - dot.x;
@@ -8506,7 +8506,19 @@ function createActOneAdapter(sessionId,options) {
                                 return label;
                             }finally{if(region)dispose(region);else dispose(mat);}
                         },
-                        turn:async function(dx,o){checkStop();ready();result.approach.push({action:'turn',dx:dx,frameId:o.frameId});moveMouseBy(dx,0);},
+                        turn: async function(dx, o, turnBack) {
+                            checkStop();
+                            ready();
+                            if (turnBack) {
+                                const age = Date.now() - o.hud.captureStamp.capturedAt;
+                                if (!actOneSameLiveCapture(o, lastObservation, request.session) ||
+                                    !(age >= 0 && age <= 750) ||
+                                    !native.emptyField(o,Date.now(),request.session,original))
+                                    throw new Error('Lost the view before undoing the camera turn');
+                            }
+                            result.approach.push({action:'turn',dx,frameId:o.frameId});
+                            moveMouseBy(dx,0);
+                        },
                         canStrafe: true,
                         forward: async function(o, sprint, strafe) {
                             function verify() {
@@ -14697,9 +14709,27 @@ function createActOneAdapter(sessionId,options) {
                         return crop;
                     });
                 }
-                if (hud.enemyBars?.length === 1 && (hud.enemyBars[0].selection || hud.enemyBars[0].levelBadge || hud.enemyBars[0].dendro) &&
-                    getNativeCombat().canUseBow({hud, ocr:rows, map:pos, session, frameId:frame})) {
-                    hud.amberFit = actOneAmberCanFight(img, OpenCvSharp.OpenCvSharp, dispose);
+                if (hud.enemyBars?.length === 1) {
+                    const seen = {hud, ocr:rows, map:pos, session, frameId:frame};
+                    const bar = hud.enemyBars[0];
+                    const mark = hud.captureStamp;
+                    let marked = bar.selection || bar.levelBadge || bar.dendro;
+                    if (!marked && mark && request?.step === 'actTwoFieldCombat' &&
+                        actOneTorchClearing(pos) && getNativeCombat().bowRangeByTorch(seen)) {
+                        // Reuse the level sighting from a depleted rail. With
+                        // a longer bar, look for Lv. 9 directly above it.
+                        if (!bar.depletedRail) {
+                            const cv = OpenCvSharp.OpenCvSharp;
+                            const tip = {x:bar.x - bar.width/2 + 1, width:2};
+                            const level = actOneHutBadgeReader(img, cv, dispose,
+                                read => actOneMatchRailLevel(bar, tip, read));
+                            if (level) bar.nameplate = {...mark, level};
+                        }
+                        marked = bar.nameplate || bar.depletedRail;
+                    }
+                    if (marked && getNativeCombat().canUseBow(seen)) {
+                        hud.amberFit = actOneAmberCanFight(img, OpenCvSharp.OpenCvSharp, dispose);
+                    }
                 }
                 // Preserve this invocation's capture start through engine HUD serialization.
                 // This is neither compositor acquisition time nor evidence of physical input delivery.

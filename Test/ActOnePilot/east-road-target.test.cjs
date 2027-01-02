@@ -979,3 +979,67 @@ test('wait for both views of the rock face to agree on a blank quest tracker', a
         b => b.hud.captureStamp.capturedAt = 0
     ]) await assert.rejects(check((a,b) => change(b)), /confirm/);
 });
+
+
+test('Amber takes the clear shot uphill at the torch-road archer', async () => {
+    const session = 'by-the-tree';
+    function view(frameId, cameraAngle, bar) {
+        return {
+            session, frameId, timestamp:frameId*600,
+            map:{x:-1319.2,y:2092.6,map:'Teyvat',cameraAngle},
+            hud:{
+                captureStamp:{session,frameId,capturedAt:frameId*600-270,source:'game-capture-start'},
+                world:true,groundControls:true,objectives:[],objectiveChanged:false,
+                amberFit:true,health:{current:3912,max:4015},enemyBars:bar?[{...bar}]:[]
+            },
+            ocr:[{text:'Amber',x:1685,y:356},{text:'2',x:1852,y:356}]
+        };
+    }
+    const target = {x:748.5,y:341.5,width:69,height:5,rectangularity:.96};
+    function labeled(frame) {
+        frame.hud.enemyBars[0].nameplate = {
+            ...frame.hud.captureStamp, level:{left:707,top:309,scale:13/12}
+        };
+        return frame;
+    }
+
+    async function pursue(edit = () => {}) {
+        const a = view(8,3.5,target);
+        const b = view(9,343); // Tree trunk between camera and the archer
+        const c = labeled(view(10,3.5,target));
+        let t = a.timestamp, pans = [];
+        const remaining = [b,c], budget = {steps:2,turns:1};
+        edit(a,b,c);
+        const found = await native.approachFieldTarget(a, {
+            pack:true, encounterDeadline:30000, approachBudget:budget,
+            checkStop(){}, sleep:async() => {}, now:() => t, cameraDelta:() => -200,
+            eligible:v => native.encounter(v,t,session,() => true,false,true),
+            emptyField:v => native.emptyField(v,t,session,() => true),
+            turn:(dx,o) => pans.push(dx),
+            async observe() {
+                const frame = remaining.shift();
+                t = frame?.timestamp;
+                return frame;
+            }
+        });
+        assert.ok(native.canUseBow(found));
+        return {found,pans,budget};
+    }
+
+    const {pans,found,budget} = await pursue();
+    assert.deepEqual(pans,[-200,200]);
+    assert.equal(budget.panUndone,true);
+    assert.equal(budget.turns,3);
+    assert.match(native.fieldStrategy(found,0,true),/attack\(3\)/);
+    assert.deepEqual((await pursue(a => labeled(a))).pans,[]);
+    assert.equal((await pursue(a => {
+        labeled(a);
+        a.hud.amberFit = false;
+    })).pans.length,2);
+
+    found.hud.enemyBars[0].nameplate.frameId++;
+    assert.equal(native.canUseBow(found),false);
+    await assert.rejects(pursue((a,b) => b.map.y += 2),/changed during approach/);
+    await assert.rejects(pursue((a,b,c) => c.map.y += 2),/Lost the view/);
+    await assert.rejects(pursue((a,b,c) => c.hud.health.current--),/Lost the view/);
+});

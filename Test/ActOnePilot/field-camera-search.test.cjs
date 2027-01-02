@@ -1861,11 +1861,11 @@ test('follow the archer only while there is fresh evidence of him', () => {
     // Measure the track and the two-pixel red dot after Amber's shot.
     const track = {x:550.5,y:453.5,width:69,height:7,rectangularity:.965};
     const dot = {x:516,y:452.5,width:2,height:1};
-    const label = ctx.actOneMatchEmptyTrack(track,dot,(x,y,scale) =>
+    const label = ctx.actOneMatchRailLevel(track,dot,(x,y,scale) =>
         x === 508 && y === 421 && scale === 13/12);
     assert.ok(label);
     let checks = 0;
-    assert.equal(ctx.actOneMatchEmptyTrack(track,dot,() => { checks++; return false; }),null);
+    assert.equal(ctx.actOneMatchRailLevel(track,dot,() => { checks++; return false; }),null);
     assert.ok(checks <= 2);
     track.depletedRail = {...stamp,remainingRed:dot,level:label};
 

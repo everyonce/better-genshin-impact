@@ -1874,27 +1874,33 @@ function actOneHutBadgeReader(img, cv, dispose, scan) {
 // Often no targeting triangle or empty rail is visible. Check the
 // level badge only when we're about to lose an enemy on low HP.
 function actOneLabeledHutGuard(position, stamp, candidates, outdoor, readLabel) {
-    if (candidates.length !== 1 || outdoor.length > 1 || !stamp ||
-        !actOneInHillClearing(position)) return null;
-    const tip = candidates[0];
-    if (outdoor.length && outdoor[0] !== tip) return null;
+    if (!stamp || outdoor.length > 1 || !actOneInHillClearing(position)) return null;
 
-    const {x, y, width, height, rectangularity} = tip;
-    if (x >= 16 && x <= 1820 && y >= 200 && y <= 850 &&
-        width >= 3 && width < 16 && height >= 3 && height <= 8 &&
-        rectangularity >= .6 && rectangularity <= 1.05) {
-        // Once he reaches the cooking fire, the nameplate grows
-        // from 65 to 88 pixels wide. Try the more likely size first.
-        const near = 4/3;
-        const scales = height >= 6 ? [near, 1] : [1, near];
-        // We measured a 76-pixel rail as the archer sidestepped.
-        if (height === 5 || height === 6) scales.push(7/6);
-        for (const scale of scales) {
-            if (scale === near ? height < 5 : height > 6) continue;
-            const left = x - width/2 - 6 * scale, top = Math.round(y) - 30 * scale;
-            if (readLabel(left, top, scale))
-                return {...tip, levelBadge:{...stamp, left, top, scale}};
-        }
+    // The archer recoils onto the rocks with a quarter of his bar
+    // left. Separate the rectangular strip from his muzzle flash
+    // before looking for the level label. Read at most one badge.
+    const [tip, second] = candidates.filter(({x, y, width, height, rectangularity}) =>
+        x >= 16 && x <= 1820 && y >= 200 && y <= 850 &&
+        width >= 3 && width < 32 && height >= 3 && height <= 8 &&
+        rectangularity >= .6 && rectangularity <= 1.05);
+    if (!tip || second || outdoor.length && outdoor[0] !== tip) return null;
+
+    const {x, y, width, height} = tip;
+    // Once he reaches the cooking fire, the nameplate grows
+    // from 65 to 88 pixels wide. Try the more likely size first.
+    const near = 4/3;
+    const scales = height >= 6 ? [near, 1] : [1, near];
+    // We measured a 76-pixel rail as the archer sidestepped.
+    if (height === 5 || height === 6) {
+        // Check this size first while he's on the rocks.
+        if (width >= 16) scales.unshift(7/6);
+        else scales.push(7/6);
+    }
+    for (const scale of scales) {
+        if (scale === near ? height < 5 : height > 6) continue;
+        const left = x - width/2 - 6 * scale, top = Math.round(y) - 30 * scale;
+        if (readLabel(left, top, scale))
+            return {...tip, levelBadge:{...stamp, left, top, scale}};
     }
     return null;
 }
@@ -6770,15 +6776,21 @@ function createActOneAdapter(sessionId,options) {
                     if (groundObservation && suspect && !enemyBarDiagnostic.fieldCandidates.includes(suspect))
                         enemyBarDiagnostic.fieldCandidates.push(suspect);
                 }
-                const pending = !outdoor.length || outdoor.length === 1 && outdoor[0].width < 16 && !outdoor[0].selection;
-                if (pending && candidates.length === 1 && actOneInHillClearing(position) &&
+                const pending = !outdoor.length || outdoor.length === 1 && outdoor[0].width < 32 && !outdoor[0].selection;
+                if (pending && candidates.length >= 1 && candidates.length <= 8 && actOneInHillClearing(position) &&
                     (groundObservation || request?.step === 'actTwoFieldCombat')) {
                     const labeled = actOneHutBadgeReader(img, OpenCvSharp.OpenCvSharp, dispose, detect =>
                         actOneLabeledHutGuard(position, stamp, candidates, outdoor, detect));
                     if (labeled) {
                         outdoor[0] = labeled;
-                        if (groundObservation && !enemyBarDiagnostic.fieldCandidates.includes(candidates[0]))
-                            enemyBarDiagnostic.fieldCandidates.push(candidates[0]);
+                        if (groundObservation) {
+                            const parts = enemyBarDiagnostic.fieldCandidates;
+                            // Keep every existing candidate. Add the strip we
+                            // identified beside the flash.
+                            const tip = candidates.find(c => c.x === labeled.x && c.y === labeled.y &&
+                                c.width === labeled.width && c.height === labeled.height);
+                            if (tip && !parts.includes(tip)) parts.push(tip);
+                        }
                     }
                 }
                 // The selected enemy can appear above the usual melee view

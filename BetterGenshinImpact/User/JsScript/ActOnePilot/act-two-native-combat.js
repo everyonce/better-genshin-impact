@@ -67,7 +67,7 @@
   if (b.levelBadge === mark) {
    // Most distant enemies have five-pixel bars or smaller.
    return o.hud.health?.max === 4015 && o.hud.enemyBars.length === 1 &&
-     b.width >= 3 && b.width < 16 && b.rectangularity >= .6 &&
+     b.width >= 3 && b.width < 32 && b.rectangularity >= .6 &&
      (mark.scale === 1 && b.height <= 6 ||
       mark.scale === 7/6 && (b.height === 5 || b.height === 6) ||
       mark.scale === 4/3 && b.height >= 5 && b.height <= 8) &&
@@ -766,7 +766,7 @@
     nearest;
    // The general camera helper returns zero (walk straight)
    // for bars under 16 pixels wide. This target is confirmed.
-   const marked = routeApproach && bar.width < 16 &&
+   const marked = routeApproach &&
     (bar.selection || bar.levelBadge) && markedShortBar(current,bar);
    let dx = marked ? markedTargetTurn(bar) : api.cameraDelta([bar]);
    if (routeApproach) {

@@ -1380,3 +1380,39 @@ test('follow the warning to the shooter as his health bar fades', async () => {
     const hurt = await follow((i,h) => { if (i >= 9) h.health.current -= 5; });
     assert.deepEqual(hurt, {pans:[600, 290], steps:0});
 });
+
+test('attack the wounded archer as he fires from the rocks', () => {
+    const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
+    const {ctx} = harness(false,true);
+    const stamp = {session, source:'game-capture-start', frameId:340, capturedAt:1000};
+    const map = {"x":-1505.16015625,"y":2182.609375,"map":"Teyvat","cameraAngle":354};
+    const parts = [
+        {"x":1143,"y":394,"width":10,"height":8,"rectangularity":0.42857142857142855},
+        {"x":1144.5,"y":288.5,"width":17,"height":5,"rectangularity":0.921875},
+        {"x":1169,"y":366.5,"width":4,"height":3,"rectangularity":0.16666666666666666},
+        {"x":1153.5,"y":360.5,"width":3,"height":3,"rectangularity":0.125}
+    ];
+
+    let reads = 0;
+    function label(...crop) {
+        ++reads;
+        assert.deepEqual(crop, [1129,254,7/6]);
+        return true;
+    }
+
+    const bar = ctx.actOneLabeledHutGuard(map,stamp,parts,[],label);
+    assert.equal(bar.x, parts[1].x);
+    assert.equal(reads, 1);
+    const view = {map, session, frameId:340, timestamp:1200,
+        ocr:[{text:'Amber',x:1688,y:348},{text:'2',x:1853,y:350}],
+        hud:{objectives:[], world:true, groundControls:true, enemyBars:[bar], health:{current:3902,max:4015}, captureStamp:stamp}};
+    const eligible = v => native.encounter(v, view.timestamp, session, () => true, false, true);
+    assert.equal(Boolean(eligible(view)), true);
+    assert.equal(Boolean(eligible({...view,frameId:341})), false);
+    assert.equal(native.canUseBow(view), false);
+
+    for (const scene of [parts.filter((_,i) => i !== 1), [...parts,{...parts[1],x:720}]]) {
+        assert.equal(ctx.actOneLabeledHutGuard(map,stamp,scene,[],label), null);
+        assert.equal(reads, 1);
+    }
+});

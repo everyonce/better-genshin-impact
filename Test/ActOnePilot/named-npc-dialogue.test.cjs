@@ -109,7 +109,7 @@ function replay(frames, name = 'Amber', budget = 6000, fields = {}) {
             const stamp = {session,frameId:frame.frameId,capturedAt:now};
             frame.hud.captureStamp = {...stamp,source:'game-capture-start'};
             frame.hud.enemyBarObservation = {...stamp,version:1,kind:'normal-ground-enemy-observation-v1',
-                state:count?'threat':'clear',candidateCount:count,acceptedCount:count};
+                state:count?'threat':'clear',candidateCount:count,acceptedCount:count,...frame.scan};
             if (frame.hud.groundControls === false) {
                 Object.assign(frame.hud.enemyBarObservation, {state:'unavailable',
                     reason:'not_recognized_overworld_ground',candidateCount:null,acceptedCount:null});
@@ -128,6 +128,31 @@ test('a recorded selected Amber prompt and a recorded Amber greeting lead back t
     assert.equal(keys[0][1], 1);
     assert.deepEqual([result.status,result.talkTo,result.interactionFrameId,result.greetingFrameId,result.worldFrameId],
         ['completed','Amber',1,3,4]);
+});
+
+test('wait for a clear view at Katheryne when the awning glows red', async () => {
+    const clear = structuredClone(prompt);
+    clear.ocr.find(r=>r.text==='Amber' && r.y>=450 && r.y<=620).text='Katheryne';
+    clear.map = {"x":-913.671875,"y":2233.109375,"map":"Teyvat","cameraAngle":159};
+    function uncertain(shape) {
+        const field = structuredClone(clear);
+        field.hud.enemyBarDiagnostic = {fieldCandidates:[shape]};
+        field.scan = {state:'ambiguous',reason:'unanchored_bar_shaped_components',candidateCount:1};
+        return field;
+    }
+
+    const menu = guildMenu(['Claim Daily Commission Rewards','Dispatch Character on Expedition','Goodbye.']);
+    const cloth = {"x":281,"y":728.5,"width":12,"height":3,"rectangularity":0.13636363636363635}, awning = uncertain(cloth);
+    const {keys, result} = await replay([awning,clear,menu,menu,prompt],'Katheryne');
+    assert.equal(result.status,'completed', result.reason);
+    assert.deepEqual(keys,[['VK_F',2],['choice','Goodbye.']]);
+
+    const bar = uncertain({...cloth, width:66, rectangularity:.93});
+    for (const sequence of [[bar], [awning,awning,awning]]) {
+        const attempt = await replay([...sequence,clear,menu,menu,prompt],'Katheryne');
+        assert.deepEqual(attempt.keys,[]);
+        assert.equal(attempt.result.status,'stopped');
+    }
 });
 
 test('recorded Amber frames 9051 and 9052 let the F prompt settle without extra input',async()=>{

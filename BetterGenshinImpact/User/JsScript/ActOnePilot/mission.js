@@ -2702,7 +2702,12 @@ var ActOneMission = (function () {
                 var now = api.now(), h = current.hud;
                 if (!healthyGroundScene(current, request, false))
                     return {status:'stopped', reason:'Expected player is not on healthy, clear ground'};
-                if (!matchingGroundScanIdentity(current, now) || measuredGroundIssue(h))
+                // The edge of Katheryne's red awning can flicker for one frame.
+                // Wait within the usual prompt budget. F still requires clear ground.
+                const scanned = matchingGroundScanIdentity(current, now);
+                const needsWait = scanned && measuredGroundIssue(h);
+                if (!scanned ||
+                    needsWait && !(request.talkTo === 'Katheryne' && attempt < 2 && isolatedGroundFragments(h)))
                     return {status:'stopped', reason:'Clear ground scan missing at the NPC'};
                 var prompt = namedNpcPrompt(current, request.talkTo);
                 if (prompt.labels !== 1 || (!prompt.selected && prompt.prompts))
@@ -2713,7 +2718,7 @@ var ActOneMission = (function () {
                     h.health.max !== previous.hud.health.max || h.health.current < previous.hud.health.current))
                     return {status:'stopped', reason:'Scene changed while waiting to greet the NPC'};
                 var expired = now - h.captureStamp.capturedAt > 1000;
-                if (!expired && prompt.selected) break;
+                if (!needsWait && !expired && prompt.selected) break;
                 // F appeared one frame after Amber's label (9051/9052). A slow image save at Katheryne
                 // also left the first capture too old to use. Only wait and look again in either case.
                 if (attempt >= 2 || now + 150 >= end || now - current.timestamp > 1000)

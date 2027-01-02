@@ -195,7 +195,7 @@ def checkpoint_images(request, receipt):
     return pair
 
 
-def _selected(request, receipt, rewards):
+def _selected(request, receipt, rewards, *, walking_lap=False):
     """Select bounded combat action pairs, verified reward evidence and named dialogue transitions."""
     result = receipt['details']['result']
     contact = direct_tower_contact(request, receipt)
@@ -245,6 +245,12 @@ def _selected(request, receipt, rewards):
             yield 'combat-reward', reward['rewardFrameId']
     for i, chunk in enumerate(result.get('chunks', [])[:8]):
         if chunk.get('nativeReturned') is True and chunk.get('actionId') == f"{request['id']}:rotation:{i}":
+            # A fight at the hut ran the lap out of space before he made it
+            # back. We need the first rotation to establish that the EXP is
+            # new. Also keep every bow shot, including its sight and impact.
+            # Leave out intermediate sword swings to make room for the walk.
+            if walking_lap and i > 0 and not chunk.get('aim'):
+                continue
             for role, key in [('before', 'beforeFrameId'), ('after', 'afterFrameId')]:
                 if chunk.get(key) is not None:
                     yield f'rotation-{i}-{role}', chunk[key]
@@ -339,7 +345,7 @@ class EncounterArchive:
                 if json.loads(raw) != receipt:
                     raise ValueError('immutable native receipt differs from route record')
                 digest = hashlib.sha256(raw).hexdigest()
-                for role, frame in _selected(req, receipt, rewards):
+                for role, frame in _selected(req, receipt, rewards, walking_lap=bool(self.crossing_legs)):
                     try:
                         if type(frame) is not int or type(req.get('expectedFrameId')) is not int or not (
                                 req['expectedFrameId'] < frame <= receipt['frameId']):

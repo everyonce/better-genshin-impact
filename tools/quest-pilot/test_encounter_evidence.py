@@ -159,6 +159,25 @@ class EncounterEvidenceTests(unittest.TestCase):
                 self.assertLessEqual(archive.summary['bytes'], archive.summary['maxBytes'])
                 self.assertEqual(len(list((output/'encounters'/'new-owned').iterdir())), 2)
 
+    def test_leave_room_for_the_walk_home_after_a_long_fight(self):
+        module = load(Path(launcher.__file__).with_name("encounter_evidence.py"), "_hut_archive")
+        req = dict(id="r", mission="questStep")
+        swings = [dict(nativeReturned=True, actionId=f"r:rotation:{i}",
+                       beforeFrameId=2*i+1, afterFrameId=2*i+2) for i in range(4)]
+        result = dict(beforeFrameId=1, afterFrameId=8, nativeAttempted=True, chunks=swings)
+        rewards = [dict(requestId="r", attackFrameId=1, rewardFrameId=9, rewardText="Character EXP  10")]
+
+        def images(walking=False):
+            receipt = dict(details=dict(result=result))
+            return {n for _, n in module._selected(req, receipt, rewards, walking_lap=walking)}
+
+        self.assertEqual(images(), set(range(1, 10)))
+        self.assertEqual(images(walking=True), {1, 2, 8, 9})
+
+        # If Amber takes the final turn, save her shot as well.
+        swings[-1]["aim"] = dict(samples=[dict(frameId=5)], shots=[dict(frameId=6)])
+        self.assertEqual(images(walking=True), {1, 2, 5, 6, 7, 8, 9})
+
     def test_aimed_release_keeps_first_sight_and_each_actual_shot(self):
         archive = load(Path(launcher.__file__).with_name('encounter_evidence.py'), '_tower_archive')
         req = dict(id='r',mission='questStep')

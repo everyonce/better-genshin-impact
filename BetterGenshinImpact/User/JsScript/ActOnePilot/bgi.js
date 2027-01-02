@@ -32,7 +32,7 @@ function actOneTrackerShowsGuard(rows, pos, hud) {
         !Number.isSafeInteger(stamp.capturedAt) || match.capturedAt !== stamp.capturedAt) return false;
 
     const {x,y,width:w,height:h,text} = rows[0];
-    if (!/^Lv[.,]?\s*9$/i.test(text?.trim())) return false;
+    if (!/^L[vy][.,]?\s*9$/i.test(text?.trim())) return false;
 
     // In an 80 by 36 patch, the center of the lettering
     // is about 39 px across and 18 px down.

@@ -1883,6 +1883,13 @@ test('distinguish the torch guard’s level from a quest', () => {
     const level = {text:'Lv, 9',x:322,y:293,width:45,height:21};
     const shows = (...rows) => ctx.actOneTrackerShowsGuard(rows,pos,hud);
     assert.equal(shows(level),true);
+    // Same enemy, letters clipped at the bottom of
+    // the tracker region. "Ly." in the game's OCR.
+    const next = {...levelBadge,left:315,top:288};
+    const enemy = {...bars[0],x:331.5,y:321,levelBadge:next};
+    const screenshot = {...hud,enemyBars:[enemy]};
+    const line = {text:'ly. 9',x:336,y:297,width:43,height:18};
+    assert.equal(ctx.actOneTrackerShowsGuard([line],pos,screenshot), true);
     for (const edit of [{x:223},{y:239},{text:'Lv. 1'},{text:'Go to the guild'}]) {
         assert.equal(shows({...level,...edit}),false);
         assert.equal(shows({...level,...edit},level),false);

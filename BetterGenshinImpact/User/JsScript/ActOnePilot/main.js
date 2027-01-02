@@ -33,6 +33,7 @@ eval(file.readTextSync('bgi.js'));
         if (!override || override==='idle') openGpuAdviser(now);
         var state=runner?runner.getState():{state:'starting',frameId:0,activeRequestId:null};
         var value={version:1,continuousGroundNavigation:true,continuousGuildVisit:true,fieldCombatWorldEntry:true,fightOnContact:true,resumeAfterTower:true,resumeAfterFieldCombat:true,processId:Number(genshin.betterGiProcessId),windowsSessionId:Number(genshin.windowsSessionId),remoteDesktop:genshin.isRemoteDesktopSession===true,session:session,
+            continuousWalkLimitMs: ActOnePilot.continuousWalkLimitMs,
             state:override||(safetyFault?'faulted':state.state),heartbeatAt:now,frameId:state.frameId,activeRequestId:state.activeRequestId,error:failure||safetyFault};
         if (settledRequest && value.state === 'idle' && !value.error &&
             !state.activeRequestId && state.frameId === settledRequest.frameId)

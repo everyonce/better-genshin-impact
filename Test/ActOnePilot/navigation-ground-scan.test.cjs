@@ -1460,6 +1460,15 @@ test('request validation limits measured ground to free exploration', () => {
                          {...request, mission: 'observe'}]) assert.ok(validate(value));
 });
 
+test('accept a walk at the advertised time limit and reject anything longer', () => {
+    const deadlineMs = engine.continuousWalkLimitMs;
+    assert.equal(deadlineMs, 65000);
+    const plan = {...request, deadlineMs, expectedUid: '000000001', groundHandoff: 'world'};
+    const check = p => engine.validate(p, p.session, 1, {}, 8000);
+    assert.equal(check(plan), null);
+    assert.ok(check({...plan, deadlineMs: deadlineMs + 1}));
+});
+
 test('continuous ground entry skips Escape; only an independently confirmed intermediate arrival skips Inventory',async()=>{
     const fs=require('node:fs'), vm=require('node:vm'), path=require('node:path');
     const root=path.dirname(require.resolve('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js'));

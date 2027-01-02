@@ -855,7 +855,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 pilot = ReplayPilot(self.clock, [
                     dict(mission='questStep', frames=4, result=turn),
                     dict(mission='navigation', pending=True)], source=field)
-                pilot.supports_continuous_navigation = lambda _: True
+                pilot.continuous_walk_limit_ms = lambda _: 45000
                 replay, terminal = pilot.execute, None
 
                 def execute(mission, source, fields, *args, **kwargs):
@@ -941,7 +941,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                     dict(mission='questStep' if expect_look else 'navigation', pending=True),
                 ]
                 pilot = self.reacquisition_pilot([], script)
-                pilot.supports_continuous_navigation = lambda _: True
+                pilot.continuous_walk_limit_ms = lambda _: 45000
                 report = self.run_controller(pilot, allow_field_combat=True, continuous_ground='world')
                 last = pilot.calls[-1]
                 self.assertEqual(report['status'], 'pending', report.get('reason'))
@@ -1397,7 +1397,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             dict(mission='questStep', pending=True),
         ]
         pilot = self.reacquisition_pilot(['ambiguous', 'clear'] + ['ambiguous']*4, script)
-        pilot.supports_continuous_navigation = lambda _: True
+        pilot.continuous_walk_limit_ms = lambda _: 45000
         pilot.source.update(copy.deepcopy(field))
         replay = pilot.execute
 
@@ -2264,7 +2264,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 end['result']['nextWaypointIndex'] = 0
             pilot = ReplayPilot(self.clock, [stop, dict(mission='questStep',source=clear,
                 result=dict(worldVisible=True)),end], source=clear)
-            pilot.supports_continuous_navigation = lambda _:True
+            pilot.continuous_walk_limit_ms = lambda _: 45000
             native = pilot.execute
             def measured(mission, source, fields, deadline, pending):
                 out = native(mission, source, fields, deadline, pending)
@@ -2307,7 +2307,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                     if case == 'still obscured':
                         steps.insert(2, steps[1].copy())
                 pilot = ReplayPilot(self.clock, steps, source=controller_scene(objective=''))
-                pilot.supports_continuous_navigation = lambda _, guild=False: guild
+                pilot.continuous_walk_limit_ms = lambda _, guild=False: 45000 if guild else 0
                 native = pilot.execute
                 obscured = delay_until_stationary = False
 
@@ -2378,7 +2378,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         pilot.field_combat_capabilities = lambda _: dict(fieldCombatWorldEntry=True, resumeAfterFieldCombat=True)
         frames = {}
         pilot.archived_frame = frames.__getitem__
-        pilot.supports_continuous_navigation = lambda _: True
+        pilot.continuous_walk_limit_ms = lambda _: 45000
         pilot.tower_walk_options = lambda _, *, resume: dict(fightOnContact=True, resumeAfterTower=resume)
         replay = pilot.execute
 
@@ -2459,7 +2459,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 pilot = ReplayPilot(self.clock, [encounter, close, finish], source=clear)
                 scenes = {}
                 pilot.archived_frame = scenes.__getitem__
-                pilot.supports_continuous_navigation = lambda _: True
+                pilot.continuous_walk_limit_ms = lambda _: 45000
                 pilot.tower_walk_options = lambda _, *, resume: dict(fightOnContact=True) if case != 'unknown_peer' else {}
                 original = pilot.execute
 
@@ -2497,6 +2497,52 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                     self.assertEqual(state['status'], 'stopped')
                     self.assertEqual((len(walks), state['nextWaypointIndex']), (1, 0))
 
+    def test_limit_belongs_to_the_pilot_that_published_the_current_frame(self):
+        pilot = mock.Mock(pid=123, root=self.temp.name, session='a', wts=7)
+        heartbeat = dict(processId=123, continuousGroundNavigation=True)
+        read = pilot.command.require_live_controller
+        read.return_value = heartbeat
+
+        def limit(**kwargs):
+            return route_tool.GuardedPilot.continuous_walk_limit_ms(pilot, dict(frameId=57), **kwargs)
+
+        self.assertEqual(limit(), 45000)
+        read.assert_called_once_with(self.temp.name, 'a', 57, 7)
+        heartbeat['continuousWalkLimitMs'] = 90000
+        self.assertEqual(limit(), 65000)
+        self.assertEqual(limit(guild=True), 0)
+        heartbeat['processId'] = 456
+        with self.assertRaises(route_tool.RouteError):
+            limit()
+
+    def test_only_extend_a_long_walk_if_the_pilot_and_route_both_have_time(self):
+        # The controller spends 20 ms observing before it can walk.
+        for case, limit, distance, available, expected in [
+            ('field', 65000, 120, 140000, 65000),
+            ('block', 65000,  32, 140000, 45000),
+            ('older', 45000, 120, 140000, 45000),
+            ('short', 65000, 120,  60000, 54980),
+        ]:
+            with self.subTest(case):
+                self.progress = Path(self.temp.name) / f'{case}.json'
+                start = controller_scene(objective='')
+                # Walk out and back. The distance includes both sides of the bend.
+                p = start['map']
+                points = [dict(map=p['map'], x=p['x'] + dx, y=p['y']) for dx in (distance / 2, 0)]
+                self.route.update(objective=route_tool.EXPLORATION_OBJECTIVE, waypoints=points)
+                parked = controller_scene('inventory')
+                arrival = self.arrival(len(points), parked)
+                arrival['result'].update(pauseVerified=True,
+                    pauseProof=dict(verified=True, session='route-session', kind='inventory'))
+
+                pilot = ReplayPilot(self.clock, [arrival], source=start)
+                pilot.continuous_walk_limit_ms = lambda _: limit
+                result = self.run_controller(pilot, continuous_ground='park', deadline_ms=available)
+                self.assertEqual(result['status'], 'arrived', result.get('reason'))
+                walk, = [r for r in pilot.calls if r['mission'] != 'observe']
+                self.assertEqual(walk['waypoints'], points)
+                self.assertAlmostEqual(walk['deadlineMs'], expected, delta=1)
+
     def test_continuous_navigation_uses_normal_waypoints_and_requires_the_independent_terminal_scene(self):
         self.route['objective']=route_tool.EXPLORATION_OBJECTIVE
         for case in ('world','park','foreign','unsupported'):
@@ -2513,7 +2559,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 nav['result'].update(pauseVerified=True,pauseProof=dict(verified=True,session='route-session',kind='inventory'))
             steps=[dict(mission='questStep',source=inv,result=dict(pausedInventory=True)),nav] if case=='unsupported' else [nav]
             pilot=ReplayPilot(self.clock,steps,source=clear)
-            pilot.supports_continuous_navigation=lambda _:case!='unsupported'
+            pilot.continuous_walk_limit_ms = lambda _: 45000 if case != 'unsupported' else 0
             native=pilot.execute
             def measured(mission,source,fields,deadline,pending):
                 out=native(mission,source,fields,deadline,pending)
@@ -2544,7 +2590,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             arrival['result'].update(pauseVerified=True,
                 pauseProof=dict(kind='inventory',session='route-session',verified=True))
             pilot = ReplayPilot(self.clock,[arrival],source=controller_scene(objective=''))
-            pilot.supports_continuous_navigation = lambda _: True
+            pilot.continuous_walk_limit_ms = lambda _: 45000
             execute = pilot.execute
             images = []
 
@@ -2609,7 +2655,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 end = copy.deepcopy(clear)
                 end['map'].update(self.points[-1])
                 pilot = ReplayPilot(self.clock, [dict(self.arrival(3,end),frames=5)], source=clear)
-                pilot.supports_continuous_navigation = lambda _: True
+                pilot.continuous_walk_limit_ms = lambda _: 45000
                 native = pilot.execute
                 images, inputs = [], []
 
@@ -2647,7 +2693,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
 
     def replay_guild(self, pilot, *, before_greeting=None, after_farewell=None, on_observe=None):
         """Supply native arrival and farewell receipts; let a test delay either handoff."""
-        pilot.supports_continuous_navigation = lambda _, guild=False: guild
+        pilot.continuous_walk_limit_ms = lambda _, guild=False: 45000 if guild else 0
         native = pilot.execute
 
         def visit(mission, *args):
@@ -2803,7 +2849,7 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                 end = copy.deepcopy(clear)
                 end['map'].update(self.points[-1])
                 pilot = ReplayPilot(self.clock, [dict(self.arrival(3, end), frames=5)], source=clear)
-                pilot.supports_continuous_navigation = lambda _: True
+                pilot.continuous_walk_limit_ms = lambda _: 45000
                 native = pilot.execute
                 terminal = None
 
@@ -4464,7 +4510,7 @@ def replay_route_recording(test, recording, edit=None, *, on_wait=None):
 
     pilot = ReplayPilot(ControllerClock())
     pilot.session, pilot.source = case['session'], case['initial']
-    pilot.supports_continuous_navigation = lambda source: True
+    pilot.continuous_walk_limit_ms = lambda source: 45000
     pilot.inventory_ready = lambda source: source['hud'].get('inventoryCheck', {}).get('canClose') is True
     now = records[0]['request']['createdAt']
 

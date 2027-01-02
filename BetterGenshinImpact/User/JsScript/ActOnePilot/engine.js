@@ -1,4 +1,6 @@
 var ActOnePilot = (function () {
+    // Advertise the same walk limit that we enforce on each request.
+    const continuousWalkLimitMs = 65000;
     var keys = ['VK_J', 'VK_ESCAPE', 'VK_F', 'VK_SPACE', 'VK_M', 'VK_F1'];
     function combatObjective(value) { return ['Defeat the nearby hilichurls','Clear out the nearby hilichurl camp'].indexOf(value)>=0; }
     function integer(n, lo, hi) { return typeof n === 'number' && Number.isInteger(n) && n >= lo && n <= hi; }
@@ -168,7 +170,7 @@ var ActOnePilot = (function () {
                     r.objective!=='Explore for Adventure Rank' || r.talkTo!==undefined && (r.talkTo!=='Katheryne' || r.groundHandoff!=='world') ||
                     typeof r.expectedUid!=='string' ||
                     !/^[0-9]{9,10}$/.test(r.expectedUid) || !Array.isArray(r.waypoints) || r.waypoints.length>4 ||
-                    !integer(r.deadlineMs,1000,45000)) return 'Invalid continuous ground navigation';
+                    !integer(r.deadlineMs,1000,continuousWalkLimitMs)) return 'Invalid continuous ground navigation';
                 allowed.push('groundHandoff','expectedUid');
                 if (r.fightOnContact !== undefined) {
                     if (r.fightOnContact!==true || r.talkTo!==undefined)
@@ -454,6 +456,7 @@ var ActOnePilot = (function () {
         }
         return { observe: observe, process: process, stopped: function () { return stopped; }, report: report, getFrame: function () { return frame; },getState:state };
     }
-    return { create: create, validate: validate, hillCampDestination: hillCampDestination, inventoryUiRequestAllowed: inventoryUiRequestAllowed };
+    return { create: create, validate: validate, hillCampDestination: hillCampDestination, inventoryUiRequestAllowed: inventoryUiRequestAllowed,
+        continuousWalkLimitMs: continuousWalkLimitMs };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = ActOnePilot;

@@ -359,13 +359,17 @@ class GuardedPilot:
             return dict(fightOnContact=True, resumeAfterTower=True)
         return dict(fightOnContact=True)
 
-    def supports_continuous_navigation(self, source, *, guild=False):
-        """Capability is tied to the idle pilot owning the exact current observation."""
+    def continuous_walk_limit_ms(self, source, *, guild=False):
+        """Return the owning pilot's time limit for a continuous walk, or zero if unsupported."""
         heartbeat = self.command.require_live_controller(self.root, self.session, source['frameId'], self.wts)
         if heartbeat['processId'] != self.pid:
             raise RouteError('Continuous navigation capability belongs to another process.')
-        return (heartbeat.get('continuousGroundNavigation') is True
-                and (not guild or heartbeat.get('continuousGuildVisit') is True))
+        if (heartbeat.get('continuousGroundNavigation') is not True
+                or guild and heartbeat.get('continuousGuildVisit') is not True):
+            return 0
+        # Pilots that predate this field accepted walks up to 45 seconds.
+        limit = heartbeat.get('continuousWalkLimitMs', 45000)
+        return min(limit, 65000) if type(limit) is int and limit >= 45000 else 0
 
     def _cancel_owned(self):
         """Cancel only this exact published request; an unknown/foreign request is never stopped."""
@@ -671,7 +675,9 @@ class GuardedPilot:
                 if (fields['groundHandoff'] not in ('world','park')
                         or 'talkTo' in fields and (fields['talkTo'] != 'Katheryne' or fields['groundHandoff'] != 'world')
                         or not continuous_ground_ready(source,self.session,fields.get('expectedUid'),int(time.time()*1000))
-                        or not self.supports_continuous_navigation(source, guild='talkTo' in fields)):
+                        or type(fields.get('deadlineMs')) is not int
+                        or not 1000 <= fields['deadlineMs'] <= self.continuous_walk_limit_ms(
+                            source, guild='talkTo' in fields)):
                     raise RouteError('Continuous navigation requires a supported same-account measured field.')
                 expected_fields['navigation'].update(('groundHandoff','expectedUid'))
             if 'fightOnContact' in fields:
@@ -3881,13 +3887,16 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 raise RouteError('No further native combat handoff is authorized.')
             if remaining < reserve + 1000:
                 raise RouteError('Insufficient original deadline for navigation and its native handoff.')
-            supports_ground = getattr(pilot,'supports_continuous_navigation',None)
+            ground_limit_ms = 0
+            read_limit = getattr(pilot, 'continuous_walk_limit_ms', None)
             # Use the statue walk for a longer approach. It can stop at the
             # pedestal even if Kaeya can't reach the center of the waypoint.
-            direct_ground = (not route.get('blessing') and continuous_ground in ('world','park') and not paused_navigation and (not talk_to or guild_walk)
-                             and value==EXPLORATION_OBJECTIVE and continuous_ground_ready(source,pilot.session,expected_uid,clock_ms())
-                             and supports_ground and (supports_ground(source, guild=True)
-                                                      if guild_walk else supports_ground(source)))
+            if (read_limit and continuous_ground in ('world', 'park') and not route.get('blessing')
+                    and not paused_navigation and (not talk_to or guild_walk)
+                    and value == EXPLORATION_OBJECTIVE
+                    and continuous_ground_ready(source, pilot.session, expected_uid, clock_ms())):
+                ground_limit_ms = read_limit(source, guild=True) if guild_walk else read_limit(source)
+            direct_ground = ground_limit_ms > 0
             if (not paused_navigation and not direct_ground and (value == EXPLORATION_OBJECTIVE or talk_to and
                     pilot.quest_navigation_from_inventory(value, points[state['nextWaypointIndex']:]))):
                 if remaining < 20000:
@@ -3900,7 +3909,17 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             inventory_navigation = None
             start = state['nextWaypointIndex']
             suffix = points[state['nextWaypointIndex']:]
-            fields = dict(objective=value, waypoints=suffix, deadlineMs=min(45000, remaining - reserve))
+            # A walk of 95 metres can take 35 s here before allowing for
+            # turns or the native climb reserve. Give long stretches time
+            # to finish without a second command and two inventory pauses.
+            walk_ms = 45000
+            if ground_limit_ms > walk_ms:
+                path = [source['map'], *suffix]
+                metres = sum(math.hypot(a['x'] - b['x'], a['y'] - b['y'])
+                             for a, b in zip(path, path[1:]))
+                if metres >= 95:
+                    walk_ms = ground_limit_ms
+            fields = dict(objective=value, waypoints=suffix, deadlineMs=min(walk_ms, remaining - reserve))
             if not talk_to and value == EXPLORATION_OBJECTIVE and to_starfell_statue(points):
                 # Include the 6.5 seconds navigation reserves for letting go of a ledge.
                 fields['deadlineMs'] = min(fields['deadlineMs'], 10000 + 6500)

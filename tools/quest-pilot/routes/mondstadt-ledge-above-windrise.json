@@ -6,7 +6,7 @@
     "y": 2067.5,
     "radius": 5
   },
-  "provenance": "From the low bend, follow the grass to the ledge above Windrise. Kaeya saw something round beyond the edge. Bearings from four game images put it near the last point. Its distance may be off by as much as 20 map units.",
+  "provenance": "Kaeya climbed the ledge above Windrise and found thorns wrapped around a chest. The second-to-last point is on the ledge where he could see the vines but was still a few steps back from them.",
   "waypoints": [
     {
       "map": "Teyvat",
@@ -35,9 +35,15 @@
     },
     {
       "map": "Teyvat",
+      "x": -1125.86,
+      "y": 2047.59
+    },
+    {
+      "map": "Teyvat",
       "x": -1121.26,
       "y": 2047.11
     }
   ],
-  "collectLoot": true
+  "collectLoot": true,
+  "burnThorns": true
 }

@@ -2475,3 +2475,37 @@ test('walk out from under the guild awning if the camera stays still after a tur
     assert.deepEqual(await walk({scan:'threat'}), ['stopped']);
     assert.deepEqual(await walk({move:true,after:'threat'}), ['stopped',3]);
 });
+
+
+test('Amber can try to burn thorns when the route reaches her vantage point', async () => {
+    const ledge = {map:'Teyvat', x:-1125.86, y:2047.59};
+    let id = 2;
+    function see(place, now) {
+        const o = frame(++id, now, place.y, 'clear');
+        Object.assign(o.map, place);
+        o.ocr.push({text:lootUid, x:1700, y:1050});
+        return o;
+    }
+
+    for (const [place, burnThorns, expected] of [
+        [ledge, undefined, 0], [target, true, 0], [ledge, true, 1]
+    ]) {
+        let shots = 0;
+        const plan = {...lootWalk, waypoints:[place], deadlineMs:45000};
+        if (burnThorns) plan.burnThorns = true;
+        assert.equal(engine.validate(plan, request.session, 1, {}, 8000),null);
+
+        const {result} = await run(see(place,8000),now => see(place,now),{
+            async burnThorns(start, observe, deadline, rightAccount, roadClear) {
+                shots++;
+                assert.equal(rightAccount(start), true);
+                assert.equal(roadClear(start), true);
+                assert.ok(deadline < 8000 + plan.deadlineMs);
+                return {shot:{released:start.frameId}, view:await observe(), inputMs:60};
+            },
+        }, plan);
+
+        assert.equal(result.status,'arrived',result.reason);
+        assert.equal(shots,expected);
+    }
+});

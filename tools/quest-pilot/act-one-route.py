@@ -140,6 +140,9 @@ def validate_route(value):
             value['collectLoot'] is not True or value['objective'] != EXPLORATION_OBJECTIVE
             or 'talkTo' in value or 'blessing' in value):
         raise RouteError('Only free exploration walks can collect loot.')
+    if 'burnThorns' in value and (
+            value['burnThorns'] is not True or not value.get('collectLoot')):
+        raise RouteError('Burn thorns only while exploring for loot.')
     return value['objective'], waypoints
 
 
@@ -688,6 +691,10 @@ class GuardedPilot:
                         or not re.fullmatch(r'[0-9]{9,10}', fields['expectedUid'])):
                     raise RouteError('Loot collection requires a walk on the expected account.')
                 expected_fields['navigation'].update(('collectLoot', 'expectedUid'))
+                if 'burnThorns' in fields:
+                    if fields['burnThorns'] is not True:
+                        raise RouteError('Invalid instruction to burn thorns.')
+                    expected_fields['navigation'].add('burnThorns')
             if 'groundHandoff' in fields:
                 if (fields['groundHandoff'] not in ('world','park')
                         or 'talkTo' in fields and (fields['talkTo'] != 'Katheryne' or fields['groundHandoff'] != 'world')
@@ -4006,6 +4013,8 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
             fields = dict(objective=value, waypoints=suffix, deadlineMs=min(walk_ms, remaining - reserve))
             if route.get('collectLoot'):
                 fields.update(collectLoot=True, expectedUid=expected_uid)
+                if route.get('burnThorns'):
+                    fields['burnThorns'] = True
             if not talk_to and value == EXPLORATION_OBJECTIVE and to_starfell_statue(points):
                 # Include the 6.5 seconds navigation reserves for letting go of a ledge.
                 fields['deadlineMs'] = min(fields['deadlineMs'], 10000 + 6500)

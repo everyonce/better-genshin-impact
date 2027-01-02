@@ -1506,7 +1506,7 @@ var ActOneMission = (function () {
         var namedAccountRefresh=null;
         var archTrack=[];
         var pickups = request.collectLoot ? [] : null;
-        var waitingForLoot, lootKeyReleased;
+        var waitingForLoot, lootKeyReleased, thorns;
 
 
         // Under the awning, a turn can pin the camera between Kaeya
@@ -1782,6 +1782,7 @@ var ActOneMission = (function () {
             var result={ status: 'stopped', reason: reason, nextWaypointIndex: waypointIndex, inputMs: totalInputMs, turns: turns, movements: movements, jumpRecoveries: jumpRecoveries, climbSteps:climbSteps, climbReleases:climbReleases };
             if (archTrack.length) result.archTrack=archTrack;
             if (roadViews.length) result.sideSteps=roadViews;
+            if (thorns) result.thorns = thorns;
             if (pickups?.length) result.pickups=pickups;
             if (leftCounter) result.leftCounter=leftCounter;
             if (headingSamples.length) result.walkedHeadings=headingSamples;
@@ -2053,7 +2054,9 @@ var ActOneMission = (function () {
                     statueHealingApproach(request, current)) arrivalRadius = 2.5;
                 // Leave 0.25 map units for localization jitter during the independent arrival checks.
                 // Also walk within reach of an item at the last waypoint.
-                if ((request.groundHandoff || pickups) && w === request.waypoints.length - 1)
+                const ledge = exploring && request.burnThorns && pickups &&
+                    target.x === -1125.86 && target.y === 2047.59;
+                if (ledge || (request.groundHandoff || pickups) && w === request.waypoints.length - 1)
                     arrivalRadius = Math.min(arrivalRadius, 1.75);
                 if (namedFinal) arrivalRadius = Math.min(arrivalRadius, .75);
                 if (distance > 150) return stop('Waypoint farther than the allowed local segment');
@@ -2105,6 +2108,21 @@ var ActOneMission = (function () {
                     } catch (error) {
                         var reason = await recheckWithheld(error,target);
                         if (reason) return stop(reason);
+                        continue;
+                    }
+                }
+                // From here Amber can shoot from outside the burning grass.
+                if (ledge && distance <= arrivalRadius && !thorns) {
+                    const aimUntil = Math.min(began + request.deadlineMs - 6500, api.now() + 25000);
+                    if (aimUntil - api.now() >= 19500) {
+                        const attempt = await api.burnThorns(current, observe, aimUntil,
+                            o => namedDialogueAccount(o, request.expectedUid),
+                            o => !o.hud.interact && measuredField(request, o, api.now()));
+
+                        current = attempt.view;
+                        thorns = attempt.shot;
+                        totalInputMs += attempt.inputMs;
+                        if (attempt.problem) return stop(attempt.problem);
                         continue;
                     }
                 }
@@ -2304,6 +2322,7 @@ var ActOneMission = (function () {
         var arrival={ status: 'arrived', nextWaypointIndex: request.waypoints.length, inputMs: totalInputMs, turns: turns, movements: movements, jumpRecoveries: jumpRecoveries, climbSteps:climbSteps, climbReleases:climbReleases };
         if (archTrack.length) arrival.archTrack=archTrack;
         if (roadViews.length) arrival.sideSteps=roadViews;
+        if (thorns) arrival.thorns = thorns;
         if (pickups?.length) arrival.pickups=pickups;
         if (leftCounter) arrival.leftCounter=leftCounter;
         if (headingSamples.length) arrival.walkedHeadings=headingSamples;

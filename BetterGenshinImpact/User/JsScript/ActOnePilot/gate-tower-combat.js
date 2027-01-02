@@ -455,9 +455,29 @@
  }
  // Toggle the bow sight, correct both screen axes and release only when the target is under the reticle.
  // Keep the returned observations and real control timings together for the combat receipt.
+ // Account for mouse sensitivity using feedback from the last turn.
+ function bowAim(maxX=175,maxY=155) {
+     const gain = {x:1.6, y:.6};
+     let last, delta;
+     const clip = (n,max) => Math.max(-max, Math.min(max, Math.round(n)));
+
+     return target => {
+         if (!target) { delta = null; return; }
+         if (delta) {
+             for (const axis of ['x','y']) {
+                 const rate = (last[axis] - target[axis]) / delta[axis];
+                 if (Math.abs(delta[axis]) >= 12 && rate > .15 && rate < 5) gain[axis] = rate;
+             }
+         }
+         last = target;
+         delta = {x:clip((target.x-960)/gain.x,maxX), y:clip((target.y-540)/gain.y,maxY)};
+         return delta;
+     };
+ }
+
  async function aimedVolley(initial,api){
-  let frame=initial,entered=false,attempted=false,lastMove=null,since=0,full=Math.max(66,bar(initial).width);
-  const trace={samples:[],shots:[]},gain={x:1.6,y:.6};
+  let frame=initial,entered=false,attempted=false,since=0,full=Math.max(66,bar(initial).width);
+  const trace={samples:[],shots:[]},aim=bowAim();
   const start=api.now(),end=api.deadline-3200;
   // The publication time can be fresh while the image predates the last camera
   // movement. Reacquire once without input if a slow capture misses the window.
@@ -491,7 +511,7 @@
     if(!sight){
      if(base(frame,api,.7,9)&&party(frame,'Amber',true)&&target&&groundRetries++<2){
       // Enemy attacks can knock Amber out of aiming. Re-enter only from her actual ground HUD.
-      await api.key('VK_R',frame);since=api.now();lastMove=null;await sample(300);continue;
+      await api.key('VK_R',frame);since=api.now();aim(null);await sample(300);continue;
      }
      if(trace.shots.length)break;
      throw Error('Amber bow sight not confirmed');
@@ -508,19 +528,12 @@
      api.look(0,-110,frame);entry.searchDy=-110;await sample(150);continue;
     }
     emptyAfterShot=0;missing=0;full=Math.max(full,target.width);
-    const error={x:target.x-960,y:target.y-540};
-    if(lastMove){
-     for(const axis of ['x','y']){
-      const observed=(lastMove.error[axis]-error[axis])/lastMove.delta[axis];
-      if(Math.abs(lastMove.delta[axis])>=12&&observed>.15&&observed<5)gain[axis]=observed;
-     }
-    }
-    lastMove=null;
+    const delta = aim(target);
     if(!underReticle(target)){
-     const clip=(value,limit)=>Math.max(-limit,Math.min(limit,Math.round(value)));
-     const delta={x:clip(error.x/gain.x,175),y:clip(error.y/gain.y,155)};
-     api.look(delta.x,delta.y,frame);entry.delta=delta;lastMove={error,delta};await sample(145);continue;
+     api.look(delta.x,delta.y,frame);entry.delta=delta;
+     await sample(145);continue;
     }
+    aim(null);
     if(api.now()-since<1500){await sample(Math.min(450,1500-(api.now()-since)));continue;}
     if(trace.shots.length===3)break;
     const shot={frameId:frame.frameId,width:target.width,startedAt:api.now()};
@@ -725,6 +738,6 @@
   }
   return {current,turns,result};
  }
- root.GateTowerCombat={guardsAtFence,campPartyRows,candidate,firingLane,searchTurn,bowGround,defensiveEntry,closeTargets,needsRepeat,repeatedMelee,base,party,bar,scan,samePose,canLeave,aligned,aimMode,aimTarget,tryRelease,aimedVolley,feedback,run};
+ root.GateTowerCombat={guardsAtFence,campPartyRows,candidate,firingLane,searchTurn,bowGround,defensiveEntry,closeTargets,needsRepeat,repeatedMelee,base,party,bar,scan,samePose,canLeave,aligned,aimMode,aimTarget,tryRelease,bowAim,aimedVolley,feedback,run};
  if(typeof module!=='undefined'&&module.exports)module.exports=root.GateTowerCombat;
 })(typeof globalThis!=='undefined'?globalThis:this);

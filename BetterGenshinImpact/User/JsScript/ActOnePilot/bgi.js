@@ -1865,6 +1865,49 @@ function actOneDendroOverBar(img, cv, dispose, tip, stamp) {
 }
 
 // Read across the 90% point of Amber's party health bar.
+// At six pixels per sample the briars are still sharp enough to aim
+// at. Check both sides because the chest looks quite different when
+// Kaeya turns around on the ledge.
+function actOneFindBriars(img, cv, dispose, scale) {
+    const temps = [];
+    function keep(mat) { temps.push(mat); return mat; }
+
+    const min = host.newVar(cv.Point), max = host.newVar(cv.Point);
+    function similarity(image, chip) {
+        const response = keep(image.matchTemplate(chip,cv.TemplateMatchModes.CCoeffNormed,null));
+        response.minMaxLoc(min.out, max.out);
+        const l = max.value.x, t = max.value.y;
+        return {
+            x: 360 + (l + chip.cols/2) * 6, y: 258 + (t + chip.rows/2) * 6,
+            quality: keep(response.subMat(new cv.Rect(l,t,1,1))).mean().val0,
+            scale: chip.cols/40
+        };
+    }
+
+    try {
+        const both = keep(file.readImageMatSync('assets/brambles.png'));
+        const book = keep(both.cvtColor(cv.ColorConversionCodes.BGR2GRAY,0));
+        const roi = keep(img.srcMat.subMat(new cv.Rect(360,258,1236,720)));
+        const down = keep(roi.resize(new cv.Size(206,120),0,0,cv.InterpolationFlags.Area));
+        const area = keep(down.cvtColor(cv.ColorConversionCodes.BGR2GRAY,0));
+        const matches = [];
+        const widths = scale ? [.88,1,1.12].map(r=>4*Math.round(10*r*scale)) : [24,28,32,36,40,44,48,54,60,68,76,84];
+
+        for (const side of [0,1]) {
+            const chip = keep(book.subMat(new cv.Rect(0,side*36,40,36)));
+            for (const w of widths) {
+                if (Math.round(.9*w) > area.rows) continue;
+                const resized = keep(chip.resize(new cv.Size(w,Math.round(.9*w))));
+                matches.push({...similarity(area, resized), side});
+            }
+        }
+        matches.sort((a,b)=>b.quality-a.quality);
+        return matches[0];
+    } finally {
+        temps.reverse().forEach(dispose);
+    }
+}
+
 function actOneAmberCanFight(img, cv, dispose) {
     const width = 64, height = 3;
     const slot = img.deriveCrop(1693, 380, width, height);
@@ -4581,7 +4624,7 @@ function createActOneAdapter(sessionId,options) {
         pulses.push(recordPulse(s,now,horizon));
         return stream.observeForwardAdvice?deadline:horizon;
     }
-    var bowControlRequested = false;
+    var bowControlRequested = false, atBriars;
     // Alternate full crop and screen-only reads on verified bow frames.
     var bowTrial = options && options.bowReadTrial;
     var towerGroundRequested=false,pauseProtectionActive=false,pauseProtectionObserver=null,pauseProtectionKeys=Object.create(null),pauseProtectionLastInputFrame=-1,pauseProtectionLastStatusAt=-Infinity;
@@ -6068,13 +6111,13 @@ function createActOneAdapter(sessionId,options) {
     }
     // Read the bow's screen-space target during a stationary tower encounter, including
     // the sky above the ordinary ground-combat crop and the center of the aiming view.
-    function bowAimBars(img){
+    function bowAimBars(img,requireCount=false){
         var cv=OpenCvSharp.OpenCvSharp,crop=img.deriveCrop(180,8,1560,850),mask=null;
         try{
             mask=crop.srcMat.inRange(new cv.Scalar(75,75,230),new cv.Scalar(110,110,255));
             var cs=mask.findContoursAsArray(cv.RetrievalModes.External,cv.ContourApproximationModes.ApproxSimple);
             var count=Number(cs.length===undefined?cs.Length:cs.length),bars=[];
-            if(!Number.isInteger(count)||count>4096)return bars;
+            if(!Number.isInteger(count)||count>4096)return requireCount ? null : bars;
             for(var i=0;i<count;i++){
                 var rect=cv.Cv2.boundingRect(cs[i]),w=Number(rect.width),h=Number(rect.height);
                 if(w<3||w>165||h<3||h>11||w/h<1.2)continue;
@@ -7579,6 +7622,43 @@ function createActOneAdapter(sessionId,options) {
             events.push({type:'fieldCombatDirectionTurn',combatRequestId:id,frameId:initial.frameId,dx:dx,startedAt:Date.now()});
             moveMouseBy(dx,0);await sleep(250);var after=await observe();
             return {status:'completed',turnSent:true,side:side,dx:dx,frameId:after.frameId};
+        },
+        burnThorns: function(initial, observe, deadline, rightAccount, roadClear) {
+            const party = eval(file.readTextSync('gate-tower-combat.js')+'\nGateTowerCombat;');
+            const amber = eval(file.readTextSync('amber-at-windrise.js')+'\nAmberAtWindrise;');
+
+            return amber.burn(initial, party, deadline, {
+                session:request.session, now:Date.now, sleep, rightAccount, roadClear,
+                checkStop() { checkStop(); ready(); },
+
+                async observe(scale) {
+                    atBriars = {scale};
+                    try { return await observe(); }
+                    finally { atBriars = null; }
+                },
+
+                sight(scale) {
+                    const img = captureGameRegion();
+                    try {
+                        return {
+                            sight: questFrames.isBowSightVisible(img.srcMat),
+                            bars: bowAimBars(img,true),
+                            spot: actOneFindBriars(img, OpenCvSharp.OpenCvSharp, dispose, scale)
+                        };
+                    } finally { dispose(img); }
+                },
+
+                look(delta, frame, guard) {
+                    guard();
+                    events.push({type:'aimAtBriars', dx:delta.x, dy:delta.y,
+                        frameId:frame.frameId, startedAt:Date.now()});
+                    moveMouseBy(delta.x,delta.y);
+                },
+
+                press(key, frame, guard) {
+                    return boundedKey(key,60,frame.frameId,guard);
+                }
+            });
         },
         runActTwoNativeCombat: async function(initial,observe,walkable){
             var gate=eval(file.readTextSync('world-inventory.js')+'\nactOneWorldInventoryClosePermission;');
@@ -14026,6 +14106,16 @@ function createActOneAdapter(sessionId,options) {
                 // Preserve this invocation's capture start through engine HUD serialization.
                 // This is neither compositor acquisition time nor evidence of physical input delivery.
                 if(towerGroundRequested)hud.bowAimBars=bowAimBars(img);
+                if (atBriars) {
+                    const cv = OpenCvSharp.OpenCvSharp;
+                    hud.briars = actOneFindBriars(img,cv,dispose,atBriars.scale);
+                    if (hud.health?.max === 4015 && hud.briars.quality >= .85)
+                        hud.amberFit = actOneAmberCanFight(img,cv,dispose);
+                    if (hud.groundControls === false) {
+                        hud.sight = questFrames.isBowSightVisible(img.srcMat);
+                        if (hud.sight) hud.bowAimBars = bowAimBars(img,true);
+                    }
+                }
                 // If both map matching and control OCR failed, the visible skill labels
                 // can qualify this frame for a retry at rest. Leave groundControls as read.
                 if(groundEnemyRequested && request && request.mission==='navigation' && request.groundHandoff &&

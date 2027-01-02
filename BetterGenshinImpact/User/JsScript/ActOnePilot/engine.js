@@ -197,6 +197,10 @@ var ActOnePilot = (function () {
                     r.requireMeasuredGround !== true || typeof r.expectedUid !== 'string' ||
                     !/^[0-9]{9,10}$/.test(r.expectedUid)) return 'Expected an exploration walk for this account';
                 allowed.push('collectLoot','expectedUid');
+                if (r.burnThorns !== undefined) {
+                    if (r.burnThorns !== true) return 'Expected an instruction to burn thorns';
+                    allowed.push('burnThorns');
+                }
             }
             if (typeof r.objective !== 'string' || !r.objective.trim() || r.objective.length > 160) return 'Expected objective required';
             if (!Array.isArray(r.waypoints) || r.waypoints.length < 1 || r.waypoints.length > 10) return 'Invalid waypoints';

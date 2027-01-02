@@ -1,0 +1,119 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const party = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/gate-tower-combat.js');
+const amber = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/amber-at-windrise.js');
+
+// Kaeya's first clear view from the ledge.
+const ledge = {map:'Teyvat', x:-1125.86, y:2047.59};
+const briars = {x:1152, y:609, quality:.91, scale:.7};
+
+async function aim({change, atRelease, beforeInput, keys=[], stock='charged', budget=25000}={}) {
+    let name = 'Kaeya', sight = false, time = 1000, id = 0;
+    let b = {...briars}, raised;
+    const session = 'on-the-ledge';
+
+    function see() {
+        id++;
+        time += 200;
+        const max = name === 'Kaeya' ? 4015 : 1809;
+        const view = {
+            session, frameId:id, map:{...ledge}, timestamp:time,
+            ocr:[
+                {text:'Amber', x:1690, y:345}, {text:'Kaeya', x:1664, y:443},
+                name === 'Kaeya' ? {text:'2', x:1850, y:355} : {text:'3', x:1850, y:445}
+            ],
+            hud:{
+                groundControls:!sight, sight, bowAimBars:[], amberFit:true,
+                health:{current:max, max}, briars:{...b},
+                captureStamp:{session, frameId:id, capturedAt:time-180, source:'game-capture-start'}
+            }
+        };
+        if (sight) view.ocr.push({text:'R', x:1700, y:1000});
+        change?.(view);
+        return view;
+    }
+
+    const moves = [], result = await amber.burn(see(),party,time+budget,{
+        session, checkStop() {}, now:() => time,
+        rightAccount:o => !o.wrongAccount, roadClear:o => o.hud.groundControls && !o.threat,
+
+        sleep(ms) { time += ms; },
+        observe:see,
+        press(key, source, guard) {
+            beforeInput?.(key,source);
+            guard();
+            keys.push(key);
+            if (key === 'VK_2') name = 'Amber';
+            if (key === 'VK_3') name = 'Kaeya';
+            if (key === 'VK_R') { sight = !sight; raised = time; }
+            if (key === 'VK_LBUTTON') {
+                assert.ok(time - raised >= 1650, 'charge the arrow');
+                if (stock === 'burned') b = {};
+            }
+        },
+        look(delta, view, guard) {
+            guard();
+            moves.push(delta);
+            // The game is less sensitive than Amber initially expects.
+            b.x -= delta.x * .8;
+            b.y -= delta.y * .4;
+        },
+        sight() {
+            return {sight, bars:[], spot:b, ...atRelease};
+        }
+    });
+    return {...result, keys, moves, name, point:b};
+}
+
+test('Amber watches how far the camera moved, aims and charges her arrow', async () => {
+    const attempt = await aim();
+    assert.ok(attempt.moves.length >= 2);
+    assert.deepEqual(attempt.keys,['VK_2','VK_R','VK_LBUTTON','VK_R','VK_3']);
+    assert.ok(Math.hypot(attempt.point.x - 960, attempt.point.y - 540) < 24);
+    assert.equal(attempt.name,'Kaeya');
+
+    const fire = await aim({stock:'burned'});
+    assert.ok(fire.shot.restored > fire.shot.released);
+});
+
+test('keep walking when the briars are gone', async () => {
+    const attempt = await aim({change(o){o.hud.briars.quality = .5;}});
+    assert.deepEqual(attempt.keys, []);
+    assert.ok(!attempt.problem);
+});
+
+test('check for enemies, stale images and low HP', async () => {
+    for (const change of [
+        o => o.hud.captureStamp.capturedAt -= 2000,
+        o => o.threat = true,
+        o => o.wrongAccount = true,
+        o => o.session = 'old trip',
+        o => o.map.x -= 20,
+        o => o.hud.amberFit = false,
+    ]) {
+        assert.deepEqual((await aim({change})).keys, []);
+    }
+    for (const change of [
+        h => h.health.current = 600,
+        h => h.bowAimBars.push({left:675,y:300,width:78}),
+        h => h.hostileDirectionArrow = true,
+    ]) {
+        const attempt = await aim({change(o) { if (o.hud.sight) change(o.hud); }});
+        assert.ok(!attempt.keys.includes('VK_LBUTTON'));
+    }
+});
+
+test('check again at the instant Amber releases the mouse', async () => {
+    for (const atRelease of [{spot:null},{spot:briars},{sight:false},{bars:[{}]}]) {
+        const keys = [];
+        await assert.rejects(aim({keys,atRelease}),/fresh view/);
+        assert.deepEqual(keys,['VK_2','VK_R','VK_R','VK_3']);
+    }
+
+    const keys = [];
+    await assert.rejects(aim({keys,beforeInput(key,view) {
+        if (key === 'VK_LBUTTON') view.hud.captureStamp.capturedAt -= 2000;
+    }}),/fresh view/);
+    assert.deepEqual(keys,['VK_2','VK_R','VK_R','VK_3']);
+    assert.deepEqual((await aim({budget:5000})).keys,[]);
+});

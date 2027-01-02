@@ -7516,8 +7516,18 @@ function createActOneAdapter(sessionId,options) {
                                     width:towerGold.width,height:towerGold.height,rectangularity:towerGold.rectangularity};
                             }
                         }
-                        var fragments=candidates.filter(function(red){return red.x>=350&&red.x<=1600&&red.y>=200&&red.y<=850&&
-                            red.width>=2&&red.width<16&&red.height>=3&&red.height<=12&&Number.isFinite(red.rectangularity)&&red.rectangularity>=.25;});
+                        const fragments = candidates.filter(red => {
+                            if (!(red.x >= 350 && red.x <= 1600 && red.y >= 200 && red.y <= 850 &&
+                                  red.height >= 3 && red.height <= 12 && red.width >= 2 &&
+                                  Number.isFinite(red.rectangularity) && red.rectangularity >= .25)) return false;
+                            if (red.width < 16) return true;
+
+                            // Even a solid red rectangle can be too short to
+                            // recognize on its own. Right after Kaeya hits,
+                            // check for the gold section attached to it.
+                            return !last.avatar && red.width >= red.height * 2 && red.width < red.height * 3.5 &&
+                                red.rectangularity >= .85 && red.rectangularity <= 1.05;
+                        });
                         if(fragments.length<=8)for(var fi=0;fi<fragments.length;fi++){
                             var red=fragments[fi],trail=readDamageTrail(red,last.actionId);
                             if(trail){

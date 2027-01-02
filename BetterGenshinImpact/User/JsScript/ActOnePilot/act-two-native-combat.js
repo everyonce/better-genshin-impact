@@ -281,11 +281,16 @@
   if (bowShot && byTorchRoad(view.map)) return archerVolley;
   if (bowShot) return '安柏 attack(1); 凯亚 wait(0.16)';
 
-  const inReach = b => (b.height >= 7 || (b.height >= 6 && b.width >= 80)) &&
-    Math.hypot((b.x - 960) / 360, (b.y - 610) / 120) <= 1;
+  const inReach = (b, centerY) => (b.height >= 7 || (b.height >= 6 && b.width >= 80)) &&
+    Math.hypot((b.x - 960) / 360, (b.y - centerY) / 120) <= 1;
 
-  return index === 0 && inSurveyedCamp(view.map) && targets(view).some(inReach)
-    ? burstOpening : strategy;
+  // He also fights uphill at the cooking fire by the cliff.
+  // From directly below them the guards are higher in view.
+  const p = view.map;
+  if (index !== 0) return strategy;
+  if (atCookingFire(p) && view.hud.health?.max === 4015)
+   return targets(view).some(b => inReach(b,510)) ? burstOpening : strategy;
+  return inSurveyedCamp(p) && targets(view).some(b => inReach(b,610)) ? burstOpening : strategy;
  }
  // Frostgnaw can hit a guard who's a little off to the side.
  function skillInReach(b) {
@@ -644,6 +649,11 @@
   return distance >= 10 && distance <= 25 ? Math.atan2(y,x)*180/Math.PI : null;
  }
 
+ // The level-nine hilichurls on the narrow trail beyond the hut.
+ function atCookingFire(p) {
+  return p?.map === 'Teyvat' && Number.isFinite(p.x) && Number.isFinite(p.y) &&
+    Math.hypot(p.x + 1521, p.y - 2216) <= 16;
+ }
  function inSurveyedCamp(p) {
   return p?.map === 'Teyvat' && (inEastRoadCamp(p) || atHillCamp(p));
  }

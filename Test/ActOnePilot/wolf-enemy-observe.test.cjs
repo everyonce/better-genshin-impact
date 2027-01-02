@@ -479,6 +479,20 @@ test('a distant or missing trail and a stale, failed, foreign or absent rotation
  assert.deepEqual((await damageRead(sample,returnedHit,'actTwoNativeCombat')).bars,[]);
 });
 
+test('Kaeya nearly finishes the level-nine guard beside the pot', async () => {
+ // Frame 19. A wide and still visibly red segment directly adjoins
+ // a 74 by 9 rectangle of solid gold. Neither color alone suffices.
+ const gold = {x:1247, y:299, width:74, height:9, area:584};
+ const red = {x:1217, y:297, width:29, height:12, area:278.5};
+ const [enemy] = (await damageRead({red, gold})).bars;
+ assert.equal(enemy.damageTrail.actionId, returnedHit.actionId);
+ assert.equal(enemy.damageTrail.remainingRed.width, 29);
+
+ for (const smaller of [null, {...gold, y:292}, {...gold, area:150}])
+    assert.ok(!(await damageRead({red, gold:smaller})).bars.length);
+ assert.ok(!(await damageRead({red, gold}, {...returnedHit, avatar:'Amber'})).bars.length);
+});
+
 // Temple frame 65 replay. Red and rail geometry come from the original capture;
 // the local label is the installed V6 model's result on the exact 3x OpenCV crop.
 const rail65={red:{x:1428,y:536,width:3,height:6,area:5},

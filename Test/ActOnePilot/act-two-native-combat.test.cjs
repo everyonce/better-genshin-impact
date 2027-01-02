@@ -221,6 +221,22 @@ test('unsafe field during ordinary entry stops before later good frame can mask 
  const r=await replayEntry([bad,good]);assert.equal(r.calls,1);assert.equal(r.eligible,false);
 });
 // Explicit field-pack fixtures retain the existing ordinary health and location guards.
+test('Use Burst when Kaeya reaches the two level-nine guards', () => {
+ const ground = frame();
+ Object.assign(ground.map, {x:-1518.63, y:2211.08, cameraAngle:296});
+ ground.hud.health = {current:4015, max:4015};
+ const enemy = {x:1075, y:490, width:82, height:6, rectangularity:.994};
+ ground.hud.enemyBars = [enemy];
+
+ assert.match(native.fieldStrategy(ground, 0), / q,/);
+ assert.equal(native.fieldStrategy(ground, 1), native.strategy);
+ enemy.width = 62;
+ assert.equal(native.fieldStrategy(ground, 0), native.strategy);
+ enemy.width = 82;
+ ground.map.y += 40;
+ assert.equal(native.fieldStrategy(ground, 0), native.strategy);
+});
+
 function packFrame(count=2){
  const o=frame();o.frameId=10;o.hud.health={current:4015,max:4015};o.hud.objectives=[];
  o.hud.enemyBars=Array.from({length:count},(_,i)=>({x:960+i*60,y:450,width:64,height:8,rectangularity:.95}));return o;

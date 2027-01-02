@@ -1060,6 +1060,29 @@ test('grid look refuses drifting, damaged, threatened or unmeasured source pairs
         {waypoints:[temple,temple]},{waypoints:[{...temple,map:'Elsewhere'}]}])assert(check({...grid,...patch}));
 });
 
+test('look at the hut steps when the red eaves are in view', async()=>{
+    const request={...grid,waypoints:[{map:'Teyvat',x:-1478.27,y:2195.04}]};
+    const tiles=[
+        {x:1135,y:211,width:35,height:18,rectangularity:.14},
+        {x:1132,y:220,width:7,height:4,rectangularity:.25}
+    ];
+    function hut(n,t,state='ambiguous'){
+        const f=gridFrame(n,t,279.5,state);
+        Object.assign(f.map,{x:-1472.37,y:2187.23});
+        if(state==='ambiguous'){
+            f.hud.enemyBarDiagnostic.fieldCandidates=tiles;
+            f.hud.enemyBarObservation.candidateCount=tiles.length;
+        }
+        return f;
+    }
+
+    for(const after of ['clear','threat']){
+        const look=gridRun(hut(58,1168),hut(59,1442),hut(60,2060,after),request);
+        assert.equal((await look.result).measuredClear,after==='clear');
+        assert.deepEqual(look.inputs,['lower']);
+    }
+});
+
 test('lower the camera at the first tower bend only with current evidence for both stationary views',async()=>{
     const {views}=require('./fixtures/tower-exit-sunset.json');
     const req={...grid,lowerReturnView:true,waypoints:[{map:'Teyvat',x:-1174,y:2196.8}]};

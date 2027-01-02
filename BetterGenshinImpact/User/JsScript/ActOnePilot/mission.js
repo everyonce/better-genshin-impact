@@ -315,12 +315,22 @@ var ActOneMission = (function () {
     // puts the meadow behind the HUD and the distant skyline out of view.
     const windriseChestPath = [[-1190, 2060.5], [-1121.26, 2047.11]];
 
+    const hutSteps = [[-1471.5, 2187.5], [-1478.27, 2195.04], [-1485, 2204.5]];
+
     function trailNeedingLowerView(view, target) {
         const flecks = view.hud.enemyBarDiagnostic?.fieldCandidates;
-        if (!Array.isArray(flecks) || !flecks.length ||
-            Math.abs(waypointHeadingError(view.map, target)) > 12) return null;
+        if (!Array.isArray(flecks) || !flecks.length) return null;
 
         function on(trail) { return nearPath(view.map, trail) && nearPath(target, trail); }
+
+        // At the bend, turning toward the steps just centers the red eaves
+        // in the view. Try looking down at the steps themselves.
+        if (on(hutSteps) &&
+            view.map.cameraAngle >= 270 && view.map.cameraAngle <= 330 &&
+            flecks.every(c => c && c.y >= 30 && c.y + c.height / 2 < 250 &&
+                c.width <= 40 && c.height <= 24 && c.rectangularity < .5)) return hutSteps;
+
+        if (Math.abs(waypointHeadingError(view.map, target)) > 12) return null;
 
         if (on(lookoutBend) && flecks.every(c =>
             c && c.width <= 24 && c.height <= 10 && c.rectangularity < .5 &&

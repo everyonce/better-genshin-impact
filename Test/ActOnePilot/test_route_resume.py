@@ -1061,6 +1061,20 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         sky['frameId'] -= 1
         self.assertFalse(route_tool.grid_relook_ready(*scene))
 
+    def test_facing_the_red_eaves_at_the_hut(self):
+        steps = dict(map='Teyvat', x=-1478.27, y=2195.04)
+        field = controller_scene(objective='')
+        field['map'].update(x=-1472.37, y=2187.23, cameraAngle=301)
+        record_ground_scan(field)
+        h = field['hud']
+        h['enemyBarObservation'].update(state='ambiguous', candidateCount=1,
+                                        reason='unanchored_bar_shaped_components')
+        tile = dict(x=747, y=219.5, width=12, height=3, rectangularity=.34)
+        h['enemyBarDiagnostic'] = dict(fieldCandidates=[tile])
+        uid = field['ocr'][0]['text'].split()[-1]
+        self.assertTrue(route_tool.grid_relook_ready(field, field['session'], uid, steps, field['timestamp']))
+        self.assertFalse(route_tool.ground_scan_is_clear(field, field['timestamp']))
+
     def test_check_the_windrise_trail_at_sunset(self):
         target = dict(map='Teyvat', x=-1163.5, y=2055.1)
         field = controller_scene(objective='')

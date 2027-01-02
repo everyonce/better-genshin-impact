@@ -1466,6 +1466,7 @@ def named_relook_ready(source, session, expected_uid, target, now_ms, *, city_lo
 
 # This is the part of the lookout path that passes the torch.
 LOOKOUT_BEND = ((-1299.41, 2105.71), (-1314.25, 2093.96))
+HUT_STEPS = ((-1471.5, 2187.5), (-1478.27, 2195.04), (-1485, 2204.5))
 
 
 def sunset_along_travel(frame, target):
@@ -1489,6 +1490,12 @@ def needs_lower_view_on_trail(position, target, flecks):
     """Ask Kaeya to look at the trail if distant scenery obscures his view."""
     if not flecks:
         return False
+
+    if near_path(position, HUT_STEPS) and near_path(target, HUT_STEPS):
+        return 270 <= position['cameraAngle'] <= 330 and all(
+            30 <= c['y'] and c['y'] + c['height'] / 2 < 250
+            and c['width'] <= 40 and c['height'] <= 24 and c['rectangularity'] < .5
+            for c in flecks)
 
     if near_path(position, LOOKOUT_BEND) and near_path(target, LOOKOUT_BEND):
         return away_from_warning_ring(flecks) and all(

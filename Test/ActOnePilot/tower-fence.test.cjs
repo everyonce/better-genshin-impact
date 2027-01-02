@@ -11,8 +11,8 @@ const bar=([x,y,width,height,rectangularity])=>({x,y,width,height,rectangularity
 // The observations from this ambush, with just the measurements used by
 // combat. Times are relative to Kaeya's last image on the road. Where
 // OpenCV trimmed a translucent edge, keep its raw rectangle as well.
-function scene(frameId){
- const f=fence.find(r=>r.frameId===frameId);
+function scene(frameId,encounter){
+ const f=fence.find(r=>r.frameId===frameId&&r.encounter===encounter);
  const stamp={session,frameId,capturedAt:f.rendered};
  const raw=f.contours.map(bar);
  const core=new Map(f.trimmed.map(([i,rect])=>[i,bar(rect)]));
@@ -136,6 +136,21 @@ test('count three guards even when there are four hostile bars', async()=>{
  assert.equal(api.guardsAtFence(entry).guards.length,3);
  await fight();
  assert.deepEqual(inputs,[[402,'sword']]);
+});
+
+test('one guard runs in front of another',async()=>{
+ const photo=scene(60,'crossing');
+ const {api,inputs,fight}=prepare([photo],60);
+ const rush=api.guardsAtFence(photo);
+ assert.equal(rush.attackers,3);
+ // Only one guard has his whole bar visible. Face him.
+ assert.equal(rush.guards.length,1);
+ await fight();
+ assert.deepEqual(inputs,[[60,'turn',-200]]);
+
+ const fleck=photo.hud.enemyBarDiagnostic.fieldCandidates.find(c=>c.width===12);
+ fleck.y++;
+ assert.equal(api.guardsAtFence(photo),null);
 });
 
 test('do not move if the new image fails to account for the guard', async()=>{

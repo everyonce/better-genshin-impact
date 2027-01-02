@@ -252,6 +252,17 @@
  function sameBar(a,b){
   return a&&b&&a.x===b.x&&a.y===b.y&&a.width===b.width&&a.height===b.height&&a.rectangularity===b.rectangularity;
  }
+ // As two guards crossed, a horn left a gap in the nearer guard's
+ // health bar. Match both pieces to one guard so he counts in the rush.
+ function splitBar(bar,piece){
+  if(!piece||piece===bar||piece.height!==bar.height||piece.y!==bar.y||
+     !Number.isFinite(piece.x)||!Number.isFinite(piece.width)||
+     !Number.isFinite(piece.rectangularity)||piece.rectangularity<.8||piece.rectangularity>1.05)return false;
+
+  const sides=piece.width+bar.width;
+  const gap=Math.abs(piece.x-bar.x)-sides/2;
+  return piece.width>=6&&piece.width<=16&&gap>=1&&gap<=3&&sides+gap>=62;
+ }
  // Which guard is rushing Kaeya? Keep the possible attacker at the
  // fence in the count and hold all inputs while his warning is visible.
  function guardsAtFence(o,api){
@@ -271,7 +282,7 @@
 
   // Unambiguous native detections, each backed by its own contour.
   const used=new Set(),guards=[];
-  let archer=null;
+  let archer=null,crossing=false;
   for(const bar of bars){
    if(!intact(bar))return null;
    const cut=Array.isArray(d.solidCores)&&d.solidCores.find(r=>r&&sameBar(r.core,bar));
@@ -282,8 +293,14 @@
     if(archer)return null;
     archer=bar;
    }else if(bar.x>=350&&bar.x<=1600&&bar.y>=360&&bar.y<=600&&
-            bar.width>=62&&bar.width<=110&&bar.height>=3&&bar.height<=10){
-    guards.push(bar);
+            bar.width>=50&&bar.width<=110&&bar.height>=3&&bar.height<=10){
+    if(bar.width>=62)guards.push(bar);
+    else{
+     const pieces=raw.filter(c=>!used.has(c)&&splitBar(bar,c));
+     if(crossing||pieces.length!==1)return null;
+     crossing=true;
+     used.add(pieces[0]);
+    }
    }else return null;
   }
   if(amber){
@@ -293,7 +310,9 @@
   // A third guard can appear over the fence before his whole bar is on
   // screen. Count him as a possible attacker, but let Kaeya face one of
   // the guards he can clearly see. Stop for any other unexplained bar.
-  let attackers=guards.length,warning=false;
+  if(!guards.length)return null;
+  const onRoad=guards.length+Number(crossing);
+  let attackers=onRoad,warning=false;
   for(const b of raw){
    if(used.has(b))continue;
    if(!b||![b.x,b.y,b.width,b.height,b.rectangularity].every(Number.isFinite)||
@@ -308,7 +327,7 @@
     warning=true;
    }
   }
-  if(warning&&attackers===guards.length)return null;
+  if(warning&&attackers===onRoad)return null;
   if(amber&&(warning||attackers>3))return null;
   return {guards,attackers,warning};
  }

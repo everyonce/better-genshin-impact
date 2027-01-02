@@ -792,3 +792,46 @@ test('stay on the slope archer as his gold damage animation fades', () => {
     pixels = pixels.map(r => '#'.repeat(r.length));
     assert.equal(ctx.actOneSelectedHillBar(map, stamp, [red], read), null);
 });
+
+test('turn once to see the bar behind the quest icon on the return from the hill', async () => {
+    const {ctx, request, source, fresh} = harness(false, true);
+    const here = {"map":"Teyvat","x":-1303,"y":2107,"cameraAngle":146};
+    const parts = [
+        {"x":89,"y":224,"width":26,"height":4,"rectangularity":0.94},
+        {"x":59,"y":224,"width":26,"height":4,"rectangularity":0.667},
+        {"x":1701.5,"y":75.5,"width":15,"height":3,"rectangularity":0.929}
+    ];
+    for (const view of [source, fresh]) {
+        view.map = {...here};
+        delete view.hud.hostileDirectionArrow;
+        view.hud.enemyBarDiagnostic.fieldCandidates = parts;
+        view.hud.enemyBarObservation.candidateCount = parts.length;
+    }
+    const side = (o,t) => ctx.actOneFirstContactSide(o, request, t);
+    assert.equal(side(fresh, fresh.timestamp), 'left');
+    const turns = [];
+    await ctx.actOneFaceCampEnemy(source, fresh, {...request, createdAt:source.timestamp}, {
+        checkStop(){}, ready(){}, now:() => fresh.timestamp,
+        inSurveyedCamp:() => false, isCurrent:o => o === fresh, direction:side,
+        turn:(_,dx) => turns.push(dx), observe:() => fresh, advance:assert.fail
+    });
+    assert.equal(turns.length, 1);
+    assert.ok(turns[0] >= -450 && turns[0] <= -400);
+
+    assert.equal(side(fresh, fresh.timestamp + 1001), null);
+    fresh.map.x += 50;
+    assert.equal(side(fresh, fresh.timestamp), null);
+    fresh.map.x -= 50;
+    const [a,b,c] = parts;
+    for (const contradict of [[a,c], [a,{...b, y:b.y+6},c], [a,b,{...c, width:66}]]) {
+        fresh.hud.enemyBarDiagnostic.fieldCandidates = contradict;
+        fresh.hud.enemyBarObservation.candidateCount = contradict.length;
+        assert.equal(side(fresh, fresh.timestamp), null);
+    }
+
+    fresh.hud.enemyBarObservation.candidateCount = 1;
+    for (const [x,expected] of [[821.5,'left'], [1284,'right'], [1920,null]]) {
+        fresh.hud.enemyBarDiagnostic.fieldCandidates = [{x, y:133, width:45, height:2, rectangularity:1}];
+        assert.equal(side(fresh, fresh.timestamp), expected);
+    }
+});

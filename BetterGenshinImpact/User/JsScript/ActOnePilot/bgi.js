@@ -1353,16 +1353,40 @@ function actOneFieldDirectionPixels(source,initial,side){
 // A nameplate can overlap the party list or the quest tracker. In the
 // hill clearing, use a single off-center bar to get a better look at
 // it. Approach and combat still require a separate positive sighting.
-function actOneEdgeBarBearing(view) {
-    const p = view?.map, h = view?.hud, scan = h?.enemyBarObservation;
-    if (scan?.state !== 'ambiguous' || scan.version !== 1 ||
-        scan.kind !== 'normal-ground-enemy-observation-v1' ||
-        scan.reason !== 'unanchored_bar_shaped_components' || scan.acceptedCount !== 0 ||
-        h.hostileDirectionArrow || h.hillCameraWarning ||
-        !Number.isFinite(p?.cameraAngle) || !actOneInHillClearing(p)) return null;
-    const parts = h.enemyBarDiagnostic?.fieldCandidates;
-    if (!Array.isArray(parts) || parts.length !== scan.candidateCount || parts.length > 24) return null;
+// On the return to Mondstadt, a fight in the meadow was visible
+// behind the icons in both upper corners of the screen.
+function actOneTorchClearing(p) {
+    return p?.map === 'Teyvat' && Number.isFinite(p.x) && Number.isFinite(p.y) &&
+        Math.hypot(p.x + 1305, p.y - 2109) <= 24;
+}
 
+// The quest icon broke one health bar into two 26 × 4 rectangles
+// on the same line. Use the middle of their combined span to decide
+// where to LOOK. Neither fragment identifies an enemy.
+function actOneBarBehindQuestIcon(parts) {
+    const pieces = parts.filter(p => Number.isFinite(p?.x) && p.x > 32 && p.x < 126 &&
+        Number.isFinite(p.y) && p.y >= 210 && p.y <= 232 &&
+        Number.isInteger(p.width) && p.width >= 14 && p.width <= 40 &&
+        Number.isInteger(p.height) && p.height >= 3 && p.height <= 6 &&
+        Number.isFinite(p.rectangularity) && p.rectangularity >= .6 && p.rectangularity <= 1);
+    if (pieces.length !== 2) return null;
+    const [a,b] = pieces.sort((l,r) => l.x - r.x);
+    const gap = b.x - a.x - (a.width + b.width)/2;
+    const span = gap + a.width + b.width;
+    if (Math.abs(a.y - b.y) > 1 || a.height !== b.height ||
+        gap < 1 || gap > 12 || span < 48 || span > 80) return null;
+    // Prefer it over a much shorter fragment, but never pan away
+    // from a possible warning or a second equally plausible bar.
+    const smaller = q => Number.isFinite(q?.x) && q.x >= 1580 && q.x <= 1918 &&
+        Number.isFinite(q.y) && q.y >= 30 && q.y < 180 &&
+        Number.isInteger(q.width) && q.width > 0 && q.width < span/2 &&
+        Number.isInteger(q.height) && q.height >= 2 && q.height <= 6 &&
+        Number.isFinite(q.rectangularity) && q.rectangularity >= 0 && q.rectangularity <= 1;
+    if (!parts.every(q => q === a || q === b || smaller(q))) return null;
+    return a.x - a.width/2 + span/2;
+}
+
+function actOneBarBehindPartyIcon(parts) {
     // The pale burst icon can obscure the last few pixels of the bar.
     // In two consecutive views its red pixels filled .804 and .972 of
     // the detected rectangle. The pan confirms the bearing in both views.
@@ -1373,10 +1397,42 @@ function actOneEdgeBarBearing(view) {
     if (!bar || other || !Number.isFinite(bar.x) || !Number.isFinite(bar.y) ||
         bar.y < 215 || bar.y > 525 || Math.abs(bar.x - 960) < 520 || Math.abs(bar.x - 960) > 860)
         return null;
+    return bar.x;
+}
+
+// In the unobstructed view of the same fight, the bar was 45 × 2.
+// It tells us where to look, even though it's too thin to target.
+function actOneDistantRoadsideBar(parts) {
+    if (parts.length !== 1) return null;
+    const p = parts[0];
+    return Number.isFinite(p?.x) && Number.isFinite(p.y) && p.y >= 40 && p.y < 270 &&
+        Number.isInteger(p.width) && p.width >= 32 && p.width <= 96 &&
+        Number.isInteger(p.height) && p.height >= 2 && p.height <= 6 &&
+        p.x - p.width/2 >= 0 && p.x + p.width/2 <= 1920 &&
+        Number.isFinite(p.rectangularity) && p.rectangularity >= .80 && p.rectangularity <= 1 ? p.x : null;
+}
+
+function actOneEdgeBarBearing(view) {
+    const p = view?.map, h = view?.hud, scan = h?.enemyBarObservation;
+    if (scan?.state !== 'ambiguous' || scan.version !== 1 ||
+        scan.kind !== 'normal-ground-enemy-observation-v1' ||
+        scan.reason !== 'unanchored_bar_shaped_components' || scan.acceptedCount !== 0 ||
+        h.hostileDirectionArrow || h.hillCameraWarning ||
+        !Number.isFinite(p?.cameraAngle)) return null;
+    const parts = h.enemyBarDiagnostic?.fieldCandidates;
+    if (!Array.isArray(parts) || parts.length !== scan.candidateCount || parts.length > 24) return null;
+
+    const byTorch = actOneTorchClearing(p);
+    const distant = byTorch ? actOneDistantRoadsideBar(parts) : null;
+    const x = byTorch ? distant ?? actOneBarBehindQuestIcon(parts) :
+        actOneInHillClearing(p) ? actOneBarBehindPartyIcon(parts) : null;
+    if (x === null) return null;
 
     // Use the same screen projection as the normal shooter approach.
-    const relative = Math.atan((bar.x - 960) / 910) * 180 / Math.PI;
-    return {relative, heading: p.cameraAngle + relative, side: bar.x < 960 ? 'left' : 'right'};
+    const relative = Math.atan((x - 960) / 910) * 180 / Math.PI;
+    const bearing = {relative, heading: p.cameraAngle + relative, side: x < 960 ? 'left' : 'right'};
+    if (byTorch) bearing.sighting = distant === null ? 'questIcon' : 'distantBar';
+    return bearing;
 }
 
 function actOneCampWarning(view, inSurveyedCamp) {
@@ -1411,11 +1467,11 @@ async function actOneFaceCampEnemy(source, initial, request, api) {
             source.hud.health.max === view.hud.health.max &&
             Math.hypot(view.map.x - source.map.x, view.map.y - source.map.y) <= (hut ? 4 : 1.5);
     }
-    if (!sameField(initial, warning) || Math.abs(diff(warning.heading, first.heading)) > 10 ||
+    if (!sameField(initial, warning) || warning.sighting !== first.sighting || Math.abs(diff(warning.heading, first.heading)) > 10 ||
         Math.abs(diff(initial.map.cameraAngle, source.map.cameraAngle)) > (hut ? 12 : 4)) return null;
 
     var deadline = request.createdAt + Math.min(request.deadlineMs ?? 6000, 6000);
-    const approach = !hut && request.approachShooter === true && api.atHillCamp(initial.map);
+    const approach = !hut && !first.sighting && request.approachShooter === true && api.atHillCamp(initial.map);
     var view = initial, result;
     for (var n = 0; n < 3 && sameField(view, warning); n++) {
         api.checkStop();
@@ -1449,6 +1505,7 @@ async function actOneFaceCampEnemy(source, initial, request, api) {
             break;
         }
 
+        if (first.sighting) break;
         var next = locate(after);
         // The projected marker isn't a compass. As the camera moved
         // 18 and 58 degrees, the same enemy's marker advanced 17 and 43
@@ -6081,6 +6138,7 @@ function createActOneAdapter(sessionId,options) {
             mask=crop.srcMat.inRange(new OpenCvSharp.OpenCvSharp.Scalar(75,75,230),new OpenCvSharp.OpenCvSharp.Scalar(110,110,255));
             var contours=mask.findContoursAsArray(OpenCvSharp.OpenCvSharp.RetrievalModes.External,OpenCvSharp.OpenCvSharp.ContourApproximationModes.ApproxSimple),candidates=[],bars=[];
             var contourCount=contours&&contours.length;
+            var thinBars;
             if(groundObservation===true){
                 // ClearScript exposes native arrays as indexed objects, not necessarily JS Arrays.
                 if(contours&&contourCount===undefined)contourCount=contours.Length;
@@ -6119,6 +6177,10 @@ function createActOneAdapter(sessionId,options) {
                         if(!partyContours)partyContours=new Map();
                         partyContours.set(bar,contours[i]);
                     }
+                } else if (groundObservation && h === 2 && w >= 32 && w <= 96 &&
+                    bar.y >= 40 && bar.y < 270 && bar.rectangularity >= .80 &&
+                    actOneTorchClearing(position)) {
+                    (thinBars ??= []).push(bar);
                 }
             }
             candidates.sort(function(a,b){return b.height-a.height;});
@@ -6235,6 +6297,12 @@ function createActOneAdapter(sessionId,options) {
                         enemyBarDiagnostic.partyButton.fragments.push(bar);
                         return false;
                     });
+                }
+                // Distant bars here can be only two pixels high. Keep
+                // them in the ambiguity check without passing them to
+                // combat or doing any extra OCR.
+                if (thinBars) {
+                    for (const bar of thinBars) enemyBarDiagnostic.fieldCandidates.push(bar);
                 }
             }
             // Only measured ground scans and the explicit pack mission use solid-core recovery.
@@ -7030,7 +7098,11 @@ function createActOneAdapter(sessionId,options) {
             var search = await followCampWarning(source, initial, observe,
                 (view, at) => direction(view, request, at),
                 {type: 'fieldEntryDirectionTurn', waypoint: hut});
-            if (search || hut || clearing) return search ?? {status:'completed', turnSent:false};
+            // On the torch road we may have glimpsed a thin bar or
+            // fragments behind the HUD. Let them go if the next
+            // view doesn't confirm where to look.
+            if (search || hut || clearing || actOneTorchClearing(source.map) || actOneTorchClearing(initial.map))
+                return search ?? {status:'completed', turnSent:false};
             var dx=actOneFieldDirectionPixels(source,initial,side),started=Date.now();
             events.push({type:'fieldEntryDirectionTurn',frameId:initial.frameId,dx:dx,startedAt:started});
             moveMouseBy(dx,0);await sleep(250);

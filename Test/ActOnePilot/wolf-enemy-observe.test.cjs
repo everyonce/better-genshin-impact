@@ -1396,3 +1396,25 @@ test('a near-empty bar over a fire must still stop a walk', async () => {
         assert.equal(uncertain.fieldCandidates.length, 1);
     }
 });
+
+test('keep a distant bar in the roadside danger check', async () => {
+    const line = {x:799, y:132 - 30, width:45, height:2, area:44};
+    const roadside = {x:-1303, y:2107};
+    async function see(shape, map=roadside) {
+        return duskScan([], options => {
+            options.map = map;
+            options.contours = [shape];
+        });
+    }
+    const diagnostic = await see(line);
+    assert.equal(diagnostic.rawCandidates.length, 0);
+    assert.equal(diagnostic.fieldCandidates.length, 1);
+    const [distant] = diagnostic.fieldCandidates;
+    assert.deepEqual([distant.x, distant.y, distant.width, distant.height], [821.5, 133, 45, 2]);
+
+    for (const result of [
+        await see({...line, area:13}),
+        await see({...line, y:388}),
+        await see(line, {...roadside, y:2188})
+    ]) assert.equal(result.fieldCandidates.length, 0);
+});

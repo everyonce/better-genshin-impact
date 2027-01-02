@@ -3423,6 +3423,31 @@ class GuardedPilotProtocolTests(unittest.TestCase):
         stamp['capturedAt'] += 1
         self.assertIsNone(route_tool.field_camera_direction(source))
 
+    def test_face_the_fragmented_bar_below_the_quest_icon(self):
+        position = {"map":"Teyvat","x":-1303,"y":2107,"cameraAngle":146}
+        parts = [
+            {"x":89,"y":224,"width":26,"height":4,"rectangularity":0.94},
+            {"x":59,"y":224,"width":26,"height":4,"rectangularity":0.667},
+            {"x":1701.5,"y":75.5,"width":15,"height":3,"rectangularity":0.929}
+        ]
+
+        def direction(pieces, **changes):
+            hud = dict(enemyBarDiagnostic=dict(fieldCandidates=pieces),
+                       enemyBarObservation=dict(candidateCount=len(pieces)))
+            return route_tool.field_camera_direction(dict(map=position | changes, hud=hud))
+
+        self.assertEqual(direction(parts), 'left')
+        self.assertIsNone(direction(parts[1:]))
+        self.assertIsNone(direction(parts, y=2490))
+        distant = dict(x=821.5, y=133, width=45, height=2, rectangularity=1)
+        self.assertEqual(direction([distant]), 'left')
+        self.assertEqual(direction([dict(distant, x=1300)]), 'right')
+        self.assertIsNone(direction([dict(distant, width=16)]))
+        self.assertIsNone(direction([distant, distant]))
+        a, b, c = parts
+        self.assertIsNone(direction([a, b, dict(c, width=67)]))
+        self.assertIsNone(direction([a, dict(b, y=b['y']+6), c]))
+
     def test_center_a_bar_at_the_edge_of_the_clearing(self):
         bar = dict(x=1663, y=313.5, width=62, height=5, rectangularity=.943)
         source = dict(

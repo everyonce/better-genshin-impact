@@ -1888,6 +1888,48 @@ def edge_bar_side(parts):
     return None
 
 
+def bar_under_quest_icon(parts):
+    """Choose a camera turn if one bar spans the bottom of the quest icon."""
+    pieces, others = [], []
+    for part in parts:
+        if (not isinstance(part, dict) or not all(type(part.get(k)) in (int, float)
+                for k in ('x', 'y', 'rectangularity')) or type(part.get('width')) is not int
+                or type(part.get('height')) is not int or not 0 <= part['rectangularity'] <= 1):
+            return False
+        if (32 < part['x'] < 126 and 210 <= part['y'] <= 232 and 14 <= part['width'] <= 40
+                and 3 <= part['height'] <= 6 and part['rectangularity'] >= .6):
+            pieces.append(part)
+        else:
+            others.append(part)
+    if len(pieces) != 2:
+        return False
+    a, b = sorted(pieces, key=lambda q: q['x'])
+    gap = b['x'] - a['x'] - (a['width'] + b['width']) / 2
+    span = gap + a['width'] + b['width']
+    return (abs(a['y'] - b['y']) <= 1 and a['height'] == b['height'] and 1 <= gap <= 12 and 48 <= span <= 80
+            and all(1580 <= q['x'] <= 1918 and 30 <= q['y'] < 180 and 0 < q['width'] < span / 2
+                    and 2 <= q['height'] <= 6 for q in others))
+
+
+def roadside_camera_direction(source, parts):
+    """Look toward a bar on the road back from the hill. BetterGI checks both views before turning."""
+    p = source.get('map') or {}
+    if (p.get('map') != 'Teyvat' or not all(type(p.get(k)) in (int, float) and math.isfinite(p[k])
+            for k in ('x', 'y')) or math.hypot(p['x'] + 1305, p['y'] - 2109) > 24):
+        return None
+
+    if len(parts) == 1 and isinstance(parts[0], dict):
+        q = parts[0]
+        if (all(type(q.get(k)) in (int, float) for k in ('x', 'y', 'rectangularity'))
+                and type(q.get('width')) is int and type(q.get('height')) is int
+                and 32 <= q['width'] <= 96 and 2 <= q['height'] <= 6
+                and q['width'] / 2 <= q['x'] <= 1920 - q['width'] / 2
+                and 40 <= q['y'] < 270 and .80 <= q['rectangularity'] <= 1):
+            return 'left' if q['x'] < 960 else 'right'
+        return None
+    return 'left' if bar_under_quest_icon(parts) else None
+
+
 def field_camera_direction(source):
     """Choose a camera turn without discarding unresolved threats."""
     hud = source.get('hud') or {}
@@ -1898,8 +1940,10 @@ def field_camera_direction(source):
     mark = hud.get('hillCameraWarning')
     parts = (hud.get('enemyBarDiagnostic') or {}).get('fieldCandidates')
     if (hud.get('hostileDirectionArrow') or not isinstance(parts, list) or type(count) is not int
-            or count != len(parts) or count > 24 or not at_hill_camp(source)):
+            or count != len(parts) or count > 24):
         return None
+    if not at_hill_camp(source):
+        return roadside_camera_direction(source, parts) if mark is None else None
     if mark is None:
         return edge_bar_side(parts)
 

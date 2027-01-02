@@ -1427,11 +1427,11 @@ test('look up at the wounded archer when he shoots from the rock', async () => {
         expectedFrameId:5, createdAt:1000, deadlineMs:30000, expectedUid:uid};
 
     async function face(change = () => {}) {
-        let now = 1200, raised = false;
+        let now = 1200, pitch = 0;
         function scene(n) {
             const {hud:h} = JSON.parse(JSON.stringify(fresh));
             const stamp = {session, frameId:n, capturedAt:now};
-            const dy = raised ? 240 : 0;
+            const dy = Math.round(pitch * 70/240);
             h.captureStamp = {...stamp, source:'game-capture-start'};
             h.enemyBarObservation = {...h.enemyBarObservation, ...stamp, state:'threat',
                 candidateCount:1, acceptedCount:1};
@@ -1451,12 +1451,14 @@ test('look up at the wounded archer when he shoots from the rock', async () => {
 
         return native.frameHutGuards(scene(6), request, {
             now:() => now, original:() => true, checkStop(){},
-            raiseCamera(){ raised = true; now += 220; },
-            observe(){ now += 250; return scene(raised ? 8 : 7); }
+            raiseCamera(_, amount){ pitch = amount; now += 220; },
+            observe(){ now += 250; return scene(pitch ? 8 : 7); }
         });
     }
 
-    assert.equal((await face()).frameId, 8);
+    const bow = await face();
+    assert.equal(bow.frameId, 8);
+    assert.ok(Math.abs(bow.hud.enemyBars[0].y - 430) <= 10);
     for (const lost of [
         h => h.enemyBars[0].levelBadge.frameId--,
         h => h.health.current = 3400,

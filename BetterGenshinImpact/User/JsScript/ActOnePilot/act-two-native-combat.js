@@ -385,7 +385,10 @@
    throw Error('Lost sight of the guard before looking up');
 
   api.checkStop();
-  await api.raiseCamera(second);
+  // With a 240-count pan, the nearby rocks moved about 70 px.
+  // Bring his measured nameplate just above center in one pan.
+  const pitch = same.levelBadge ? Math.round((430 - same.y) * 3.5) : 240;
+  await api.raiseCamera(second, pitch);
   const released = api.now();
   api.checkStop();
   const next = await api.observe();

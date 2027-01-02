@@ -7549,15 +7549,17 @@ function createActOneAdapter(sessionId,options) {
             function cameraForFight() {
                 return {
                     original: original, now: Date.now, checkStop: checkStop, observe: observeTower,
-                    raiseCamera: async function(view) {
+                    raiseCamera: async function(view, pitch) {
                         checkStop();
                         ready();
                         var at = Date.now();
                         if (!actOneSameLiveCapture(view, lastObservation, request.session) || at < view.timestamp || at - view.timestamp > 1000 ||
                             at - view.hud.captureStamp.capturedAt > 2000 || at + 2000 >= request.createdAt + request.deadlineMs)
                             throw Error('The combat view changed before raising the camera');
-                        events.push({type: 'raiseViewToEnemy', frameId: view.frameId, startedAt: at, dy: -240});
-                        moveMouseBy(0, -240);
+                        if (!Number.isInteger(pitch) || pitch < 240 || pitch > 1100)
+                            throw Error('Cannot bring the enemy into view with this camera turn');
+                        events.push({type: 'raiseViewToEnemy', frameId: view.frameId, startedAt: at, dy: -pitch});
+                        moveMouseBy(0, -pitch);
                         await sleep(220);
                     }
                 };

@@ -7,6 +7,11 @@ function actTwoAmberFinalChoice(rows) {
         one('UID: 693306810',1600,1800,1030,1080);
 }
 var ActOneMission = (function () {
+    // The engine advertises the longest walk this pilot supports.
+    // Standalone missions without a loaded engine keep the shorter limit.
+    var pilot = typeof ActOnePilot !== 'undefined' ? ActOnePilot :
+        typeof require === 'function' && typeof module !== 'undefined' ? require('./engine.js') : null;
+
     // Autonomous exploration must see the result of a detector run on the current game capture.
     function matchingGroundScanIdentity(observation, now) {
         var hud = observation && observation.hud, stamp = hud && hud.captureStamp, scan = hud && hud.enemyBarObservation;
@@ -1438,7 +1443,10 @@ var ActOneMission = (function () {
         if(exploring&&(!Array.isArray(request.waypoints)||request.waypoints.some(function(p){return !p||p.map!=='Teyvat'||!Number.isFinite(p.x)||!Number.isFinite(p.y)||(p.x< -1600&&!(p.x>=-1660&&p.y>=2600&&p.y<=2700))||p.x> -700||(p.y<1700&&!(p.x>=-1500&&p.x<=-1300&&p.y>=1400))||p.y>2700;})))return {status:'stopped',reason:'Exploration limited to bounded starter Mondstadt region'};
         var guildObjective = guildNavigationFromInventory(request);
         if(guildObjective&&!protectedLisa){
-            if(!Number.isInteger(request.deadlineMs)||request.deadlineMs<1000||request.deadlineMs>45000||
+            var continuous = exploring && request.requireMeasuredGround === true &&
+                (request.groundHandoff === 'world' || request.groundHandoff === 'park');
+            var limit = continuous ? pilot?.continuousWalkLimitMs ?? 45000 : 45000;
+            if(!Number.isInteger(request.deadlineMs)||request.deadlineMs<1000||request.deadlineMs>limit||
                 !Array.isArray(request.waypoints)||request.waypoints.length<1||request.waypoints.length>4||
                 typeof api.runActTwoNavigationWithPause!=='function')
                 return {status:'stopped',reason:'Finite Act II navigation and pause wrapper required'};

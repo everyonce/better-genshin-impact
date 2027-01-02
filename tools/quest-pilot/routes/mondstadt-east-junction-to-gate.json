@@ -1,0 +1,32 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -1069,
+    "y": 2161.5,
+    "radius": 6
+  },
+  "provenance": "From the east road, walk the first approach to the hill in reverse and rejoin the gate trail.",
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -1052.1,
+      "y": 2171.9
+    },
+    {
+      "map": "Teyvat",
+      "x": -1076.05,
+      "y": 2180.95
+    },
+    {
+      "map": "Teyvat",
+      "x": -1100,
+      "y": 2190
+    },
+    {
+      "map": "Teyvat",
+      "x": -1120.64,
+      "y": 2190.83
+    }
+  ]
+}

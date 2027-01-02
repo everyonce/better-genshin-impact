@@ -49,7 +49,7 @@ def read(path):
     return json.loads(text)
 
 
-def validate_navigation_plan(route, deadline_ms):
+def validate_navigation_plan(route, deadline_ms, *, continuous_limit_ms=None):
     """Reject malformed local plans before writing a controller request."""
     if not isinstance(route, dict) or not isinstance(route.get('objective'), str) or not route['objective'].strip():
         raise ValueError('Navigation route requires an objective.')
@@ -58,7 +58,16 @@ def validate_navigation_plan(route, deadline_ms):
     points = route.get('waypoints')
     if not isinstance(points, list) or not 1 <= len(points) <= maximum:
         raise ValueError(f'Navigation route requires 1..{maximum} waypoints; retain completed progress when splitting it.')
-    if isinstance(deadline_ms, bool) or not isinstance(deadline_ms, int) or not 1000 <= deadline_ms <= (45000 if exploring else 90000):
+    maximum_ms = 45000 if exploring else 90000
+    if continuous_limit_ms is not None:
+        # Only the route worker has checked the handoff against
+        # both the live heartbeat and the account on this frame.
+        if (not exploring or route.get('groundHandoff') not in ('world', 'park')
+                or route.get('requireMeasuredGround') is not True
+                or type(continuous_limit_ms) is not int or not 45000 <= continuous_limit_ms <= 65000):
+            raise ValueError('Invalid time limit for continuous ground navigation.')
+        maximum_ms = continuous_limit_ms
+    if type(deadline_ms) is not int or not 1000 <= deadline_ms <= maximum_ms:
         raise ValueError('Navigation deadline is outside the finite mission limit.')
     for point in points:
         if not isinstance(point, dict) or point.get('map') != 'Teyvat' or any(

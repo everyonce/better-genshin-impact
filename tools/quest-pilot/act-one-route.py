@@ -599,6 +599,7 @@ class GuardedPilot:
             raise RouteError('A prior request is unresolved; it cannot be replayed.')
         if mission not in ('observe', 'navigation', 'combat', 'dialogue', 'keyPress', 'questStep'):
             raise RouteError('Unsupported route-controller mission.')
+        walk_limit = None
         expected_fields = {'observe': set(), 'dialogue': set(), 'keyPress': {'key'},
                            'combat': {'objective', 'deadlineMs'},
                            'navigation': {'objective', 'waypoints', 'deadlineMs'}, 'questStep': {'step'}}
@@ -676,9 +677,11 @@ class GuardedPilot:
                         or 'talkTo' in fields and (fields['talkTo'] != 'Katheryne' or fields['groundHandoff'] != 'world')
                         or not continuous_ground_ready(source,self.session,fields.get('expectedUid'),int(time.time()*1000))
                         or type(fields.get('deadlineMs')) is not int
-                        or not 1000 <= fields['deadlineMs'] <= self.continuous_walk_limit_ms(
-                            source, guild='talkTo' in fields)):
+                        or fields['deadlineMs'] < 1000):
                     raise RouteError('Continuous navigation requires a supported same-account measured field.')
+                walk_limit = self.continuous_walk_limit_ms(source, guild='talkTo' in fields)
+                if fields['deadlineMs'] > walk_limit:
+                    raise RouteError("This walk exceeds the running pilot's supported time limit.")
                 expected_fields['navigation'].update(('groundHandoff','expectedUid'))
             if 'fightOnContact' in fields:
                 if (fields['fightOnContact'] is not True or fields.get('groundHandoff') not in ('world', 'park')
@@ -755,7 +758,7 @@ class GuardedPilot:
             elif step != 'worldInventory':
                 raise RouteError('Unsupported exploration inventory operation.')
         if mission == 'navigation':
-            self.command.validate_navigation_plan(fields, fields['deadlineMs'])
+            self.command.validate_navigation_plan(fields, fields['deadlineMs'], continuous_limit_ms=walk_limit)
         heartbeat = self._admit(source, passive=mission == 'observe')
         if mission == 'questStep' and 'resumeAfterTower' in fields:
             # Only the pilot on the next confirmed combat frame can accept this option.

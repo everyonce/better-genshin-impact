@@ -2497,6 +2497,44 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                     self.assertEqual(state['status'], 'stopped')
                     self.assertEqual((len(walks), state['nextWaypointIndex']), (1, 0))
 
+    def test_send_the_long_walk_to_the_pilot_that_advertised_it(self):
+        source = controller_scene(objective='')
+        source['timestamp'] = self.clock.milliseconds()
+        record_ground_scan(source)
+        fields = dict(objective=route_tool.EXPLORATION_OBJECTIVE, groundHandoff='world',
+                      expectedUid='693306810', requireMeasuredGround=True,
+                      waypoints=[dict(map='Teyvat', x=-1100, y=2190)], deadlineMs=65000)
+        heartbeat = dict(processId=123, continuousGroundNavigation=True, continuousWalkLimitMs=65000)
+        pilot = object.__new__(route_tool.GuardedPilot)
+        pilot.pid, pilot.root, pilot.session, pilot.wts = 123, Path(self.temp.name), source['session'], 7
+        pilot.continuous = True
+        pilot.pending = None
+        pilot.command = mock.Mock(wraps=command_tool)
+        pilot.command.require_live_controller.return_value = heartbeat
+        pilot.command.maintain_receipts_for_controller.return_value = {}
+        pilot._admit = mock.Mock(return_value=heartbeat)
+        pilot._prepare_exploration = mock.Mock()
+
+        # Stop right before writing to the game. Exercise the real
+        # planner and command validator together.
+        def submit():
+            with mock.patch.object(route_tool.time, 'time', return_value=source['timestamp']/1000):
+                pilot.execute('navigation', source, fields, route_tool.time.monotonic() + 90, save)
+
+        save = mock.Mock(side_effect=RuntimeError('reached publication'))
+        with self.assertRaisesRegex(RuntimeError, 'reached publication'):
+            submit()
+        request, = save.call_args.args
+        self.assertEqual((request['mission'], request['deadlineMs']), ('navigation', 65000))
+        save.reset_mock()
+
+        heartbeat.pop('continuousWalkLimitMs')
+        with self.assertRaises(route_tool.RouteError):
+            submit()
+        save.assert_not_called()
+        with self.assertRaises(ValueError):
+            command_tool.validate_navigation_plan(fields, 65000)
+
     def test_limit_belongs_to_the_pilot_that_published_the_current_frame(self):
         pilot = mock.Mock(pid=123, root=self.temp.name, session='a', wts=7)
         heartbeat = dict(processId=123, continuousGroundNavigation=True)

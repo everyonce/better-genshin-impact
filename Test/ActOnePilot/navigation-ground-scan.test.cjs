@@ -2193,3 +2193,24 @@ test('named navigation requires an exact NPC and UID, and ordinary navigation ke
     assert.equal(validate(named),null);assert.equal(validate(request),null);
     for(const change of [{expectedUid:null},{talkTo:' '},{mission:'observe'}])assert.ok(validate({...named,...change}));
 });
+
+test('take the first step on a walk as long as the pilot supports', async () => {
+    const plan = {...request, groundHandoff:'world', expectedUid:'000000001',
+        deadlineMs:engine.continuousWalkLimitMs};
+    function see(id,now,distance) {
+        const o = frame(id,now,target.y-distance,'clear');
+        o.ocr.push({text:plan.expectedUid, x:1700, y:1050});
+        return o;
+    }
+    const submit = r => run(see(2,8000,10), now => see(3,now,0), {}, r);
+    assert.equal(engine.validate(plan,plan.session,1,{},8000),null);
+    const {result,moves} = await submit(plan);
+    assert.equal(result.status,'arrived');
+    assert.equal(moves.length,1);
+
+    for (const invalid of [{...plan, deadlineMs:plan.deadlineMs+1}, {...plan, groundHandoff:undefined}]) {
+        const refused = await submit(invalid);
+        assert.equal(refused.result.status,'stopped');
+        assert.deepEqual(refused.moves,[]);
+    }
+});

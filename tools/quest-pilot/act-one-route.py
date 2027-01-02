@@ -652,6 +652,12 @@ class GuardedPilot:
                     or any(type(points[0][k]) not in (int, float) or not math.isfinite(points[0][k]) for k in ('x','y'))):
                 raise RouteError('One exact named relook waypoint is required.')
             expected_fields[mission].add('waypoints')
+            if grid_relook and 'talkTo' in fields:
+                # At the very last waypoint the Guild canopy can still
+                # obscure the view even as Genshin offers "F — Katheryne".
+                if fields['talkTo'] != 'Katheryne' or not at_guild_counter(source, points[0]):
+                    raise RouteError('The named Guild look requires a position at Katheryne’s counter.')
+                expected_fields[mission].add('talkTo')
         if mission == 'dialogue' and 'resumeGuildLine' in fields:
             if fields['resumeGuildLine'] not in ('greeting','farewell') or fields.get('talkTo') != 'Katheryne' or 'resumeMenuOnly' in fields:
                 raise RouteError('Guild line resume requires an explicit conversation with Katheryne.')

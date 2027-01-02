@@ -2497,14 +2497,8 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                     self.assertEqual(state['status'], 'stopped')
                     self.assertEqual((len(walks), state['nextWaypointIndex']), (1, 0))
 
-    def test_send_the_long_walk_to_the_pilot_that_advertised_it(self):
-        source = controller_scene(objective='')
-        source['timestamp'] = self.clock.milliseconds()
-        record_ground_scan(source)
-        fields = dict(objective=route_tool.EXPLORATION_OBJECTIVE, groundHandoff='world',
-                      expectedUid='693306810', requireMeasuredGround=True,
-                      waypoints=[dict(map='Teyvat', x=-1100, y=2190)], deadlineMs=65000)
-        heartbeat = dict(processId=123, continuousGroundNavigation=True, continuousWalkLimitMs=65000)
+    def guarded_pilot(self, source, heartbeat):
+        """Use the real command writer, stopping just before it publishes to RDP."""
         pilot = object.__new__(route_tool.GuardedPilot)
         pilot.pid, pilot.root, pilot.session, pilot.wts = 123, Path(self.temp.name), source['session'], 7
         pilot.continuous = True
@@ -2514,6 +2508,69 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         pilot.command.maintain_receipts_for_controller.return_value = {}
         pilot._admit = mock.Mock(return_value=heartbeat)
         pilot._prepare_exploration = mock.Mock()
+        return pilot
+
+    def test_send_the_request_to_look_past_the_canopy_at_katheryne(self):
+        source = controller_scene(objective='')
+        source['map'].update(x=-914.69, y=2232.9, cameraAngle=162.5)
+        source['timestamp'] = self.clock.milliseconds()
+        record_ground_scan(source)
+        # At the counter. The selected name is visible but nine pieces
+        # of red trim on the canopy leave the ground scan ambiguous.
+        shapes = [
+            (577.5, 669.5, 17, 11, 0.119),
+            (665, 647.5, 14, 11, 0.085),
+            (626, 650.5, 10, 9, 0.597),
+            (595.5, 663, 3, 8, 0.107),
+            (609, 656, 4, 8, 0.333),
+            (462.5, 717.5, 5, 5, 0),
+            (604, 658.5, 4, 5, 0.25),
+            (654, 639, 2, 4, 0.833),
+            (673.5, 643.5, 3, 3, 0),
+        ]
+        parts = [dict(x=x, y=y, width=w, height=h, rectangularity=q) for x, y, w, h, q in shapes]
+        source['ocr'].extend([
+            {"text":"F","x":1094,"y":518,"width":53,"height":41},
+            {"text":"Katheryne","x":1209,"y":515,"width":167,"height":47},
+        ])
+        hud = source['hud']
+        hud.update(interact=True, enemyBarDiagnostic=dict(fieldCandidates=parts))
+        hud['enemyBarObservation'].update(state='ambiguous', reason='unanchored_bar_shaped_components',
+                                          candidateCount=len(parts))
+
+        counter = dict(map='Teyvat', x=-913.51, y=2232.67)
+        fields = dict(step='explorationWaypointRelook', objective=route_tool.EXPLORATION_OBJECTIVE,
+                      expectedUid='693306810', waypoints=[counter], deadlineMs=5000, talkTo='Katheryne')
+        pilot = self.guarded_pilot(source, dict(processId=123))
+
+        def submit(**changes):
+            with mock.patch.object(route_tool.time, 'time', return_value=source['timestamp']/1000):
+                pilot.execute('questStep', source, fields | changes, route_tool.time.monotonic() + 90, save)
+
+        save = mock.Mock(side_effect=RuntimeError('reached publication'))
+        with self.assertRaisesRegex(RuntimeError, 'reached publication'):
+            submit()
+        request, = save.call_args.args
+        self.assertEqual(request['talkTo'], 'Katheryne')
+        save.reset_mock()
+
+        for change in (dict(talkTo='Wagner'), dict(waypoints=[dict(counter, y=2200)])):
+            with self.assertRaises(route_tool.RouteError):
+                submit(**change)
+        hud['hostileDirectionArrow'] = True
+        with self.assertRaises(route_tool.RouteError):
+            submit()
+        save.assert_not_called()
+
+    def test_send_the_long_walk_to_the_pilot_that_advertised_it(self):
+        source = controller_scene(objective='')
+        source['timestamp'] = self.clock.milliseconds()
+        record_ground_scan(source)
+        fields = dict(objective=route_tool.EXPLORATION_OBJECTIVE, groundHandoff='world',
+                      expectedUid='693306810', requireMeasuredGround=True,
+                      waypoints=[dict(map='Teyvat', x=-1100, y=2190)], deadlineMs=65000)
+        heartbeat = dict(processId=123, continuousGroundNavigation=True, continuousWalkLimitMs=65000)
+        pilot = self.guarded_pilot(source, heartbeat)
 
         # Stop right before writing to the game. Exercise the real
         # planner and command validator together.

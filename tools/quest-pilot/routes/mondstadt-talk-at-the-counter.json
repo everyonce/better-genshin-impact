@@ -1,0 +1,18 @@
+{
+  "objective": "Explore for Adventure Rank",
+  "startNear": {
+    "map": "Teyvat",
+    "x": -913.51,
+    "y": 2232.67,
+    "radius": 3
+  },
+  "provenance": "Resume a guild visit when already standing at Katheryne's counter.",
+  "waypoints": [
+    {
+      "map": "Teyvat",
+      "x": -913.51,
+      "y": 2232.67
+    }
+  ],
+  "talkTo": "Katheryne"
+}

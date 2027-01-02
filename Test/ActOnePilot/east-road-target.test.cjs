@@ -924,3 +924,58 @@ test('keep the guard in view beside Kaeya as he walks', async () => {
     assert.equal(await firstStep({onHill:false}),'turn 165');
     assert.equal(await firstStep({canStrafe:false}),'turn 165');
 });
+
+
+test('wait for both views of the rock face to agree on a blank quest tracker', async () => {
+    const session = 'torch-on-the-slope';
+    const view = (n,x,width) => ({
+        session, frameId:n, timestamp:n*700,
+        map:{map:'Teyvat',x:-1318.42,y:2092.83,cameraAngle:16},
+        ocr:[{x:1212,y:507,height:44,text:'Radish'}],
+        hud:{
+            objectiveChanged:false, objectives:n === 11 ? ['一烟'] : [],
+            world:true, groundControls:true, health:{current:3946,max:4015},
+            enemyBars:[{x,y:371.5,width,height:5,rectangularity:.96}],
+            captureStamp:{source:'game-capture-start',session,frameId:n,capturedAt:n*700-275}
+        }
+    });
+
+    async function check(edit = () => {}) {
+        const a = view(11,812.5,81), b = view(12,782,66);
+        const reacquisition = {remaining:2,frames:[]};
+        let t = a.timestamp, looks = 0;
+        const api = {
+            reacquisition, pack:true, deadline:t + 3000, now:() => t,
+            checkStop(){}, sleep:async() => {}, emptyField:() => false,
+            fieldReady:o => native.field(o,t,session,() => true,true),
+            eligible:o => native.encounter(o,t,session,() => true,false,true),
+            async observe() {
+                assert.equal(++looks,1);
+                t = b.timestamp;
+                return b;
+            }
+        };
+        edit(a,b,api);
+        const result = await native.reacquireFieldTarget(a, api);
+        if (result === a) return false;
+        assert.equal(result,b);
+        assert.equal(reacquisition.frames[0].confirmedBlankTracker,true);
+        return true;
+    }
+
+    assert.equal(await check(),true);
+    const quest = {x:218,y:242,height:40,text:'Talk to Amber'};
+    assert.equal(await check(a => a.ocr.push(quest)),false);
+    assert.equal(await check(a => a.hud.objectives = ['Talk to Amber']),false);
+    assert.equal(await check(a => a.hud.objectiveChanged = true),false);
+    assert.equal(await check((a,b,api) => api.reacquisition.remaining = 0),false);
+
+    for (const change of [
+        b => b.hud.objectives = ['一烟'],
+        b => b.ocr.push(quest),
+        b => b.hud.enemyBars[0].x = 960,
+        b => b.hud.health.current--,
+        b => b.map.y++,
+        b => b.hud.captureStamp.capturedAt = 0
+    ]) await assert.rejects(check((a,b) => change(b)), /confirm/);
+});

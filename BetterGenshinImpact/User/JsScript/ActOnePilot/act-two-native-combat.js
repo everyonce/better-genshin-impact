@@ -66,8 +66,7 @@
 
   // On the torch road he recoiled several units past his barrels
   // on a hit. As at the hut, his level label stayed above him.
-  if (!atHillCamp(o.map) && !(b.levelBadge === mark &&
-      Math.hypot(o.map.x+1305, o.map.y-2109) <= 24)) return false;
+  if (!atHillCamp(o.map) && !(b.levelBadge === mark && byTorchRoad(o.map))) return false;
 
   if (b.levelBadge === mark) {
    // Most distant enemies have five-pixel bars or smaller.
@@ -669,19 +668,49 @@
    Math.abs((a.cameraAngle-b.cameraAngle+540)%360-180)<=10?targets[0]:null;
  }
  // The request shares two passive captures across all approach/rotation phases.
+
+ // Include the slope the shooter retreats up when injured.
+ function byTorchRoad(p) {
+  return p?.map === 'Teyvat' && Number.isFinite(p.x) && Number.isFinite(p.y) &&
+   Math.hypot(p.x + 1305, p.y - 2109) <= 24;
+ }
+
+ // On the torch road the cliff showed up as two Chinese
+ // characters in the objective crop. There was no text in
+ // the full image. Give it the same keys-up relook as a
+ // missing enemy. Never attack on that disputed image.
+ function enemyByDisputedTracker(view, api) {
+  const h = view?.hud;
+  if (h?.objectiveChanged !== false || h.objectives?.length !== 1 ||
+      typeof h.objectives[0] !== 'string' || !/^\p{Script=Han}{1,2}$/u.test(h.objectives[0].trim()) ||
+      !(atHillCamp(view.map) || byTorchRoad(view.map)) || !view.ocr?.length || h.enemyBars?.length !== 1 ||
+      !Number.isFinite(fieldTime(view)) || !api.fieldReady?.(view)) return null;
+
+  return blankTrackerInFullImage(view.ocr) ? targets(view)[0] : null;
+ }
+
+ // Check the same area as the objective crop in bgi.js.
+ function blankTrackerInFullImage(rows) {
+  return Array.isArray(rows) && rows.length > 0 && rows.every(r =>
+   Number.isFinite(r?.x) && Number.isFinite(r.y) && r.height > 0 && Number.isFinite(r.height) &&
+   (r.x >= 700 || r.y >= 315 || r.y + r.height < 230));
+ }
+
  async function reacquireFieldTarget(current,api,afterSwing=false){
   if(!api.pack||!api.reacquisition)return current;
   // At the fence a warning can appear just before the last club wielder
   // enters the frame. Give him time to come into view with all keys up.
   const fence=api.guardsAtFence?.(current);
   const warning=fence?.warning;
-  if(!warning&&(api.eligible(current)||!api.emptyField(current)))return current;
+  if(!warning && api.eligible(current)) return current;
+  const disputed = !warning && enemyByDisputedTracker(current, api);
+  if(!warning && !disputed && !api.emptyField(current)) return current;
   const anchor=current,failed='Stationary field reacquisition changed source, pose or deadline';
   let pending=null;
   while(api.reacquisition.remaining>0){
    api.checkStop();
    if(api.now()+150>=api.deadline){
-    if(warning||pending)throw Error('No time to confirm the nearby melee target');
+    if(warning||pending||disputed)throw Error('No time to confirm the nearby melee target');
     return current;
    }
    const before=current,startedAt=api.now();api.reacquisition.remaining--;
@@ -697,6 +726,21 @@
       !sameFieldPose(current,anchor)||!api.eligible(current)||
       !(current.hud.captureStamp.capturedAt>before.hud.captureStamp.capturedAt)||
       !(current.hud.captureStamp.capturedAt>=startedAt)))throw Error(failed);
+   if (disputed) {
+    const [enemy] = targets(current);
+    const h = current.hud;
+    if (!enemy || h.enemyBars.length !== 1 || nowAtFence?.warning || !api.eligible(current) ||
+        !api.fieldReady(current) || current.frameId !== before.frameId + 1 ||
+        !(fieldTime(current) > fieldTime(before) && fieldTime(current) >= startedAt) ||
+        h.objectiveChanged !== false || !Array.isArray(h.objectives) || h.objectives.length !== 0 ||
+        !blankTrackerInFullImage(current.ocr) || !sameFieldPose(current,anchor) ||
+        h.health.max !== anchor.hud.health.max || h.health.current !== anchor.hud.health.current ||
+        Math.abs(angleDiff(bearing(anchor,disputed),bearing(current,enemy))) > 4 ||
+        Math.abs(enemy.y - disputed.y) > 16 || Math.abs(enemy.width - disputed.width) > 20)
+     throw Error('Could not confirm the same enemy and a blank quest tracker');
+    api.reacquisition.frames[api.reacquisition.frames.length-1].confirmedBlankTracker = true;
+    return current;
+   }
    const melee=afterSwing&&contactAfterSwing(api,anchor,current);
    if(pending){
     if(!melee||!sameFieldPose(current,before)||Math.hypot(melee.x-pending.x,melee.y-pending.y)>38||

@@ -234,6 +234,8 @@ Local screenshots include the game UID. Keep them out of Git. The supervisor pre
 
 A longer pause can occur if the command store reaches 3,000 files. Continuous patrols now aim to make room for 50 more commands per visit to inventory, rounding up to whole retired sessions. BetterGI verifies independent copies before moving the original records. The byte limit can require a larger archive. The route’s `receiptMaintenance` entry gives the actual number archived.
 
+If screenshots get slower over a long run, look for `captureMaintenance` in `worker-result.json`. Before each Windows departure the idle launcher removes spent, empty session folders. The next screenshot still counts all the remaining files against the usual storage limits.
+
 ### Find recordings and reports
 
 Open the patrol’s output folder, then its numbered batch and `route.rdp`. Conversation and fight frame numbers are in `worker-result.json`. To find a failed walk, open that leg’s `progress.json`.

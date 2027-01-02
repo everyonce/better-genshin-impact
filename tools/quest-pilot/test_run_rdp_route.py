@@ -123,6 +123,78 @@ class LauncherTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    @staticmethod
+    def capture_session(root, suffix):
+        """Use main.js's naming convention. Allow a little for NTFS timestamp resolution."""
+        import time
+        stamp = int(time.time() * 1000) - 100
+        prefix = ''
+        while stamp:
+            stamp, digit = divmod(stamp, 36)
+            prefix = '0123456789abcdefghijklmnopqrstuvwxyz'[digit] + prefix
+        path = root / f'{prefix}-{suffix}'
+        path.mkdir(parents=True)
+        return path
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows directory handles')
+    def test_prune_only_empty_sessions_between_runs(self):
+        f = Fixture(self.root)
+        captures = f.pilot / 'observations'
+        spent, current, pinned, unknown, stream = (
+            self.capture_session(captures, suffix) for suffix in
+            ('spent', 'current', 'pinned', 'unknown', 'stream'))
+        picture = pinned / 'frame-0001.json'
+        picture.write_bytes(b'receipt')
+        (unknown / 'nested').mkdir()
+        personal = captures / 'my-screenshots'
+        personal.mkdir()
+        imported = captures / 'aaaaaaaa-imported'
+        imported.mkdir()
+        extra = Path(str(stream) + ':notes')
+        extra.write_bytes(b'keep this too')
+
+        f.child['scriptSession'] = current.name
+        report = f.worker()
+        self.assertEqual(report['status'], 'arrived')
+        self.assertEqual(report['captureMaintenance']['emptySessionsRemoved'], 1)
+        self.assertFalse(spent.exists())
+        self.assertEqual(picture.read_bytes(), b'receipt')
+        self.assertEqual(extra.read_bytes(), b'keep this too')
+        for directory in (current, personal, imported, unknown / 'nested'):
+            self.assertTrue(directory.is_dir())
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows directory handles')
+    def test_busy_child_skips_capture_maintenance(self):
+        f = Fixture(self.root)
+        path = self.capture_session(f.pilot / 'observations', 'protected')
+        f.child['taskRunning'] = True
+        self.assertEqual(f.worker()['status'], 'failed')
+        self.assertTrue(path.is_dir())
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows junctions')
+    def test_pruning_leaves_junctions_alone(self):
+        import _winapi
+        f = Fixture(self.root)
+        target = self.root / 'outside'
+        target.mkdir()
+        session = self.capture_session(target, 'imported')
+        captures = f.pilot / 'observations'
+        _winapi.CreateJunction(str(target), str(captures))
+        try:
+            launcher.FOLDERS.prune(f.pilot, None)
+            self.assertTrue(session.is_dir())
+        finally:
+            captures.rmdir()
+
+        captures.mkdir()
+        link = captures / session.name
+        _winapi.CreateJunction(str(session), str(link))
+        try:
+            launcher.FOLDERS.prune(f.pilot, None)
+            self.assertTrue(link.samefile(session))
+        finally:
+            link.rmdir()
+
     @contextlib.contextmanager
     def gpu_fixture(self, fixture, *, accepted=3, model='open-p2p-150M', native_ready=True, runtime=None):
         """Exercise real publication, readiness and retirement with a pinned inert Windows process."""

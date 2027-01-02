@@ -35,6 +35,7 @@ def load(name, path):
 PATHS = load('_patrol_paths', Path(__file__).with_name('patrol_paths.py'))
 FILE_PROTOCOL = load('_rdp_route_files', Path(__file__).with_name('act-one-command.py'))
 ENCOUNTERS = load('_rdp_encounters', Path(__file__).with_name('encounter_evidence.py'))
+FOLDERS = load('_capture_folders', Path(__file__).with_name('capture_folders.py'))
 
 
 def helpers():
@@ -584,6 +585,9 @@ def run_worker(config, *, control, rdp, execute=execute_route, game_probe=foregr
             not_stopped()
             sleep(.2)
         prior_session = current.get('scriptSession')
+        maintenance = FOLDERS.prune(pilot, prior_session)
+        if maintenance:
+            state['captureMaintenance'] = maintenance
         if group_path.exists():
             validate_group(read(group_path))
             state['groupReused'] = True

@@ -114,45 +114,85 @@ function actOneReadEnemyLevel(img, dispose, tracked) {
 
 // A measured pan put an enemy level in front of us. Close the gap
 // until we can hand off to ordinary field combat.
-async function actOneApproachShooter(origin, request, deadline, canTurn, api) {
+// The shooter's bar can disappear while "Lv. 9" is still visible.
+// Track the same point on his nameplate across that transition.
+function actOneShooterBar(view) {
+    const h = view?.hud, scan = h?.enemyBarObservation;
+    if (scan?.state !== 'threat' || scan.kind !== 'normal-ground-enemy-observation-v1' ||
+        scan.version !== 1 || scan.session !== view.session || scan.frameId !== view.frameId ||
+        scan.capturedAt !== h.captureStamp?.capturedAt || scan.acceptedCount !== 1 ||
+        h.enemyBarDiagnostic?.overloaded || scan.reason !== 'outdoor_bar_candidates' ||
+        h.enemyBars?.length !== 1) return null;
+
+    const {x, y, width, height, rectangularity} = h.enemyBars[0];
+    // Hand off to combat when the bar grows as we close in.
+    return [x, y, width, height, rectangularity].every(Number.isFinite) &&
+        width >= 40 && width <= 72 && height >= 3 && height <= 6 && rectangularity >= .8 &&
+        x >= 370 && x <= 1550 && y >= 240 && y <= 570 ? {x, y} : null;
+}
+
+// Search for a disappearing bar's label where the *measured* turn
+// puts it in this image. A 160 by 96 crop also works near the party list.
+function actOneShooterLabelRegion(target, yaw) {
+    const offset = ((target.heading - yaw) % 360 + 540) % 360 - 180;
+    if (!(Math.abs(offset) < 37)) return null;
+    const x = 960 + 910 * Math.tan(offset * Math.PI / 180);
+    return {asset:'enemy-level', left:Math.round(x - 80), top:Math.round(target.y - 48),
+        width:160, height:96, threshold:.78};
+}
+
+async function actOneApproachShooter(origin, request, deadline, canTurn, api, warning) {
     const result = {turns: 0, steps: 0};
     const distance = (a, b) => Math.hypot(b.map.x - a.map.x, b.map.y - a.map.y);
-    // The crosshair is at x960. "Lv." starts 19 pixels left of
-    // the center of the badge above this enemy.
-    const bearing = view => Math.atan((view.hud.shooterLevel.x + 19 - 960) / 910) * 180 / Math.PI;
-    const change = (a, b) => (b.map.cameraAngle - a.map.cameraAngle + 540) % 360 - 180;
-    function seen(view) {
+    const fromBar = Boolean(actOneShooterBar(origin));
+    const wrap = degrees => ((degrees % 360) + 540) % 360 - 180;
+
+    function sight(view) {
         const h = view.hud, level = h.shooterLevel;
-        return level && [level.x, level.y, level.score].every(Number.isFinite) &&
-            level.x >= 592 && level.x <= 1302 && level.y >= 288 && level.y <= 525 &&
-            level.score >= .78 && level.score <= 1 &&
-            !h.enemyBars?.length && ['clear', 'ambiguous'].includes(h.enemyBarObservation?.state) &&
-            !h.interact && !h.aerialBossVisible && h.health.current === origin.hud.health.current &&
-            api.atHillCamp(view.map) && distance(origin, view) <= 15;
+        if (h.interact || h.aerialBossVisible || !fromBar && h.health.current !== origin.hud.health.current ||
+            h.enemyBarDiagnostic?.overloaded || !api.atHillCamp(view.map) || distance(origin, view) > 15) return null;
+
+        let x, y;
+        if (h.enemyBars?.length) {
+            const bar = fromBar && actOneShooterBar(view);
+            if (!bar) return null;
+            x = bar.x;
+            y = bar.y - 14;
+        } else {
+            if (!level || ![level.x, level.y, level.score].every(Number.isFinite) ||
+                level.score < .78 || level.score > 1 ||
+                !['clear', 'ambiguous'].includes(h.enemyBarObservation?.state)) return null;
+            if (!fromBar && !(level.x >= 592 && level.x <= 1302 && level.y >= 288 && level.y <= 525)) return null;
+            // "Lv." starts 19 pixels left of center.
+            x = level.x + 19;
+            y = level.y + 7;
+        }
+        const offset = Math.atan((x - 960) / 910) * 180 / Math.PI;
+        return {offset, heading:view.map.cameraAngle + offset, y};
     }
-    if (!seen(origin)) return result;
+    let target = sight(origin);
+    if (!target || fromBar && !(Math.abs(wrap(warning?.heading - target.heading)) <= 10)) return result;
 
-    function seesSameLevel(before, view, started, pan) {
+    function seesSameEnemy(before, view, started, pan, next) {
         const now = api.now();
-        if (!(view?.frameId === before.frameId + 1 && api.isCurrent(view) &&
-            actOneFieldCameraPair(before, view, request, started, now,
-                pan ? 4 : 0, pan ? 35 : 4, pan ? .5 : 6, api.original) && seen(view))) return false;
+        if (!next || view.frameId !== before.frameId + 1 || !api.isCurrent(view) ||
+            !actOneFieldCameraPair(before, view, request, started, now,
+                pan ? 4 : 0, pan ? 35 : 4, pan ? .5 : 6, api.original)) return false;
 
-        const actual = change(before, view);
+        const actual = wrap(view.map.cameraAngle - before.map.cameraAngle);
         if (pan && !(pan * actual > 0 && Math.abs(actual - pan / 10) <= 4)) return false;
-        return Math.abs(bearing(before) - bearing(view) - actual) <= 3 &&
-            Math.abs(before.hud.shooterLevel.y - view.hud.shooterLevel.y) <= 48;
+        return Math.abs(wrap(target.heading - next.heading)) <= 3 && Math.abs(target.y - next.y) <= 48;
     }
 
     let before = origin, turned = 0;
     while (api.now() + 400 < deadline) {
         api.checkStop();
         const started = api.now();
-        const view = await api.observe({shooterLevel: true});
+        const view = await api.observe(fromBar ? {shooterLevel:true, shooter:target} : {shooterLevel:true});
         api.checkStop();
         api.ready();
-        const mayMove = () => seesSameLevel(before, view, started, turned) && api.now() + 850 < deadline;
-        if (!mayMove()) break;
+        const mayMove = () => seesSameEnemy(before, view, started, turned, sight(view)) && api.now() + 850 < deadline;
+        if (!view?.hud?.health || !view.map || !mayMove()) break;
 
         // Confirm the first pair while standing still. After that,
         // each stride has to bring us measurably closer.
@@ -162,7 +202,8 @@ async function actOneApproachShooter(origin, request, deadline, canTurn, api) {
         } else if (!(moved >= .5 && api.forwardProgress(before, view) >= moved * .9)) break;
         if (result.steps === 4) break;
 
-        const offset = bearing(view);
+        const next = sight(view);
+        const offset = next.offset;
         if (Math.abs(offset) > 7) {
             // Spend at most one of the remaining pans centering him.
             if (!canTurn || result.turns) break;
@@ -170,11 +211,16 @@ async function actOneApproachShooter(origin, request, deadline, canTurn, api) {
             await api.turn(view, turned, api.now());
             result.turns++;
         } else {
+            // Under fire, just center the confirmed shooter and hand off
+            // to combat. As before, never take a stride on changing HP.
+            if (view.hud.health.current !== before.hud.health.current ||
+                view.hud.health.current !== origin.hud.health.current) break;
             await api.advance(view, mayMove);
             turned = 0;
             result.steps++;
         }
         before = view;
+        target = next;
     }
     return result;
 }
@@ -1548,16 +1594,16 @@ async function actOneFaceCampEnemy(source, initial, request, api) {
             capturedAt: after?.hud?.captureStamp?.capturedAt,
             side: side, dx: result?.dx ?? dx, turns: n + 1
         };
-        if (!changed || after.hud.enemyBars?.length) break;
+        if (!changed) break;
 
-        if (approach && after.hud.shooterLevel) {
-            const moved = await actOneApproachShooter(after, request, deadline, n < 2, api);
+        if (approach && (after.hud.shooterLevel || actOneShooterBar(after))) {
+            const moved = await actOneApproachShooter(after, request, deadline, n < 2, api, warning);
             result.turns += moved.turns;
             result.steps = moved.steps;
             break;
         }
 
-        if (first.sighting) break;
+        if (first.sighting || after.hud.enemyBars?.length) break;
         var next = locate(after);
         // The projected marker isn't a compass. As the camera moved
         // 18 and 58 degrees, the same enemy's marker advanced 17 and 43
@@ -13832,7 +13878,8 @@ function createActOneAdapter(sessionId,options) {
                                 'outdoor_bar_candidates':groundEnemy.candidateCount?'unanchored_bar_shaped_components':'no_bar_shaped_components';
                             if (hints?.shooterLevel === true &&
                                 (groundEnemy.state === 'ambiguous' || groundEnemy.state === 'clear')) {
-                                hud.shooterLevel = actOneReadEnemyLevel(img, dispose);
+                                const chip = hints.shooter && actOneShooterLabelRegion(hints.shooter, pos.cameraAngle);
+                                if (!hints.shooter || chip) hud.shooterLevel = actOneReadEnemyLevel(img, dispose, chip);
                             }
                             if(groundEnemy.state==='ambiguous'&&enemyBarDiagnostic.fieldCandidates){
                                 try{

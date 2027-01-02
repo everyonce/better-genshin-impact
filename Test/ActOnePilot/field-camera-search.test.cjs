@@ -1310,3 +1310,73 @@ test('shoot a sidestepping archer across the cooking pot', async () => {
     assert.equal(await fight(64),'安柏 attack(1); 凯亚 wait(0.16)');
     assert.equal(await fight(32),'face him for melee');
 });
+
+test('follow the warning to the shooter as his health bar fades', async () => {
+    const combat = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
+    const {ctx, fresh} = harness(true, true);
+
+    async function follow(change = () => {}) {
+        let n = 7, now = 1200, steps = 0;
+        const pans = [];
+
+        function scene(i) {
+            const o = JSON.parse(JSON.stringify(fresh)), h = o.hud;
+            const yaw = i < 8 ? 247.5 : i === 8 ? 303.5 : i === 9 ? 305 : 334.5;
+            const d = steps * 1.55, r = yaw * Math.PI / 180;
+            Object.assign(o, {session, frameId:i, timestamp:now,
+                map:{map:'Teyvat', cameraAngle:yaw,
+                    x:-1487.1 - d*Math.cos(r), y:2176.7 - d*Math.sin(r)}});
+            Object.assign(h, {
+                health:{current:3700,max:4015}, enemyBars:i === 8 ? [{"x":1520,"y":299,"width":56,"height":4,"rectangularity":0.9878787878787879}]: [],
+                hostileDirectionArrow:i < 8 ? {x:1462,y:493,side:'right',kind:'single-hostile-direction-arrow'} : null,
+                shooterLevel:i < 9 ? null : {x:i === 9 ? 1445 : 941, y:296, score:.836}
+            });
+            const stamp = {session,frameId:i,capturedAt:now-80};
+            Object.assign(h.captureStamp, stamp);
+            Object.assign(h.enemyBarObservation, stamp, {
+                state:i === 8 ? 'threat' : 'clear', acceptedCount:h.enemyBars.length,
+                reason:i === 8 ? 'outdoor_bar_candidates' : 'no_bar_shaped_components'
+            });
+            change(i, h);
+            return o;
+        }
+
+        const request = {session, expectedFrameId:6, createdAt:1000, approachShooter:true};
+        await ctx.actOneFaceCampEnemy(scene(6), scene(7), request, {
+            ...combat, now:() => now, ready(){}, checkStop(){},
+            direction:() => 'right', isCurrent:() => true,
+            turn(_, dx) { pans.push(dx); now += 250; },
+            observe(hints) {
+                now += 240;
+                return scene(++n);
+            },
+            advance(_, allowed) {
+                assert.ok(allowed());
+                steps++;
+                now += 520;
+            }
+        });
+        return {pans, steps};
+    }
+
+    const followed = await follow();
+    assert.deepEqual(followed, {pans:[600, 290], steps:4});
+    const heading = 305 + Math.atan((1486.5 - 960) / 910) * 180 / Math.PI;
+    for (const [yaw, x] of [[305,1445], [334.5,941]]) {
+        const crop = ctx.actOneShooterLabelRegion({heading, y:310-14}, yaw);
+        assert.equal(crop.width * crop.height, 160*96);
+        // Entire "Lv." glyph from the next image falls inside the crop.
+        assert.ok(x >= crop.left && x + 26 <= crop.left + crop.width);
+        assert.ok(296 >= crop.top && 296 + 18 <= crop.top + crop.height);
+    }
+    for (const loseHim of [
+        (i, h) => { if (i === 8) h.enemyBarObservation.frameId--; },
+        (i, h) => { if (i === 8) h.enemyBars[0].x = 684; },
+        (i, h) => { if (i === 9) h.shooterLevel.x -= 100; }
+    ]) {
+        assert.deepEqual(await follow(loseHim), {pans:[600], steps:0});
+    }
+
+    const hurt = await follow((i,h) => { if (i >= 9) h.health.current -= 5; });
+    assert.deepEqual(hurt, {pans:[600, 290], steps:0});
+});

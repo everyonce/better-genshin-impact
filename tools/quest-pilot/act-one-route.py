@@ -2066,7 +2066,7 @@ def field_search_reward(source, expected_uid, now_ms, state, points=()):
         pos = source['map']
         tower = (pos.get('map') == 'Teyvat' and math.hypot(pos['x'] + 1183, pos['y'] - 2198) <= 11
                  and source['hud']['hostileDirectionArrow']['y'] < 500)
-        if not (tower or at_roadside_torch(pos)):
+        if not (tower or at_roadside_torch(pos) or at_hill_camp(source)):
             return None
     elif reward.get('measuredClear') is not False:
         return None
@@ -2354,14 +2354,16 @@ def field_combat_feedback(record, expected_uid, frame_at, *, retained_clear_fram
         return [r for r in source['ocr'] if 0 <= r.get('x', -1) < 650 and 300 < r.get('y', -1) < 850
                 and 'character exp' in r['text'].lower()]
 
-    def world(frame):
+    def world(frame, *, already_awarded=False):
         """Require the original capture, account and open-world scene for reward attribution."""
         o = frame_at(frame)
         h = o['hud']
         if (o['session'] != request['session'] or o['frameId'] != frame or not source_account_matches(o, expected_uid)
                 or o['map']['map'] != 'Teyvat' or h.get('world') is not True or h.get('health') is None
                 or any(h.get(k) for k in ('loading', 'unknownHud', 'journal', 'bigMap', 'auto', 'choice', 'dialogueReady'))
-                or not isinstance(h.get('objectives'), list) or any(str(v).strip() for v in h['objectives'])
+                or not isinstance(h.get('objectives'), list)
+                or not all(isinstance(v, str) for v in h['objectives'])
+                or (any(v.strip() for v in h['objectives']) and not (already_awarded and at_hill_camp(o)))
                 or o.get('fastSample') or o.get('mapPositionInherited')):
             raise ValueError('Combat reward capture does not match the field.')
         return o
@@ -2421,7 +2423,10 @@ def field_combat_feedback(record, expected_uid, frame_at, *, retained_clear_fram
             inspected = (after,result['afterFrameId'],end) if leaving else (after,retained_clear_frame)
         final_frames = {}
         for frame in inspected:
-            source = world(frame)
+            # A later tracker message doesn't undo an EXP award at the
+            # hut. Still check that field through to the inventory pause.
+            already_awarded = evidence is not None and not archer and at_hill_camp(initial)
+            source = world(frame, already_awarded=already_awarded)
             if leaving and frame in (after, result['afterFrameId'], end):
                 final_frames[frame] = source
             stamp = source['hud']['captureStamp']
@@ -2443,7 +2448,9 @@ def field_combat_feedback(record, expected_uid, frame_at, *, retained_clear_fram
             phase, _ = route_phase(source, expected_uid, [EXPLORATION_OBJECTIVE], allow_dialogue=False,
                                    journal_resume=False, now_ms=when)
             evidence['clearFrameId' if leaving else 'pauseSourceFrameId'] = end
-            evidence['measuredClear'] = phase == 'navigation'
+            # Any text there still prevents skipping the next field check.
+            tracker = source['hud']['objectives']
+            evidence['measuredClear'] = phase == 'navigation' and not any(v.strip() for v in tracker)
             if leaving or retained_clear_frame is not None:
                 if evidence['rewardFrameId'] != after or math.hypot(source['map']['x']-initial['map']['x'],source['map']['y']-initial['map']['y']) > 1.25:
                     return None

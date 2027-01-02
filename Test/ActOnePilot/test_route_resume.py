@@ -1963,6 +1963,32 @@ class SupervisedRouteControllerTests(unittest.TestCase):
         self.assertEqual(resume['navigationId'], report['checkpointFromFailedRequest'])
         self.assertEqual(resume['rewardFrameId'], 23)
 
+    def test_keep_hut_exp_earned_before_a_tracker_message(self):
+        record, frames = self.combat_reward_frames()
+        for source in frames.values():
+            source['map'].update(x=-1479.46, y=2202.54)
+            source['hud']['health'].update(current=4015, max=4015)
+
+        def feedback():
+            return route_tool.field_combat_feedback(record, '693306810', frames.__getitem__)
+
+        end = frames[24]
+        frames[20]['ocr'].append(dict(text='Character EXP  10', x=153, y=544))
+        tracker = ['A new quest']
+        end['hud']['objectives'] = tracker
+        result = feedback()
+        self.assertEqual(result['rewardFrameId'], 20)
+        self.assertFalse(result['measuredClear'])
+
+        frames[20]['hud']['objectives'] = tracker
+        self.assertIsNone(feedback())
+        frames[20]['hud']['objectives'] = []
+        end['map']['x'] += 200
+        self.assertIsNone(feedback())
+        end['map']['x'] -= 200
+        end['hud']['captureStamp']['session'] = 'old-session'
+        self.assertIsNone(feedback())
+
     def test_only_a_fresh_elevated_camp_warning_can_follow_a_clear_melee_reward(self):
         scene = controller_scene(objective='')
         scene.update(frameId=107, timestamp=12000)
@@ -1981,6 +2007,10 @@ class SupervisedRouteControllerTests(unittest.TestCase):
             return route_tool.field_search_reward(scene, scene['ocr'][0]['text'].split()[-1], now, state)
         self.assertEqual(search(),reward)
         self.assertIsNone(search(15000))
+        scene['map'].update(x=-1479.46, y=2202.54)
+        h['health'].update(current=3957, max=4015)
+        self.assertEqual(search(),reward)
+        scene['map'].update(x=-1178.78, y=2192.65)
         scene['map']['x'] += 20
         self.assertIsNone(search())
         scene['map']['x'] -= 20

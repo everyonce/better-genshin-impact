@@ -1876,6 +1876,89 @@ function actOneExplorationEntryThreat(request,current) {
     return {status:'stopped',reason:measured?'Enemy observed during exploration':'Ground enemy scan did not establish clear ground',
         nextWaypointIndex:0,movements:0,turns:0,fieldFrameId:current.frameId,questComplete:false};
 }
+
+// The gold embroidery in Katheryne's banner can light up the
+// red mask, especially with the camera pointing straight down.
+// Check the whole strip at once. It has to account for every
+// unresolved fragment.
+function actOneIdentifyGuildBanner(pos, rows, parts, colorsIn) {
+    if (!parts?.length || pos?.map !== 'Teyvat' ||
+        !(Math.hypot(pos.x+913.51, pos.y-2232.67) <= 4) ||
+        rows?.filter(r => r.text === 'Katheryne' && Math.abs(r.x-1212) < 14 &&
+            Math.abs(r.y-517) < 14).length !== 1) return null;
+
+    let x = 1920, y = 1080, right = 0, bottom = 0;
+    for (const p of parts) {
+        if (!(p?.rectangularity <= .65 && p.rectangularity >= 0 && p.width >= 1 && p.height >= 1) ||
+            actOneOutdoorEnemyBarCandidate(p,rows)) return null;
+
+        x = Math.min(x, p.x - p.width/2);
+        y = Math.min(y, p.y - p.height/2);
+        right = Math.max(right, p.x + p.width/2);
+        bottom = Math.max(bottom, p.y + p.height/2);
+    }
+    const width = right-x, height = bottom-y;
+    if (![x,y,width,height].every(Number.isInteger) || width > 200 || height > 85 ||
+        x < 45 || right > 1920-85 || y < 45 || bottom > 1080-55) return null;
+
+    const {hem, stitch} = colorsIn(x,y,width,height) ?? {};
+    if (!hem || !stitch) return null;
+    const at = (x,line) => line.y + line.slope * (x-line.x);
+    const separation = at(stitch.x,hem) - stitch.y;
+    const slope = line => Math.abs(line.slope);
+    if (!(hem.count >= 150 && stitch.count >= 400 &&
+        slope(hem) >= .07 && slope(hem) <= .6 && slope(stitch) >= .15 &&
+        hem.slope * stitch.slope > 0 && Math.abs(hem.slope - stitch.slope) < .25 &&
+        separation >= 15 && separation <= 45)) return null;
+
+    return parts.every(p => {
+        const below = at(p.x,hem) - p.y;
+        return below >= 8 && below <= 50 && Math.abs(at(p.x,stitch)-p.y) <= 20;
+    }) ? {hem,stitch} : null;
+}
+
+// Measure the two slanted lines in one crop. A core pixel
+// in the enemy or warning color keeps the scene unresolved.
+function actOneReadBanner(img, cv, dispose, x, y, width, height) {
+    const temp = [];
+    const keep = m => { temp.push(m); return m; };
+    const mask = (image, a, b) => keep(image.inRange(new cv.Scalar(...a), new cv.Scalar(...b)));
+    const left = x-45, top = y-45;
+
+    function stripe(pixels) {
+        const {m00:n, m10:xs, m01:ys, mu20:x2, mu02:y2, mu11:xy} = pixels.moments(true);
+        const slope = xy/x2;
+        // Long edge with little variation around the line.
+        if (!(n > 0 && x2/n >= 18*18 && (y2-slope*xy)/n <= 12*12)) return null;
+        return {x:left + xs/n, y:top + ys/n, slope, count:n};
+    }
+
+    try {
+        const tile = keep(img.deriveCrop(left, top, width+130, height+100)).srcMat;
+        const bar = keep(tile.subMat(new cv.Rect(45,45,width,height)));
+        for (const [mat,a,b] of [
+            [bar,[75,75,230],[100,110,255]],  // Redder than the embroidery.
+            [bar,[75,75,248],[110,110,255]],  // Brighter than the embroidery.
+            [tile,[80,75,248],[100,103,255]]  // Include the margin around a warning.
+        ]) {
+            if (cv.Cv2.countNonZero(mask(mat,a,b)) !== 0) return null;
+        }
+
+        const stitch = stripe(mask(tile,[80,128,228],[142,214,255]));
+        if (!stitch) return null;
+
+        const plum = mask(tile,[55,0,44],[135,74,132]);
+        const channels = tile.split();
+        for (let i = 0; i < (channels.length ?? channels.Length); ++i) keep(channels[i]);
+        const blue = keep(new cv.Mat());
+        cv.Cv2.subtract(channels[0], channels[1], blue);
+        cv.Cv2.bitwiseAnd(mask(blue,[19],[255]), plum, plum);
+        return {hem:stripe(plum),stitch};
+    } finally {
+        temp.reverse().forEach(dispose);
+    }
+}
+
 // Along the guild street, tiny petals and broad awnings share the orange edge of the
 // bar detector's red range. Compare green and blue at each pixel across a single crop.
 function actOneGuildMaterial(img,position,bar,dispose,budget){
@@ -14694,10 +14777,21 @@ function createActOneAdapter(sessionId,options) {
                                         }
                                     }
                                     // Collect extra evidence only at the desk. Other scenes pay no
-                                    // additional image cost. Preserve the candidate in the scan.
+                                    // additional image cost. Keep any unresolved candidate.
                                     if(!hud.hostileDirectionArrow&&pos.map==='Teyvat'&&
                                        Math.hypot(pos.x+913.51,pos.y-2232.67)<=2&&parts.length<=64){
-                                        enemyBarDiagnostic.fieldCandidates=parts.map(function(c){
+                                        const banner = actOneIdentifyGuildBanner(pos, rows, parts, (...roi) =>
+                                            actOneReadBanner(img, OpenCvSharp.OpenCvSharp, dispose, ...roi));
+                                        // With several fragments the single-arrow
+                                        // check above may not have run on this part.
+                                        if (banner && !parts.some(c =>
+                                            actOneWarningBounds(c) && readHostileDirection(img,c))) {
+                                            enemyBarDiagnostic.guildBanner = banner;
+                                            enemyBarDiagnostic.fieldCandidates = [];
+                                            groundEnemy.candidateCount = 0;
+                                            groundEnemy.state = 'clear';
+                                            groundEnemy.reason = 'no_bar_shaped_components';
+                                        } else enemyBarDiagnostic.fieldCandidates = parts.map(function(c){
                                             var window=actOneGuildRoofWindow(img,c,dispose);
                                             if(!window)return c;
                                             return Object.assign({},c,{guildRoof:Object.assign({

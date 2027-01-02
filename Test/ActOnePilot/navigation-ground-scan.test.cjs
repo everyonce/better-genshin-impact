@@ -2608,3 +2608,47 @@ test('use the sunset to choose a better camera angle', async () => {
     assert.equal(threat.pitches.length, 1);
     assert.equal(threat.keys.length, 1);
 });
+
+
+test('Katheryne’s embroidered banner accounts for every red fragment', () => {
+    const fs = require('node:fs'), vm = require('node:vm'), game = {};
+    const path = require.resolve('../../BetterGenshinImpact/User/JsScript/ActOnePilot/bgi.js');
+    vm.runInNewContext(fs.readFileSync(path,'utf8'),game);
+    const rows = [{text:'Katheryne',x:1212,y:517}];
+    const pose = {x:-914.26,y:2232.97,map:'Teyvat'};
+    const parts = [
+        [422,506,14,8,0.19],
+        [395.5,510,7,6,0.25],
+        [376,524,4,4,0.11],
+        [373,533.5,4,3,0.58],
+        [415.5,518.5,5,3,0],
+        [409.5,515.5,5,3,0],
+        [416.5,508.5,3,3,0]
+    ].map(([x,y,width,height,rectangularity]) => ({x,y,width,height,rectangularity}));
+    const hem = {x:432,y:542,slope:-.10,count:5308}, stitch = {x:409,y:508,slope:-.23,count:634};
+    const reads = [];
+    const scan = (...roi) => {
+        reads.push(roi);
+        return {hem, stitch};
+    };
+    const check = (read = scan, extra = []) =>
+        game.actOneIdentifyGuildBanner(pose,rows,parts.concat(extra),read);
+
+    assert.equal(check()?.hem,hem);
+    assert.equal(check(() => null),null);
+    for (const change of [{count:11}, {slope:.17}, {y:544}])
+        assert.equal(check(() => ({hem, stitch:{...stitch,...change}})),null);
+
+    // Don't misidentify a bar over the banner, or throw
+    // away a little red warning elsewhere on the screen.
+    for (const edit of [{rectangularity:.92},{x:1400}])
+        assert.equal(check(scan,{...parts[0],...edit}),null);
+
+    rows.push(rows[0]);
+    assert.equal(check(),null);
+    rows.pop();
+    pose.x += 60;
+    assert.equal(check(),null);
+    // Just one crop in the ambiguous view. Nothing on the road.
+    assert.deepEqual(reads,[[371,502,58,33]]);
+});

@@ -202,6 +202,11 @@
  // the camera even though nothing stands between the characters.
  // Take this shot while the archer is visible off to one side.
  function bowRangeByTorch(view) {
+  // Range matters for normal attacks. At the end of a combo
+  // Amber also steps back several units. She missed from the
+  // road and his bar got farther away with each volley.
+  // Walk up to the barrels at the foot of his hill.
+  if (!nearTorchSlope(view?.map)) return false;
   const bars = view?.hud?.enemyBars;
   if (bars?.length !== 1 || view.hud.health?.max !== 4015 || !byTorchRoad(view.map)) return false;
 
@@ -209,6 +214,13 @@
   return b?.height >= 3 && b.height <= 7 && b.width >= 32 && b.width <= 104 &&
    b.rectangularity >= .8 && b.rectangularity <= 1.05 &&
    Math.hypot((b.x-960)/620, (b.y-500)/220) <= 1 && amberInSecondSlot(view);
+ }
+
+ // Amber's first damaging attack here was fired at
+ // (-1316.2, 2092.1), within four units of the barrels. Bearings from the road
+ // and the hill converged around (-1318.6, 2092.9).
+ function nearTorchSlope(p) {
+  return byTorchRoad(p) && Math.hypot(p.x+1318.6,p.y-2092.9) <= 7;
  }
 
  function amberInSecondSlot(view) {
@@ -235,6 +247,7 @@
  function canUseBow(view) {
   const [bar, another] = view?.hud?.enemyBars ?? [];
   if (!bar || another || view.hud.health?.max !== 4015) return false;
+  if (byTorchRoad(view.map) && !nearTorchSlope(view.map)) return false;
   if (labeledTorchTarget(view,bar) && bowRangeByTorch(view)) return true;
   if (loneDendroTarget(view, bar)) {
    // With an empty Burst, let Kaeya approach and fight in melee.

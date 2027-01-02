@@ -1037,6 +1037,15 @@ test('Amber takes the clear shot uphill at the torch-road archer', async () => {
         a.hud.amberFit = false;
     })).pans.length,2);
 
+    // This was a clear view of him with no lock at this
+    // range. After three volleys his health was still full.
+    const onRoad = labeled(view(8,48,target));
+    Object.assign(onRoad.map,{x:-1300.18,y:2102.93});
+    assert.equal(native.bowRangeByTorch(onRoad),false);
+    assert.equal(native.canUseBow(onRoad),false);
+    Object.assign(onRoad.map,{x:-1313.2,y:2094.32});
+    assert.equal(native.canUseBow(onRoad),true);
+
     found.hud.enemyBars[0].nameplate.frameId++;
     assert.equal(native.canUseBow(found),false);
     await assert.rejects(pursue((a,b) => b.map.y += 2),/changed during approach/);

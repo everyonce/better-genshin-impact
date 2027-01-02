@@ -1628,3 +1628,19 @@ test('track the Dendro enemy when foliage obscures the end of his bar', () => {
     red--;
     assert.equal(visible(part), null);
 });
+
+test('follow a jumping slime through Kaeya', () => {
+    const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
+    const bar = {
+        x:999.5, y:137.5, width:217, height:17, rectangularity:.922,
+        dither:{repeat:.0049, opposite:.343, painted:.189, solid:1}
+    };
+    const captureStamp = {session, frameId:48, capturedAt:1500, source:'game-capture-start'};
+    Object.assign(bar.dither, captureStamp);
+    const scene = {session, frameId:48, hud:{captureStamp, enemyBars:[bar]}};
+    assert.deepEqual(native.targets(scene), [bar]);
+    for (const changed of [{repeat:.12}, {solid:.75}, {frameId:45}]) {
+        scene.hud.enemyBars = [{...bar, dither:{...bar.dither, ...changed}}];
+        assert.deepEqual(native.targets(scene), []);
+    }
+});

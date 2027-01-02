@@ -28,3 +28,18 @@ On the R112 runtime we measured a median of 3 ms for this check, including one 5
 Kaeya saw the same Dendro symbol from a few steps farther back. He turned toward it and could still see the symbol, but he wouldn't approach. The red detector expected a rectangular health bar. Leaves hid enough pixels on the top and bottom rows that it rejected the shape.
 
 There's still a rectangle in the middle. On all four views after the turn, three rows of solid red were visible through the leaves. Given that part of the bar, the symbol matched at 0.76 to 0.77. Kaeya can now use this shorter segment if all three rows are intact and the Dendro symbol appears above them on the same image. When he already sees the whole bar, he can skip this check.
+
+## Seeing him through Kaeya
+
+Coming back down the ledge we saw him through Kaeya's translucent head. It's a green slime. He jumped. Here is what we saw in five consecutive images.
+
+| Frame | View | Health bar |
+|---|---|---|
+| 44 | Slime to the right, approaching | Intact, 146 × 11 px |
+| 45 | In front of Kaeya | 39 detected fragments across 151 × 11 px |
+| 46–47 | Below the screen | None |
+| 48 | Jumped up in front of the camera | 70 detected fragments across 217 × 17 px |
+
+The red dots showed the pattern Genshin uses to draw a transparent character. It repeated almost exactly every 20 pixels. Halfway along each repeat the gaps and painted pixels switched places. This is how BetterGI can test whether the dots all belong to one bar. Join them in a 7 × 5 pixel neighborhood and the whole health bar should be there.
+
+In replay, BetterGI measured both bars and rejected the other 275 images across the walks. There is no extra OCR or screenshot. The extra OpenCV work runs only when we see at least 24 tiny fragments, all in the shape of a single bar. On native R112 the first call took 17 ms and the second took 4 ms. Keep checking new recordings before relying on it in other fights or at other resolutions.

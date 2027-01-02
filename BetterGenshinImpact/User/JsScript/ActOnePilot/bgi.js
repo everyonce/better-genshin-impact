@@ -1875,6 +1875,67 @@ function actOneSeesHutGuardLevel(chip, cv, dispose, model) {
     }
 }
 
+// When the camera is inside Kaeya's head, Genshin draws him in a
+// dither pattern, even across an enemy nameplate. In our RDP images
+// the pattern repeats every 20 pixels, and inverts at 10. We can
+// still measure the health bar through that pattern.
+function actOneDitheredBar(parts, mask, origin, stamp, cv, dispose) {
+    if (!stamp || parts.length < 24 || parts.length > 96) return null;
+
+    let left = 1920, above = 1080, right = 0, below = 0;
+    for (const {x, y, width, height} of parts) {
+        if (!(width >= 1 && width <= 4 && height >= 1 && height <= 4)) return null;
+        left = Math.min(left, x - width/2);
+        above = Math.min(above, y - height/2);
+        right = Math.max(right, x + width/2);
+        below = Math.max(below, y + height/2);
+    }
+
+    const w = right - left, h = below - above;
+    if (!(left >= 350 && right <= 1600 && above >= 50 && below <= 850 &&
+          w >= 100 && w <= 290 && h >= 8 && h <= 20 && w/h >= 8 && w/h <= 19)) return null;
+
+    const tmp = [];
+    function keep(mat) { tmp.push(mat); return mat; }
+    function chip(mat, ...bounds) { return keep(mat.subMat(new cv.Rect(...bounds))); }
+    function fraction(mat) { return cv.Cv2.countNonZero(mat) / (mat.cols * mat.rows); }
+
+    try {
+        // Pick up the single pixels between the original fragments too.
+        const x = left - 12, y = above - 12;
+        const dx = x - origin.x, dy = y - origin.y;
+        if (dx < 0 || dy < 0 || dx + w + 24 > mask.cols || dy + h + 24 > mask.rows) return null;
+        const tile = chip(mask, dx, dy, w + 24, h + 24);
+        const x0 = 12 + 8, width = w - 16;
+        const diff = keep(new cv.Mat());
+        function disagreement(shift) {
+            const cols = width - shift;
+            const a = chip(tile, x0, 12, cols, h);
+            const b = chip(tile, x0 + shift, 12, cols, h);
+            cv.Cv2.bitwiseXor(a, b, diff);
+            return fraction(diff);
+        }
+
+        const painted = fraction(chip(tile, x0, 12, width, h));
+        if (!(painted >= .14 && painted <= .25)) return null;
+        const repeat = disagreement(20), opposite = disagreement(10);
+        if (!(repeat < .015 && opposite > .28)) return null;
+
+        // Is there a health bar there? Join the dots and check its shape.
+        const kernel = keep(cv.Cv2.getStructuringElement(cv.MorphShapes.Rect, new cv.Size(7,5)));
+        const bar = keep(tile.morphologyEx(cv.MorphTypes.Close, kernel,
+            new cv.Point(-1,-1), 1, cv.BorderTypes.Constant, new cv.Scalar(0)));
+        const solid = fraction(chip(bar, x0, 14, width, h - 4));
+        const filled = fraction(chip(bar, 12, 12, w, h));
+        if (!(solid >= .99 && filled >= .8 && filled <= 1)) return null;
+
+        return {x:left + w/2, y:above + h/2, width:w, height:h, rectangularity:filled,
+            dither:{...stamp, repeat, opposite, painted, solid}};
+    } finally {
+        tmp.reverse().forEach(dispose);
+    }
+}
+
 // The middle three rows of the bar can still be solid when
 // the leaves hide part of the top or bottom row.
 function actOneVisibleBarInLeaves(img, cv, dispose, tip) {
@@ -6821,6 +6882,18 @@ function createActOneAdapter(sessionId,options) {
             }
             candidates.sort(function(a,b){return b.height-a.height;});
             enemyBarDiagnostic.candidates=candidates.length;
+            // Check for one bar seen through the avatar before applying the
+            // field-component limit. Each dot must belong to this same bar.
+            // The image-wide contour/red-pixel overload checks still take precedence.
+            if (candidates.length >= 24 && level === 'any' &&
+                (groundObservation || request?.step === 'actTwoFieldCombat')) {
+                const bar = actOneDitheredBar(candidates, mask, {x:left, y:top}, stamp, OpenCvSharp.OpenCvSharp, dispose);
+                if (bar) {
+                    enemyBarDiagnostic.rawCandidates = candidates;
+                    enemyBarDiagnostic.fieldCandidates = [bar];
+                    return [bar];
+                }
+            }
             if(groundObservation===true){
                 // Retain rejected bar-shaped components too: failed level OCR is not clear ground.
                 enemyBarDiagnostic.rawCandidates=candidates.slice(0,64);

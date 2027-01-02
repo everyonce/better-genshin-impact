@@ -92,6 +92,17 @@
       b.rectangularity >= .90 && Math.abs(a.x - (b.x - b.width/2 + 31)) <= 3 &&
       b.y - a.y >= 22 && b.y - a.y <= 28;
  }
+ // A slime jumping right in front of Kaeya puts its bar above
+ // the usual field of view. He may still see it through his avatar.
+ function barThroughKaeya(view, b) {
+  const d = b.dither;
+  return !!d && d.source === 'game-capture-start' && d.session === view.session &&
+   d.frameId === view.frameId && Number.isInteger(d.capturedAt) &&
+   d.capturedAt === view.hud.captureStamp?.capturedAt &&
+   d.solid >= .99 && d.repeat >= 0 && d.repeat < .015 && d.opposite > .28 &&
+   d.painted >= .14 && d.painted <= .25 && b.width >= 100 && b.height >= 8;
+ }
+
  function targets(o){
   // Exact level OCR is deliberately unnecessary. Require a substantial,
   // rectangular enemy health segment in the central combat view instead.
@@ -99,7 +110,7 @@
   const ambush=o&&thirdCamp(o.map)&&ambushObjective(o.hud&&o.hud.objectives);
   return (o?.hud?.enemyBars || []).filter(b => {
    if (![b.x,b.y,b.width,b.height,b.rectangularity].every(Number.isFinite) ||
-       b.x - b.width/2 < 0 || b.x + b.width/2 > 1920 || b.y < (ambush ? 30 : 200) || b.y > (ambush ? 900 : 850) ||
+       b.x - b.width/2 < 0 || b.x + b.width/2 > 1920 || b.y < (ambush ? 30 : barThroughKaeya(o,b) ? 50 : 200) || b.y > (ambush ? 900 : 850) ||
        b.height < 3 || b.height > 20 || b.rectangularity > 1.05) return false;
 
    const central = b.x >= 350 && b.x <= 1600;

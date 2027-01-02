@@ -1883,9 +1883,12 @@ def field_camera_direction(source):
 
     mark = hud.get('hillCameraWarning')
     parts = (hud.get('enemyBarDiagnostic') or {}).get('fieldCandidates')
+    stamp = hud.get('captureStamp') or {}
     if (hud.get('hostileDirectionArrow') or not isinstance(mark, dict)
-            or any(source.get(k) is None or source[k] != mark.get(k)
-                   for k in ('session', 'frameId', 'capturedAt'))
+            or stamp.get('source') != 'game-capture-start' or type(stamp.get('capturedAt')) is not int
+            or mark.get('capturedAt') != stamp['capturedAt']
+            or any(source.get(k) is None or source[k] != mark.get(k) or source[k] != stamp.get(k)
+                   for k in ('session', 'frameId'))
             or not isinstance(parts, list) or type(count) is not int
             or count != len(parts) or count > 24 or not at_hill_camp(source)):
         return None

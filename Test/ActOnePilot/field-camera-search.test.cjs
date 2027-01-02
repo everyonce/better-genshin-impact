@@ -646,9 +646,9 @@ test('turn toward the hut archer as his arrow passes through the warning', async
     delete fresh.hud.hostileDirectionArrow;
     fresh.hud.enemyBarDiagnostic.fieldCandidates = parts;
     fresh.hud.enemyBarObservation.candidateCount = parts.length;
-    fresh.capturedAt = fresh.hud.captureStamp.capturedAt;
+    assert.equal(fresh.hud.captureStamp.source, 'game-capture-start');
     fresh.hud.hillCameraWarning = {
-        ...mark, session:fresh.session, frameId:fresh.frameId, capturedAt:fresh.capturedAt
+        ...mark, session:fresh.session, frameId:fresh.frameId, capturedAt:fresh.hud.captureStamp.capturedAt
     };
 
     const side = (o, at) => ctx.actOneCameraArrowSide(o, request, at);
@@ -667,4 +667,26 @@ test('turn toward the hut archer as his arrow passes through the warning', async
 
     fresh.hud.hillCameraWarning.frameId--;
     assert.equal(side(fresh, fresh.timestamp), null);
+});
+
+test('start a measured turn through a small burn tick in the hut clearing', async () => {
+    async function begin(x, damage) {
+        const {ctx, source, fresh, run} = harness(false, true);
+        source.map = fresh.map = {map:'Teyvat', x, y:2176, cameraAngle:237};
+        for (const [o, hp] of [[source,3834], [fresh,3834 - damage]]) {
+            Object.assign(o.hud.health, {current:hp, max:4015});
+        }
+
+        // Stop at the point where the adapter delegates the measured turn.
+        let delegated = false;
+        ctx.actOneFaceCampEnemy = async () => {
+            delegated = true;
+            return {status:'completed', turnSent:false};
+        };
+        await run();
+        return delegated;
+    }
+    assert.equal(await begin(-1487.9, 10), true);
+    assert.equal(await begin(-1487.9, 101), false);
+    assert.equal(await begin(-1300, 10), false);
 });

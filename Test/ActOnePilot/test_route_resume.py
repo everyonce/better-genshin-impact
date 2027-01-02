@@ -3404,19 +3404,23 @@ class GuardedPilotProtocolTests(unittest.TestCase):
     def test_look_through_flames_at_the_hut(self):
         tip = dict(x=1475.5, y=514, width=5, height=10)
         fire = dict(x=1489.5, y=549.5, width=105, height=29)
-        source = dict(frameId=379, session='hut', capturedAt=12345)
-        mark = dict(**source, x=1461.5, y=514, side='right')
+        source = dict(frameId=379, session='hut')
+        stamp = dict(**source, source='game-capture-start', capturedAt=12345)
+        mark = dict(**source, capturedAt=12345, x=1461.5, y=514, side='right')
         source.update(
             map=dict(map='Teyvat', x=-1487.9, y=2176),
-            hud=dict(health=dict(max=4015), hillCameraWarning=mark,
+            hud=dict(health=dict(max=4015), hillCameraWarning=mark, captureStamp=stamp,
                      enemyBarObservation=dict(candidateCount=2),
                      enemyBarDiagnostic=dict(fieldCandidates=[fire, tip])))
 
         self.assertIsNone(route_tool.field_direction_side(source))
         self.assertEqual(route_tool.field_camera_direction(source), 'right')
-        for update in (dict(map=dict(source['map'], x=0)), dict(capturedAt=12346), dict(session='other')):
+        for update in (dict(map=dict(source['map'], x=0)), dict(session='other')):
             self.assertIsNone(route_tool.field_camera_direction(dict(source, **update)))
         mark['side'] = 'left'
+        self.assertIsNone(route_tool.field_camera_direction(source))
+        mark['side'] = 'right'
+        stamp['capturedAt'] += 1
         self.assertIsNone(route_tool.field_camera_direction(source))
 
     def check_camp_capabilities(self, hill):

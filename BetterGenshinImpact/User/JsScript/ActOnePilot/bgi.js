@@ -1209,12 +1209,18 @@ function actOneCanLookForEnemy(o,request,now){
     return true;
 }
 
+// The clearing is level, with a fixed hut at one end. Both the
+// tip reader and the pan following a light hit are confined to it.
+function actOneInHillClearing(pos) {
+    return pos?.map === 'Teyvat' && Number.isFinite(pos.x) && Number.isFinite(pos.y) &&
+        Math.hypot(pos.x + 1478.27, pos.y - 2195.04) <= 35;
+}
+
 // Light from a Pyro arrow can flood the enemy scan, but leave a
 // sliver of the warning visible. This tells us where to look in *this*
 // image. Nothing here drops components from the threat scan.
 function actOneArrowTipAtHill(pos, parts) {
-    if (pos?.map !== 'Teyvat' || !(Math.hypot(pos.x + 1478.27, pos.y - 2195.04) <= 35) ||
-        !Array.isArray(parts) || parts.length > 24) return null;
+    if (!actOneInHillClearing(pos) || !Array.isArray(parts) || parts.length > 24) return null;
 
     const [tip, other] = parts.filter(p =>
         Number.isInteger(p?.width) && p.width >= 3 && p.width <= 7 &&
@@ -1251,11 +1257,13 @@ function actOneWarningThroughFire(center, shapes, vertices) {
 // still has to come into view before Kaeya can approach or attack.
 function actOneHillCameraWarning(o) {
     const h = o?.hud, mark = h?.hillCameraWarning, scan = h?.enemyBarObservation;
+    const stamp = h?.captureStamp;
     if (!mark || h.hostileDirectionArrow || scan?.state !== 'ambiguous' ||
         scan.version !== 1 || scan.kind !== 'normal-ground-enemy-observation-v1' ||
         scan.reason !== 'unanchored_bar_shaped_components' || scan.acceptedCount !== 0 ||
         mark.session !== o.session || mark.frameId !== o.frameId ||
-        !Number.isInteger(o.capturedAt) || mark.capturedAt !== o.capturedAt) return null;
+        stamp?.source !== 'game-capture-start' || stamp.session !== o.session || stamp.frameId !== o.frameId ||
+        !Number.isInteger(stamp.capturedAt) || mark.capturedAt !== stamp.capturedAt) return null;
     const parts = h.enemyBarDiagnostic?.fieldCandidates;
     const center = actOneArrowTipAtHill(o.map, parts);
     return center && center.x === mark.x && center.y === mark.y &&
@@ -6933,7 +6941,8 @@ function createActOneAdapter(sessionId,options) {
                source.timestamp>=initial.hud.captureStamp.capturedAt||
                source.hud.health.max!==initial.hud.health.max||Math.hypot(source.map.x-initial.map.x,source.map.y-initial.map.y)>(hut?4:2))
                 return {status:'completed',turnSent:false};
-            if (hut || actOneHillCameraWarning(initial)) {
+            const clearing = actOneInHillClearing(source.map) && actOneInHillClearing(initial.map);
+            if (hut || clearing) {
                 // A light hit can turn the camera and move Kaeya between
                 // these views. Recompute from his actual position.
                 const damage = source.hud.health.current - initial.hud.health.current;
@@ -6959,7 +6968,7 @@ function createActOneAdapter(sessionId,options) {
             var search = await followCampWarning(source, initial, observe,
                 (view, at) => direction(view, request, at),
                 {type: 'fieldEntryDirectionTurn', waypoint: hut});
-            if (search || hut || actOneHillCameraWarning(source) || actOneHillCameraWarning(initial)) return search ?? {status:'completed', turnSent:false};
+            if (search || hut || clearing) return search ?? {status:'completed', turnSent:false};
             var dx=actOneFieldDirectionPixels(source,initial,side),started=Date.now();
             events.push({type:'fieldEntryDirectionTurn',frameId:initial.frameId,dx:dx,startedAt:started});
             moveMouseBy(dx,0);await sleep(250);

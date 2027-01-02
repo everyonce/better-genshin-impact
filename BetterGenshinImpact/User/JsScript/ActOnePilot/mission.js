@@ -2386,10 +2386,11 @@ var ActOneMission = (function () {
     // Free overworld rewards that can't open a menu or spend currency.
     var campChests = new Set(['Common Chest','Exquisite Chest','Precious Chest','Luxurious Chest']);
     var campDrops = new Set(['Damaged Mask','Firm Arrowhead','Dead Ley Line Branch',
-        "Wanderer's Advice","Adventurer's Experience",'Enhancement Ore','Fine Enhancement Ore']);
+        "Wanderer's Advice",'Teachings of Freedom',"Adventurer's Tail Feather",
+        "Adventurer's Experience",'Enhancement Ore','Fine Enhancement Ore']);
 
     function selectedLoot(frame) {
-        var key, row;
+        var key;
         var rows = frame.ocr || [];
         for (var r of rows) {
             if (r.text.trim() !== 'F' || !(r.x >= 1080 && r.x <= 1170 && r.y >= 400 && r.y <= 720)) continue;
@@ -2398,14 +2399,23 @@ var ActOneMission = (function () {
         }
         if (!key) return null;
 
-        for (var item of rows) {
-            if (!(item.x >= 1150 && item.x <= 1550 &&
-                    Math.abs(item.y + item.height/2 - (key.y + key.height/2)) < 20)) continue;
-            if (row) return null;
-            row = item;
+        // Long names such as "Teachings of Freedom" wrap at
+        // the center of the selected prompt. Ignore tiny glyphs
+        // in the item icon (e.g., the count on a stack of books).
+        const centerY = r => r.y + r.height/2;
+        const lines = rows.filter(r =>
+            r.x >= 1150 && r.x <= 1550 && Math.abs(centerY(r) - centerY(key)) < 32 &&
+            !(r.x < 1210 && r.x + r.width < 1230 && r.width <= 30));
+        if (lines.length !== 1 && lines.length !== 2) return null;
+        if (lines.length === 1 && Math.abs(centerY(lines[0]) - centerY(key)) >= 20) return null;
+        if (lines.length === 2) {
+            lines.sort((a,b) => a.y - b.y);
+            const [a,b] = lines;
+            if (Math.abs(a.x - b.x) > 16 || centerY(b) - centerY(a) < 18 ||
+                centerY(b) - centerY(a) > 40 || centerY(a) >= centerY(key) || centerY(b) <= centerY(key))
+                return null;
         }
-        if (!row) return null;
-        var name = row.text.trim().replace(/\u2019/g, "'");
+        const name = lines.map(line => line.text.trim()).join(' ').replace(/\u2019/g, "'");
         return campChests.has(name) || campDrops.has(name) ? name : null;
     }
 

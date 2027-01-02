@@ -2347,3 +2347,37 @@ test('take the first step on a walk as long as the pilot supports', async () => 
         assert.deepEqual(refused.moves,[]);
     }
 });
+
+test('read the selected item from the stack that fell out of the hut chest', async () => {
+    const stack = [
+        {"text":"F","x":1093,"y":445,"width":50,"height":42},
+        {"text":"Teachings of","x":1221,"y":439,"width":168,"height":29},
+        {"text":"5","x":1192,"y":463,"width":11,"height":12},
+        {"text":"Freedom","x":1215,"y":462,"width":125,"height":36},
+        {"text":"Adventurer's Tail","x":1220,"y":508,"width":227,"height":29},
+        {"text":"Feather","x":1217,"y":536,"width":107,"height":35},
+        {"text":"Adventurer's","x":1217,"y":580,"width":177,"height":31},
+        {"text":"Experience","x":1220,"y":615,"width":147,"height":23},
+    ];
+
+    for (const [y,name] of [
+        [445, 'Teachings of Freedom'],
+        [520, "Adventurer's Tail Feather"],
+        [590, "Adventurer's Experience"]
+    ]) {
+        stack[0].y = y;
+        const reward = name + ' × 1';
+        const {result, presses} = await visitLoot({prompts:stack, reward});
+        assert.equal(presses.length,1);
+        assert.equal(result.pickups[0].name, name);
+        assert.equal(result.pickups[0].reward, reward);
+    }
+
+    // Don't guess when the key appears between items, or when
+    // part of the selected label is illegible.
+    stack[0].y = 482;
+    assert.deepEqual((await visitLoot({prompts:stack})).presses,[]);
+    stack[0].y = 445;
+    stack[1].text = 'Teaching';
+    assert.deepEqual((await visitLoot({prompts:stack})).presses,[]);
+});

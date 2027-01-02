@@ -2494,6 +2494,8 @@ test('Amber can try to burn thorns when the route reaches her vantage point', as
     const top = {...foot, x:-1125.86, y:2047.59};
     let pos = top, from;
     const climb = await run(see(foot,8000),now => see(pos,now),{
+        gpuAdviserUid:lootUid, setGpuAdviserWaypoint(){}, gpuAdviserStopped(){},
+        gpuAdvisedForwardMs:()=>291,
         async burnThorns(view, observe) {
             from = view.map.x;
             pos = ledge;

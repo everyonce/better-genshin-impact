@@ -4027,7 +4027,10 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 path = [source['map'], *suffix]
                 metres = sum(math.hypot(a['x'] - b['x'], a['y'] - b['y'])
                              for a, b in zip(path, path[1:]))
-                if metres >= 95:
+                # Amber needs time to aim once he sees the thorns.
+                chest_in_sight_at_end = (route.get('burnThorns')
+                    and (suffix[-1]['x'], suffix[-1]['y']) == (-1121.26, 2047.11))
+                if metres >= 95 or chest_in_sight_at_end:
                     walk_ms = ground_limit_ms
             fields = dict(objective=value, waypoints=suffix, deadlineMs=min(walk_ms, remaining - reserve))
             if route.get('collectLoot'):

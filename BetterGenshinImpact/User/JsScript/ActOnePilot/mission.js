@@ -1833,6 +1833,7 @@ var ActOneMission = (function () {
             var triedAnotherView=false;
             var turnSource=null, lastTurnPixels=0;
             var target = request.waypoints[w];
+            const byChest = target?.x === -1121.26 && target.y === 2047.11;
             if (useAdviser) api.setGpuAdviserWaypoint(target);
             var leavingDesk = w === 0 && api.stepSideways && !request.talkTo &&
                 request.objective === 'Explore for Adventure Rank' && request.groundHandoff &&
@@ -2112,9 +2113,8 @@ var ActOneMission = (function () {
                 // From here Amber can shoot from outside the burning grass.
                 // Keep walking toward the chest as he gets onto the ledge. Short
                 // steps toward a firing position left Kaeya hanging on the rock.
-                if (exploring && request.burnThorns && pickups && !thorns &&
-                    current.hud.groundControls && target.x === -1121.26 && target.y === 2047.11 &&
-                    distance <= 5.5) {
+                if (byChest && exploring && request.burnThorns && pickups && !thorns &&
+                    current.hud.groundControls && distance <= 5.5) {
                     const aimUntil = Math.min(began + request.deadlineMs - 6500, api.now() + 25000);
                     if (aimUntil - api.now() >= 19500) {
                         const attempt = await api.burnThorns(current, observe, aimUntil,
@@ -2240,7 +2240,10 @@ var ActOneMission = (function () {
                 if(lisaUnsafe(current)) return stop(lisaUnsafeReason(current));
                 // The GPU may shorten this particular approved forward hold. Rotation, recovery and other input remain native.
                 var stream=null;
-                if (useAdviser && !measuring && stalled===0 && current.session===request.session &&
+                // An expiring 291 ms GPU pulse left him hanging on this rock.
+                // Use BetterGI's usual full step as he goes over the edge.
+                const mountingRock = byChest && Math.hypot(current.map.x+1128,current.map.y-2048.5) <= 5;
+                if (!mountingRock && useAdviser && !measuring && stalled===0 && current.session===request.session &&
                     current.hud.groundControls===true && !current.hud.climbing && !current.mapPositionInherited &&
                     !current.hud.interact && !current.hud.loading && !current.hud.unknownHud && !current.hud.swimming &&
                     !current.hud.choice && !current.hud.dialogueReady && !current.hud.tutorialStep && !current.hud.auto &&

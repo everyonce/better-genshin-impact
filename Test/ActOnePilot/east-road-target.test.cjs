@@ -560,6 +560,22 @@ test('sprint out of the wind or across a clear gap to the archer', async () => {
     const stalled = (a,b) => Object.assign(b.map, {x:a.map.x,y:a.map.y});
     assert.deepEqual(await steps(clear, used), [null,null]);
     assert.deepEqual(await steps(clear, stalled), [null,null]);
+
+    // He walked eight short steps toward this archer and was
+    // still too far away to swing. After the first pan Kaeya
+    // had an unobstructed run past the torch.
+    const torch = [
+        [295,0,4015,-1305.57,2099.26,32.5,[885.5,456,63,4,0.978]],
+        [296,973,4015,-1307.43,2098.05,32.5,[867.5,410,63,6,0.976]]
+    ];
+    assert.deepEqual(await steps(torch), [null,'approach']);
+    assert.deepEqual(await steps(torch, used), [null,null]);
+    assert.deepEqual(await steps(torch, stalled), [null,null]);
+    const another = (a,b) => b.hud.enemyBars.push({...a.hud.enemyBars[0],x:990});
+    const offPath = (a,b) => { a.map.y += 80; b.map.y += 80; };
+    for (const change of [another,offPath])
+        assert.deepEqual(await steps(torch, change), [null,null]);
+
     assert.deepEqual(await steps(stuck), [null,13]);
     assert.deepEqual(await steps(stride), [null,null]);
     for (const change of [
@@ -632,6 +648,12 @@ test('fight the caster in the clearing before going up the steps', async () => {
     assert.equal(native.fieldStrategy(view, 1), native.strategy);
 
     view.map.x -= 100;
+    assert.equal(native.fieldStrategy(view, 0), native.strategy);
+
+    // The archer retreats from Kaeya here too.
+    Object.assign(view.map,{x:-1313.24,y:2094.32});
+    assert.equal(native.fieldStrategy(view, 0), opening);
+    caster.y = 418;
     assert.equal(native.fieldStrategy(view, 0), native.strategy);
 });
 

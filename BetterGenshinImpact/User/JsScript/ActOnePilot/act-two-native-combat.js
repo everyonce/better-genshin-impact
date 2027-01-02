@@ -234,7 +234,7 @@
   const inReach = b => (b.height >= 7 || (b.height >= 6 && b.width >= 80)) &&
     Math.hypot((b.x - 960) / 360, (b.y - 610) / 120) <= 1;
 
-  return index === 0 && atHillCamp(view.map) && targets(view).some(inReach)
+  return index === 0 && inSurveyedCamp(view.map) && targets(view).some(inReach)
     ? burstOpening : strategy;
  }
  // Frostgnaw can hit a guard who's a little off to the side.
@@ -617,8 +617,10 @@
  // A one-pixel change can swap which of two enemies has the tallest
  // bar. After turning or moving, look for the one we were approaching.
  function approachedEnemy(last, view, bars, nearest) {
-  if (!last || !atHillCamp(view.map)) return null;
+  if (!last || !inSurveyedCamp(view.map)) return null;
   const before = last.view;
+  if (!atHillCamp(view.map) && (!inSurveyedCamp(before.map) ||
+      before.hud.enemyBars.length !== 1 || view.hud.enemyBars.length !== 1)) return null;
 
   const turning = last.dx !== 0;
   if (measuredStride(before, view, turning, last.strafe) === null) return null;
@@ -1009,7 +1011,7 @@
     await api.turn(dx,current);turns++;if(api.approachBudget)api.approachBudget.turns=turns;
    }else{
     let sprint = null;
-    if (atHillCamp(current.map) && api.approachBudget && !api.approachBudget.dashUsed &&
+    if (inSurveyedCamp(current.map) && api.approachBudget && !api.approachBudget.dashUsed &&
         Math.abs(bar.x - 960) <= 180) {
      if (hit && api.now() < hit.expires) {
       sprint = {...hit, reason:'dodge'};

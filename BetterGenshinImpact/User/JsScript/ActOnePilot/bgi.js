@@ -8512,8 +8512,10 @@ function createActOneAdapter(sessionId,options) {
                             function verify() {
                                 ready();
                                 var age = Date.now() - o?.hud?.captureStamp?.capturedAt;
+                                var onPath = sprint?.reason === 'approach' && !strafe
+                                    ? native.inSurveyedCamp(o.map) : native.atHillCamp(o.map);
                                 if (!actOneSameLiveCapture(o, lastObservation, request.session) ||
-                                    !native.atHillCamp(o.map) || !eligible(o) ||
+                                    !onPath || !eligible(o) ||
                                     !(age >= 0 && age <= 750))
                                     throw new Error('Lost the view of the camp before moving');
                             }

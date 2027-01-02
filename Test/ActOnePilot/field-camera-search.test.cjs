@@ -1108,3 +1108,33 @@ test('reuse a blank tracker reading during a fight at the hut', () => {
     assert.equal(disposed.length,5);
     for (hue of [22,27,30,35]) assert.equal(blank([0,205,255]),false);
 });
+
+test('keep sight of a nearly defeated guard after his targeting arrow vanishes', () => {
+    const {ctx} = harness(false, true);
+    const native = require('../../BetterGenshinImpact/User/JsScript/ActOnePilot/act-two-native-combat.js');
+    const map = {"x":-1488.490234375,"y":2191.99609375,"map":"Teyvat","cameraAngle":195};
+    const stamp = {session, source:'game-capture-start', frameId:30, capturedAt:4300};
+    const tip = {"x":649,"y":471.5,"width":4,"height":5,"rectangularity":0.7083333333333334};
+    const seesBadge = (x,y) => x === 641 && y === 442;
+    const measure = (known=[], read=seesBadge, parts=[tip]) =>
+        ctx.actOneLabeledHutGuard(map,stamp,parts,known,read);
+
+    const bar = measure();
+    assert.ok(bar.levelBadge);
+    assert.ok(measure([tip]).levelBadge); // Full OCR may have picked up the Lv. too.
+    assert.equal(measure([],() => false),null);
+
+    const skip = () => assert.fail('busy views and full bars do not need this check');
+    assert.equal(measure([tip], skip, [tip,tip]),null);
+    assert.equal(measure([], skip, [{...tip,width:65}]),null);
+
+    const view = {session,frameId:30,map,hud:{
+        health:{current:3904,max:4015}, enemyBars:[bar], captureStamp:stamp
+    }};
+    assert.deepEqual(native.targets(view),[bar]);
+    bar.levelBadge.frameId = 29;
+    assert.equal(native.targets(view).length,0);
+    bar.levelBadge.frameId = 30;
+    bar.levelBadge.left += 6;
+    assert.equal(native.targets(view).length,0);
+});

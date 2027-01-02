@@ -1730,6 +1730,57 @@ function actOneMeasureThinHillBar(position, bar, mask, left, top, cv, dispose) {
     return null;
 }
 
+// An almost empty health bar disappeared against the dark fence.
+// A level badge was visible over the last red pixels, even
+// after the targeting triangle vanished. Look just there for the
+// light strokes of the whole label. This doesn't identify his level.
+function actOneSeesHutGuardLevel(chip, cv, dispose) {
+    const tmp = [];
+    function keep(mat) { tmp.push(mat); return mat; }
+
+    try {
+        const bgr = chip.split();
+        for (let i = 0; i < (bgr.length ?? bgr.Length); ++i) keep(bgr[i]);
+        const white = keep(new cv.Mat());
+        cv.Cv2.min(bgr[0], bgr[1], white);
+        cv.Cv2.min(bgr[2], white, white);
+        const kernel = keep(cv.Cv2.getStructuringElement(cv.MorphShapes.Rect, new cv.Size(5,5)));
+        const strokes = keep(white.morphologyEx(cv.MorphTypes.TopHat, kernel,
+            new cv.Point(-1,-1), 1, cv.BorderTypes.Replicate, new cv.Scalar(0)));
+        const ink = keep(strokes.threshold(60,60,cv.ThresholdTypes.Trunc));
+
+        const color = keep(file.readImageMatSync('assets/hut-level-label.png'));
+        const model = keep(color.cvtColor(cv.ColorConversionCodes.BGR2GRAY,0));
+        if (model.cols !== 38 || model.rows !== 15) return false;
+
+        const area = keep(ink.subMat(new cv.Rect(15,7,49,23)));
+        const scores = keep(area.matchTemplate(model,cv.TemplateMatchModes.CCoeffNormed,null));
+        const matches = keep(scores.inRange(new cv.Scalar(.65),new cv.Scalar(1)));
+        return cv.Cv2.countNonZero(matches) > 0;
+    } finally {
+        tmp.reverse().forEach(dispose);
+    }
+}
+
+// Often no targeting triangle or empty rail is visible. Check the
+// level badge only when we're about to lose an enemy on low HP.
+function actOneLabeledHutGuard(position, stamp, candidates, outdoor, readLabel) {
+    if (candidates.length !== 1 || outdoor.length > 1 || !stamp ||
+        !actOneInHillClearing(position)) return null;
+    const tip = candidates[0];
+    if (outdoor.length && outdoor[0] !== tip) return null;
+
+    const {x, y, width, height, rectangularity} = tip;
+    if (x >= 350 && x <= 1600 && y >= 200 && y <= 850 &&
+        width >= 3 && width < 16 && height >= 3 && height <= 6 &&
+        rectangularity >= .6 && rectangularity <= 1.05) {
+        const left = x - width/2 - 6, top = Math.round(y) - 30;
+        if (readLabel(left, top))
+            return {...tip, levelBadge:{...stamp, left, top}};
+    }
+    return null;
+}
+
 // The white arrow over the selected enemy tapers to a centered point. Read
 // just the space above the bar so level text, or an icon elsewhere in the HUD,
 // cannot stand in for that arrow.
@@ -6579,6 +6630,22 @@ function createActOneAdapter(sessionId,options) {
                         outdoor.push(hit.bar);
                         if (groundObservation && !enemyBarDiagnostic.fieldCandidates.includes(hit.red))
                             enemyBarDiagnostic.fieldCandidates.push(hit.red);
+                    }
+                }
+                const pending = !outdoor.length || outdoor.length === 1 && outdoor[0].width < 16;
+                if (pending && (groundObservation || request?.step === 'actTwoFieldCombat')) {
+                    const labeled = actOneLabeledHutGuard(position, stamp, candidates, outdoor, (x,y) => {
+                        const chip = img.deriveCrop(x,y,80,36);
+                        try {
+                            return actOneSeesHutGuardLevel(chip.srcMat, OpenCvSharp.OpenCvSharp, dispose);
+                        } finally {
+                            dispose(chip);
+                        }
+                    });
+                    if (labeled) {
+                        outdoor[0] = labeled;
+                        if (groundObservation && !enemyBarDiagnostic.fieldCandidates.includes(candidates[0]))
+                            enemyBarDiagnostic.fieldCandidates.push(candidates[0]);
                     }
                 }
                 // The selected enemy can appear above the usual melee view

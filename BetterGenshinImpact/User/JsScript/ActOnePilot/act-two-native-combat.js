@@ -54,15 +54,23 @@
   return !!(o&&o.session===session&&Number.isFinite(o.timestamp)&&now>=o.timestamp&&now-o.timestamp<=1000&&original(o)&&h&&h.world===true&&!h.climbing&&!h.auto&&!h.dialogueReady&&!h.choice&&!h.bigMap&&!h.journal&&!h.tutorialStep&&hp&&Number.isFinite(hp.current)&&Number.isFinite(hp.max)&&([2313,2635].includes(hp.max)||(ordinary===true&&hp.max===4015))&&hp.current>0&&hp.current>=hp.max*0.85&&hp.current<=hp.max&&p&&p.map==='Teyvat'&&p.x>=-1600&&p.x<=-700&&p.y>=1450&&p.y<=2700);
  }
  function deadlineProbe(o,now,session,original){return field(o,now,session,original)&&o.hud.health.current===o.hud.health.max&&(o.hud.enemyBars||[]).length===0&&Math.hypot(o.map.x+1265.917,o.map.y-1928.381)<=8;}
- // A short red segment is meaningful when the game itself shows Kaeya
- // targeting that bar. The mark and red segment are from the same image.
- function selectedShortBar(o,b) {
-  const mark=b?.selection, stamp=o?.hud?.captureStamp;
+ // A targeting arrow or a level badge directly above even a short
+ // red segment can identify a guard. Require the same capture.
+ function markedShortBar(o,b) {
+  const mark=b?.selection ?? b?.levelBadge, stamp=o?.hud?.captureStamp;
   if (!mark || stamp?.source !== 'game-capture-start' || !o.session ||
       stamp.session !== o.session || stamp.frameId !== o.frameId || !Number.isInteger(o.frameId) ||
       mark.session !== o.session || mark.frameId !== o.frameId ||
       !Number.isInteger(stamp.capturedAt) || stamp.capturedAt !== mark.capturedAt ||
       !atHillCamp(o.map)) return false;
+
+  if (b.levelBadge === mark) {
+   // At this distance the game renders a 65-pixel bar and
+   // centers the label over it even as the bar empties.
+   return o.hud.health?.max === 4015 && o.hud.enemyBars.length === 1 &&
+     b.width >= 3 && b.width < 16 && b.height <= 6 && b.rectangularity >= .6 &&
+     mark.left === b.x - b.width/2 - 6 && mark.top === Math.round(b.y) - 30;
+  }
 
   const a = mark.arrow;
   if (!a || ![a.x,a.y,a.width,a.height].every(Number.isFinite)) return false;
@@ -83,14 +91,14 @@
  function targets(o){
   // Exact level OCR is deliberately unnecessary. Require a substantial,
   // rectangular enemy health segment in the central combat view instead.
-  // Keep a smaller segment when we have also verified Kaeya's targeting arrow.
+  // Keep a smaller segment when we have also verified the marker above it.
   const ambush=o&&thirdCamp(o.map)&&ambushObjective(o.hud&&o.hud.objectives);
   return (o?.hud?.enemyBars || []).filter(b => {
    if (![b.x,b.y,b.width,b.height,b.rectangularity].every(Number.isFinite) ||
        b.x < 350 || b.x > 1600 || b.y < (ambush ? 30 : 200) || b.y > (ambush ? 900 : 850) ||
        b.height < 3 || b.height > 20 || b.rectangularity > 1.05) return false;
 
-   return (b.rectangularity >= .8 && b.width >= 16 && b.width <= 300 && b.width/b.height >= 3.5) || selectedShortBar(o,b);
+   return (b.rectangularity >= .8 && b.width >= 16 && b.width <= 300 && b.width/b.height >= 3.5) || markedShortBar(o,b);
   });
  }
  // Explicit untracked field combat requires every measured bar to qualify.
@@ -859,7 +867,7 @@
   if(!am||!bm||am.map!==bm.map||![am.x,am.y,am.cameraAngle,bm.x,bm.y,bm.cameraAngle].every(Number.isFinite)||Math.hypot(am.x-bm.x,am.y-bm.y)>1||Math.abs((am.cameraAngle-bm.cameraAngle+540)%360-180)>3)return unknown('Camera or player position changed');
   // Compare the stable left edge rather than the shrinking segment centre.
   if(Math.abs(a[0].x-a[0].width/2-b[0].x+b[0].width/2)>12||Math.abs(a[0].y-b[0].y)>12||Math.abs(a[0].height-b[0].height)>1)return unknown('Target geometry is not associated');
-  if (a[0].partialFill || b[0].partialFill) return unknown('Only part of the bar was measured');
+  if (a[0].partialFill || b[0].partialFill || a[0].levelBadge || b[0].levelBadge) return unknown('Only part of the bar was measured');
   if(b[0].width/b[0].height<a[0].width/a[0].height*.85)return {status:'comparable_bar_reduction',evidence:'bar_reduced'};
   return {status:'no_visible_bar_reduction',evidence:null,reason:'Comparable bar has no measured reduction; this does not prove zero damage'};
  }

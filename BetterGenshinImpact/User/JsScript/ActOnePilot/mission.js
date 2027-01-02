@@ -1180,11 +1180,19 @@ var ActOneMission = (function () {
         return !!(o&&o.map&&o.map.map==='Teyvat'&&Math.hypot(o.map.x+902.56,o.map.y-2250.83)<=1&&
             Array.isArray(o.ocr)&&o.ocr.filter(r=>r.text==='Marjorie'&&r.x>=780&&r.x<=1320&&r.y>=550&&r.y<=780).length===1);
     }
-    function cityStairClimbSource(o, session, now) {
+    // Kaeya can catch this rock on the way back from the hut. The driver
+    // must match it in a fresh capture before letting go here.
+    function atHillLedge(o) {
+        const p = o?.map;
+        return p?.map === 'Teyvat' && Math.hypot(p.x + 1484.09, p.y - 2114.08) <= 1 &&
+            Number.isFinite(p.cameraAngle) && Math.abs(p.cameraAngle - 19) <= 5;
+    }
+
+    function lowWallClimbSource(o, session, now) {
         var h=o&&o.hud,m=o&&o.map,hp=h&&h.health;
         if(!o||o.session!==session||!Number.isInteger(o.frameId)||!Number.isFinite(o.timestamp)||
             now<o.timestamp||now-o.timestamp>1000||o.fastSample||o.mapPositionInherited||
-            !m||m.map!=='Teyvat'||!(guildRailLandmark(o)||Math.hypot(m.x+836.08,m.y-2198.67)<=1.5)||
+            !m||m.map!=='Teyvat'||!(atHillLedge(o)||guildRailLandmark(o)||Math.hypot(m.x+836.08,m.y-2198.67)<=1.5)||
             !h||h.world!==true||h.climbing!==true||h.groundControls!==false||
             h.auto||h.journal||h.bigMap||h.dialogueReady||h.choice||h.tutorialStep||h.interact||
             h.loading||h.unknownHud||h.swimming||h.lowHealth||!hp||hp.max!==4015||
@@ -3768,10 +3776,14 @@ var ActOneMission = (function () {
         if(name==='cityStairRelease') {
             var entry=observation, last=entry, groundedFrames=[];
             function requireStairSource(){
-                if(!cityStairClimbSource(entry,entry.session,api.now()))throw new Error('Fresh city stair climb with both controls required');
+                if(!lowWallClimbSource(entry,entry.session,api.now()))throw new Error('Letting go requires a fresh view of a known low wall with both climb controls visible');
             }
             requireStairSource();
-            await api.releaseCityStair(entry,requireStairSource,guildRailLandmark(entry)?'Marjorie':null);
+            // The original dismount command is named for the stairs in town.
+            let landmark = null;
+            if (guildRailLandmark(entry)) landmark = 'Marjorie';
+            else if (atHillLedge(entry)) landmark = 'hillLedge';
+            await api.releaseCityStair(entry,requireStairSource,landmark);
             // Observe the landing without steering. A second X could detach on a different surface.
             for(var sample=0;sample<4;sample++){
                 await api.sleep(250);

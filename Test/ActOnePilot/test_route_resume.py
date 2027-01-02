@@ -446,12 +446,29 @@ class SupervisedRouteControllerTests(unittest.TestCase):
                          ['cityStairRelease', 'worldInventory', 'navigation'])
         self.assertEqual(pilot.calls[1]['step'], 'cityStairRelease')
 
+    def test_dismount_at_the_hill_requires_the_known_pose_and_controls(self):
+        climb = controller_scene(objective='')
+        climb['map'].update(x=-1484.09, y=2114.08, cameraAngle=19)
+        climb['hud'].update(climbing=True, groundControls=False, health=dict(current=4015, max=4015))
+        climb['ocr'].extend([dict(text='X', x=1592, y=1024), dict(text='Space', x=1680, y=1024)])
+        uid = climb['ocr'][0]['text'].split()[-1]
+
+        def allowed():
+            return route_tool.low_wall_climb(climb, climb['session'], uid)
+
+        self.assertTrue(allowed())
+        climb['map']['cameraAngle'] += 12
+        self.assertFalse(allowed())
+        climb['map']['cameraAngle'] = 19
+        climb['ocr'].pop()
+        self.assertFalse(allowed())
+
     def test_city_stair_requires_local_pose_original_uid_and_both_controls(self):
         climb = controller_scene(objective='')
         climb['map'].update(x=-836.08, y=2198.67)
         climb['hud'].update(health=dict(current=3649, max=4015), climbing=True, groundControls=False)
         climb['ocr'].extend([dict(text='X', x=1594, y=1022), dict(text='Space', x=1680, y=1024)])
-        ready = lambda o: route_tool.city_stair_climb(o, 'route-session', '693306810')
+        ready = lambda o: route_tool.low_wall_climb(o, 'route-session', '693306810')
         self.assertTrue(ready(climb))
         for patch in [dict(map=dict(climb['map'], y=2204)), dict(ocr=climb['ocr'][:-1]),
                       dict(ocr=climb['ocr'][1:]), dict(hud=dict(climb['hud'], enemyBars=[{}])),

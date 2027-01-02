@@ -8,11 +8,11 @@ function climb() {
         ocr:[{text:'UID: 693306810',x:1680,y:1048},{text:'X',x:1594,y:1022},{text:'Space',x:1680,y:1024}]};
 }
 
-function run(entry, scene, template=true) {
+function run(entry, scene, template=true, expectedLandmark=null) {
     let clock=1000, frame=163;
     const calls=[];
     const api={now:()=>clock, sleep:async ms=>{clock+=ms;}, releaseCityStair:async(o,check,landmark)=>{
-        assert.equal(landmark,entry.ocr.some(r=>r.text==='Marjorie')?'Marjorie':null);
+        assert.equal(landmark,expectedLandmark);
         assert.equal(o,entry);check();
         if(!template)throw Error('Stair tread template missing');
         calls.push('X');
@@ -27,13 +27,13 @@ test('the guild railing needs the visible shopkeeper, local pose and a confirmed
     Object.assign(input.map,{x:-902.56,y:2250.83});
     input.ocr.push({text:'Marjorie',x:1034,y:675});
     const ground={...input,hud:{...input.hud,climbing:false,groundControls:true}};
-    const ok=run(input,ground);
+    const ok=run(input,ground,true,'Marjorie');
     assert.equal((await ok.result).status,'completed');
     assert.deepEqual(ok.calls,['X']);
     for(const edit of [v=>v.ocr.pop(),v=>v.map.x-=5,v=>v.hud.interact=true]){
         const v=structuredClone(input);
         edit(v);
-        const denied=run(v,ground);
+        const denied=run(v,ground,true,'Marjorie');
         await assert.rejects(denied.result);
         assert.deepEqual(denied.calls,[]);
     }
@@ -62,4 +62,24 @@ test('stale, misplaced, contradictory, or visually unsupported sources consume n
     }
     const reject=run(sample,sample,false);
     await assert.rejects(reject.result);assert.deepEqual(reject.calls,[]);
+});
+
+test('confirm the rock beside the hut before dismounting', async () => {
+    const onWall = climb();
+    Object.assign(onWall.map, {x: -1484.09, y: 2114.08, cameraAngle: 19});
+    const landed = {...onWall, hud: {...onWall.hud, climbing: false, groundControls: true}};
+    const attempt = (visible = true) => run(onWall, landed, visible, 'hillLedge');
+
+    const ok = attempt();
+    assert.deepEqual((await ok.result).groundedFrames, [164, 165]);
+    assert.deepEqual(ok.calls, ['X']);
+
+    const missing = attempt(false);
+    await assert.rejects(missing.result);
+    assert.deepEqual(missing.calls, []);
+
+    onWall.map.cameraAngle += 15;
+    const turned = attempt();
+    await assert.rejects(turned.result);
+    assert.deepEqual(turned.calls, []);
 });

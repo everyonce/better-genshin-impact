@@ -740,7 +740,7 @@ class GuardedPilot:
                 if not named_relook_ready(source, self.session, fields['expectedUid'], fields['waypoints'][0], int(time.time()*1000)):
                     raise RouteError('A fresh ambiguous ground scan and a different waypoint bearing are required.')
             elif step == 'cityStairRelease':
-                if not city_stair_climb(source, self.session, '693306810'):
+                if not low_wall_climb(source, self.session, '693306810'):
                     raise RouteError('The original account and the witnessed city stair climb are required.')
             elif step == 'receiveStarfellBlessing':
                 at_lake = starfell_healing_approach(source, [dict(map='Teyvat', x=-1323.47, y=2566.12)])
@@ -2358,14 +2358,24 @@ def guild_rail_landmark(source):
                     for r in source.get('ocr', [])) == 1)
 
 
-def city_stair_climb(source, session, expected_uid):
-    """Limit a single native dismount to the inspected low wall and both visible climb controls."""
+def at_hill_ledge(source):
+    """The low rock beside the path home. BetterGI verifies it again before dismounting."""
+    pos = source.get('map') or {}
+    return (pos.get('map') == 'Teyvat'
+            and all(type(pos.get(k)) in (int, float) for k in ('x', 'y', 'cameraAngle'))
+            and math.hypot(pos['x'] + 1484.09, pos['y'] - 2114.08) <= 1
+            and abs(pos['cameraAngle'] - 19) <= 5)
+
+
+def low_wall_climb(source, session, expected_uid):
+    """Limit a single native dismount to a surveyed low wall and both visible climb controls."""
     hud = source.get('hud') or {}
     position, health = source.get('map') or {}, hud.get('health') or {}
     if (source.get('session') != session or expected_uid != '693306810'
             or not source_account_matches(source, expected_uid) or source.get('fastSample') or source.get('mapPositionInherited')
             or position.get('map') != 'Teyvat' or any(type(position.get(k)) not in (int, float) for k in ('x', 'y'))
-            or not (guild_rail_landmark(source) or math.hypot(position['x'] + 836.08, position['y'] - 2198.67) <= 1.5)
+            or not (at_hill_ledge(source) or guild_rail_landmark(source)
+                    or math.hypot(position['x'] + 836.08, position['y'] - 2198.67) <= 1.5)
             or hud.get('world') is not True or hud.get('climbing') is not True or hud.get('groundControls') is not False
             or any(hud.get(k) for k in ('loading', 'unknownHud', 'auto', 'swimming', 'lowHealth', 'journal', 'bigMap',
                                        'dialogueReady', 'choice', 'tutorialStep', 'interact'))
@@ -3277,7 +3287,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                     raise
                 source = travel_source()
 
-    def release_city_stair(source):
+    def dismount_from_low_wall(source):
         """Continue only after a single guarded dismount has two verified landing frames."""
         stair = dispatch('questStep', source, dict(step='cityStairRelease'))
         terminal = pilot.current()
@@ -3288,7 +3298,7 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                 or not isinstance(frames, list) or len(frames) != 2 or any(type(f) is not int for f in frames)
                 or not stair['sourceFrameId'] < frames[0] < frames[1] == stair.get('frameId') <= terminal['frameId']
                 or not positive_parking_field(terminal, pilot.session, expected_uid)):
-            raise RouteError('City stair release did not confirm two local grounded frames.')
+            raise RouteError('Could not confirm two frames with Kaeya back on the ground.')
         state['cityStairRelease'] = dict(requestId=state['records'][-1]['request']['id'], groundedFrames=frames)
         save()
 
@@ -3296,8 +3306,9 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
         """Travel once, then release the verified arrival inventory for normal route decisions."""
         source = travel_source()
         if (objective == EXPLORATION_OBJECTIVE and destination in ('mondstadt-city', 'mondstadt-gate')
-                and guild_rail_landmark(source) and city_stair_climb(source, pilot.session, expected_uid)):
-            release_city_stair(source)
+                and (guild_rail_landmark(source) or at_hill_ledge(source))
+                and low_wall_climb(source, pilot.session, expected_uid)):
+            dismount_from_low_wall(source)
             source = travel_source()
         if source['hud'].get('world') is True:
             dispatch('questStep', source, dict(step='worldInventory'))
@@ -3425,10 +3436,10 @@ def run_controller(pilot, route, progress_path, expected_uid, *, allow_dialogue=
                     and not state.get('cityStairRelease') and len(state['records']) == 1
                     and not guild_rail_landmark(source)
                     and math.hypot(points[0]['x'] + 836, points[0]['y'] - 2204.5) <= 1
-                    and city_stair_climb(source, pilot.session, expected_uid)
+                    and low_wall_climb(source, pilot.session, expected_uid)
                     and (not start_near or math.hypot(source['map']['x'] - start_near['x'],
                         source['map']['y'] - start_near['y']) <= start_near['radius'])):
-                release_city_stair(source)
+                dismount_from_low_wall(source)
                 continue
             if inspect_after_encounter:
                 raise RouteError('Encounter handoff did not settle in the expected inventory.')

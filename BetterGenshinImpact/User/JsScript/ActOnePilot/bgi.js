@@ -12331,20 +12331,28 @@ function createActOneAdapter(sessionId,options) {
             checkStop();ready();
             if(cityStairReleaseAttempted||!request||request.mission!=='questStep'||request.step!=='cityStairRelease'||
                !lastObservation||o.session!==request.session||o.frameId!==lastObservation.frameId||o.timestamp!==lastObservation.timestamp)
-                throw new Error('Owned current city stair frame required');
+                throw new Error('Current climbing frame from this session required');
             sourceGuard();
             var img=captureGameRegion(),mat=null,ro=null,found=null;
             try {
-                if(Number(img.width)!==1920||Number(img.height)!==1080)throw new Error('City stair capture size changed');
+                if(Number(img.width)!==1920||Number(img.height)!==1080)throw new Error('Climbing capture size changed');
                 if(landmark==='Marjorie'){
                     // Confirm the short street railing again on the live image before detaching.
                     var names=readRows(img,780,550,540,230).filter(r=>r.text.trim()==='Marjorie');
                     if(names.length!==1)throw new Error('Guild storefront is no longer visible');
                 }else{
-                    mat=file.readImageMatSync('assets/mondstadt-cyrus-low-stair.png');
-                    ro=RecognitionObject.TemplateMatch(mat,1350,660,371,251);ro.threshold=.90;ro.use3Channels=false;
-                    found=img.findMulti(ro);
-                    if(found.count<1)throw new Error('Reviewed stair treads below the current wall are not visible');
+                    // Match the ledge in a new capture at the moment of letting go.
+                    if (landmark === 'hillLedge') {
+                        mat = file.readImageMatSync('assets/hill-ledge.png');
+                        ro = RecognitionObject.TemplateMatch(mat, 1112, 273, 281, 266);
+                    } else {
+                        mat = file.readImageMatSync('assets/mondstadt-cyrus-low-stair.png');
+                        ro = RecognitionObject.TemplateMatch(mat, 1350, 660, 371, 251);
+                    }
+                    ro.threshold = .90;
+                    ro.use3Channels = false;
+                    found = img.findMulti(ro);
+                    if (found.count < 1) throw new Error('The surveyed wall is no longer visible');
                 }
             } finally {
                 if(found){for(var i=0;i<found.count;i++)dispose(found[i]);dispose(found);}

@@ -2411,7 +2411,12 @@ var ActOneMission = (function () {
         if (lines.length === 2) {
             lines.sort((a,b) => a.y - b.y);
             const [a,b] = lines;
-            if (Math.abs(a.x - b.x) > 16 || centerY(b) - centerY(a) < 18 ||
+            // The stack count ends just to the left of the text
+            // column. OCR sometimes joins it to "Experience".
+            const hasCount = b.x >= 1174 && b.x < 1205 && /^[1-9]\d?\s*[A-Z]/.test(b.text.trim());
+            if (hasCount)
+                lines[1] = {...b, text:b.text.trim().replace(/^\d+\s*/,'')};
+            if (Math.abs(a.x - (hasCount ? 1220 : b.x)) > 16 || centerY(b) - centerY(a) < 18 ||
                 centerY(b) - centerY(a) > 40 || centerY(a) >= centerY(key) || centerY(b) <= centerY(key))
                 return null;
         }

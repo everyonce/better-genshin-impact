@@ -2381,3 +2381,23 @@ test('read the selected item from the stack that fell out of the hut chest', asy
     stack[1].text = 'Teaching';
     assert.deepEqual((await visitLoot({prompts:stack})).presses,[]);
 });
+
+test('recognizes the EXP books when the stack count touches the name', async () => {
+    const prompts = [
+        {"text":"Adventurer's","x":1217,"y":472,"width":175,"height":32},
+        {"text":"F","x":1096,"y":484,"width":45,"height":37},
+        {"text":"2Experience","x":1189,"y":500,"width":181,"height":38},
+        {"text":"Teachings of","x":1215,"y":540,"width":173,"height":41},
+        {"text":"Freedom","x":1217,"y":572,"width":123,"height":35},
+    ];
+    for (const text of ['2 Experience','2Experience']) {
+        prompts[2].text = text;
+        const reward = "Adventurer's Experience × 2";
+        const {result} = await visitLoot({prompts, reward});
+        assert.equal(result.pickups[0].reward, reward);
+    }
+    prompts[2].text = '20 Mora';
+    assert.deepEqual((await visitLoot({prompts})).presses,[]);
+    Object.assign(prompts[2], {text:'2Experience', x:1220});
+    assert.deepEqual((await visitLoot({prompts})).presses,[]);
+});
